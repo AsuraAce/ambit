@@ -525,13 +525,14 @@ describe('WorkflowGraphView', () => {
         for (const selector of moving) if (!hoverOnly.has(selector)) expect(switchedOff, selector).toContain(selector);
     });
 
-    // The owner's pick: every group title is a pill inside its group's top band, drawn over the nodes.
-    it('draws every group title as a pill in its top band, over the nodes', () => {
+    // The owner's pick (2026-11-28): every group title is a pill just above its group's top edge, so it never covers
+    // the group's nodes. A group stacked right under another has no room there, so its pill goes into its own corner.
+    it('draws every group title as a pill just above its group, or in its corner under another group', () => {
         const stacked = report(
             level(
                 [canvasNode('top', { title: 'Above', pos: { x: 20, y: 60 }, size: { width: 200, height: 200 } })],
                 [],
-                [canvasGroup('Upper', 0, 0, 400, 150), canvasGroup('Lower', 0, 250, 400, 150)]
+                [canvasGroup('Upper', 0, 0, 400, 150), canvasGroup('Lower', 0, 250, 400, 150), canvasGroup('Tight', 0, 410, 400, 150)]
             )
         );
         const { container } = render(
@@ -539,23 +540,25 @@ describe('WorkflowGraphView', () => {
         );
         const world = screen.getByTestId('workflow-graph-world');
         const order = Array.from(world.children);
-        const [upper, lower] = Array.from(container.querySelectorAll<HTMLElement>('.wg-gtitle'));
+        const pills = Array.from(container.querySelectorAll<HTMLElement>('.wg-gtitle'));
         const node = container.querySelector('[data-node-id="top"]');
-        expect(upper.textContent).toContain('Upper');
-        expect(lower.textContent).toContain('Lower');
-        const at = (pill: HTMLElement) => /translate\(([\d.]+)px, ([\d.]+)px\)/.exec(pill.style.transform)!.slice(1).map(Number);
-        // Each pill is inside its own group's top band, never above the group's edge.
-        expect(at(upper)[1]).toBe(6);
-        expect(at(lower)[1]).toBe(256);
-        for (const pill of [upper, lower]) expect(order.indexOf(pill)).toBeGreaterThan(order.indexOf(node!));
+        expect(pills.map((pill) => pill.textContent)).toEqual([
+            expect.stringContaining('Upper'),
+            expect.stringContaining('Lower'),
+            expect.stringContaining('Tight'),
+        ]);
+        const at = (pill: HTMLElement) => /translate\(([\d.]+)px, (-?[\d.]+)px\)/.exec(pill.style.transform)!.slice(1).map(Number);
+        // 3 px clear of the top edge (the pill is 24 px tall); Tight's 10 px gap is too small, so its pill goes 6 px in.
+        expect(pills.map((pill) => at(pill)[1])).toEqual([-27, 223, 416]);
+        for (const pill of pills) expect(order.indexOf(pill)).toBeGreaterThan(order.indexOf(node!));
         // Only the group's right inset caps a title, never the measured text width: a short measurement (seen on
         // Lily while the web font loaded) cut "Group" to "Gro…".
-        for (const pill of [upper, lower]) expect(at(pill)[0] + parseFloat(pill.style.maxWidth)).toBe(394);
+        for (const pill of pills) expect(at(pill)[0] + parseFloat(pill.style.maxWidth)).toBe(394);
     });
 
     // At the switch the far pill must sit exactly where the near pill does, or it slides during the cross-fade. Both
-    // stay at the group's top-left over the nodes: the owner read a pill sliding to dodge a node as inconsistent.
-    it('places the far pill where the near pill is at the switch, at the top-left over a node in the band', () => {
+    // sit just above the group's top-left edge, clear of a node in the group's top band.
+    it('places the far pill where the near pill is at the switch, above a node in the band', () => {
         const root = level(
             [canvasNode('n', { title: 'Loader', pos: { x: 20, y: 20 }, size: { width: 200, height: 120 } })],
             [],
@@ -565,9 +568,9 @@ describe('WorkflowGraphView', () => {
             <WorkflowGraphView report={report(root)} fileName="band.png" onClose={vi.fn()} makeLayoutWorker={fakeWorker} />
         );
         const pill = container.querySelector<HTMLElement>('.wg-gtitle')!;
-        const [nearX, nearY] = /translate\(([\d.]+)px, ([\d.]+)px\)/.exec(pill.style.transform)!.slice(1).map(Number);
-        // A node sits in the band, and the pill stays at the corner over it.
-        expect([nearX, nearY]).toEqual([6, 6]);
+        const [nearX, nearY] = /translate\(([\d.]+)px, (-?[\d.]+)px\)/.exec(pill.style.transform)!.slice(1).map(Number);
+        // A node sits in the band at y 20, and the pill ends above the group's edge.
+        expect([nearX, nearY]).toEqual([6, -27]);
 
         const model = buildGraphModel(root);
         const positions = savedPositions(model);
@@ -787,8 +790,8 @@ describe('WorkflowGraphView', () => {
                         .exec(world.style.transform)!
                         .slice(1)
                         .map(Number);
-                    // A point a little in from the group's top-left corner on screen: the pill sits 6 px in.
-                    const onPill = { clientX: x + sampling.x * s + 12, clientY: y + sampling.y * s + 12 };
+                    // A point just above the group's top-left corner on screen: the pill sits 6 px in, above the edge.
+                    const onPill = { clientX: x + sampling.x * s + 12, clientY: y + sampling.y * s - 8 };
                     fireEvent.pointerMove(canvas, { pointerId: 1, ...onPill });
                     expect(canvas.classList.contains('on-pill')).toBe(true);
                     fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 1000, clientY: 700 });
@@ -1936,7 +1939,7 @@ describe('WorkflowGraphView', () => {
                         .exec(world.style.transform)!
                         .slice(1)
                         .map(Number);
-                    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: x + 380 * s + 12, clientY: y + 40 * s + 12 });
+                    fireEvent.pointerMove(canvas, { pointerId: 1, clientX: x + 380 * s + 12, clientY: y + 40 * s - 8 });
                     expect(canvas.classList.contains('on-pill')).toBe(true);
                     fireEvent.pointerEnter(win()!);
                     expect(canvas.classList.contains('on-pill')).toBe(false);
@@ -2053,6 +2056,12 @@ describe('WorkflowGraphView', () => {
                         const before = view();
                         const fold = node().querySelector('.wg-cb')!;
                         clickNode(fold);
+                        fireEvent.click(fold);
+                        expect(node().classList.contains('shut')).toBe(true);
+                        expect(view()).toEqual(before);
+                        clickNode(fold);
+                        fireEvent.click(fold);
+                        expect(node().classList.contains('shut')).toBe(false);
                         expect(view()).toEqual(before);
                         clickNode(node());
                         expect(document.querySelector('.wg-panel')?.getAttribute('aria-label')).toBe('Node Decode');
@@ -2060,6 +2069,33 @@ describe('WorkflowGraphView', () => {
                         expect(view().y).toBeCloseTo(centredY(zoom), 6);
                         fireEvent.keyDown(document.body, { key: 'Escape' });
                     }
+                });
+            } finally {
+                box.mockRestore();
+                raf.mockRestore();
+            }
+        });
+
+        // Each click of a double-click on the header glides to the node as it was; the fold that follows would leave
+        // the folded node off centre, so the view centres on its folded height once the fold is drawn.
+        it('centres a node folded by a double-click on its header on its folded height', () => {
+            const frames: FrameRequestCallback[] = [];
+            const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => frames.push(callback));
+            const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1024, 768));
+            try {
+                withReducedMotion(() => {
+                    renderGraph();
+                    zoomTo(frames, 1.4);
+                    const header = () => document.querySelector<HTMLElement>('.wg-world [data-node-id="2"] .wg-nh')!;
+                    for (let click = 0; click < 2; click++) {
+                        fireEvent.pointerDown(header(), { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+                        fireEvent.pointerUp(header(), { pointerId: 1, clientX: 10, clientY: 10 });
+                    }
+                    expect(view().y).toBeCloseTo(centredY(1.4), 6);
+                    fireEvent.doubleClick(header());
+                    expect(header().parentElement!.classList.contains('shut')).toBe(true);
+                    expect(view().s).toBeCloseTo(1.4, 6);
+                    expect(view().y).toBeCloseTo(768 / 2 - (decode.y + nodeHeight(decodeNode, true) / 2) * 1.4, 6);
                 });
             } finally {
                 box.mockRestore();

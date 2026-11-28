@@ -134,7 +134,7 @@ Moving around:
 
 - Drag the empty space to pan, and use the mouse wheel to zoom around the pointer.
 - **Fit** (`F`) shows the whole level. The **−** and **+** buttons, or the `-` and `+` keys, zoom out and in.
-- Zoomed far out, only the coloured group pills show, each with its node count. Closer in, the node titles appear, and close up every setting shows. Click a group's title pill to zoom to that group.
+- Zoomed far out, only the coloured group pills show, each with its node count. Closer in, the node titles appear, and close up every setting shows. Click a group's title pill to zoom to that group. The pill sits just above the group's top-left edge, so it never covers one of the group's nodes; where another group sits right above, the pill goes into its group's top-left corner instead.
 - **As saved** shows the file's own layout. **Tidy** lets Ambit lay the nodes out again, left to right.
 
 Reading nodes:

@@ -355,8 +355,8 @@ const nodeLabelsAt = (ctx: CanvasRenderingContext2D, drawing: FarDrawing, px: nu
 const nodeCount = (count: number) => (count === 1 ? '1 node' : `${count} nodes`);
 
 /**
- * Every group title for this frame. Sizes are on screen and rects in the world. Each pill sits at its group's
- * top-left. An open group's far pill is the near pill scaled up as the view zooms out, so at the switch it is the
+ * Every group title for this frame. Sizes are on screen and rects in the world. Each pill sits just above its group's
+ * top-left (placeGroupTitle). An open group's far pill is the near pill scaled up as the view zooms out, so at the switch it is the
  * near pill exactly. The overview shrinks titles to fit, drops overlapping ones, and adds the node count after a
  * whole title where it fits: that count is what tells apart groups that all kept ComfyUI's default name.
  */
@@ -385,7 +385,7 @@ export const layoutGroupLabels = (
             const text = fitText(measure, group.title, NEAR_GROUP_TITLE_PX, textRoom - (withCount ? countW : 0));
             if (!text) continue;
             const width = k * (titleW + TITLE_CHROME + (withCount ? countW : 0));
-            const rect = placeGroupTitle(group, width, k * GROUP_TITLE_H, k * TITLE_INSET);
+            const rect = placeGroupTitle(group, width, k * GROUP_TITLE_H, k * TITLE_INSET, drawing.groups);
             if (!pillClear(rect, group, drawing.groups)) continue;
             labels.push({ key: group.key, kind: 'pill', rect, area, text, count: withCount ? countText : null, px });
             continue;
@@ -421,7 +421,7 @@ export const layoutGroupLabels = (
             // A pill too big for its group, or running over another, shrinks to the floor; if that still does not
             // fit, the group goes without a title.
             const pillAt = (title: string, px: number, countRoom: number) =>
-                placeGroupTitle(group, (px * 1.2 + measure(title, px) + countRoom) / s, (px * PILL_H_RATIO) / s, inset);
+                placeGroupTitle(group, (px * 1.2 + measure(title, px) + countRoom) / s, (px * PILL_H_RATIO) / s, inset, drawing.groups);
             let slot = pillAt(text, size, countW);
             if (!pillClear(slot, group, drawing.groups)) {
                 if (size <= OVERVIEW_TITLE_MIN_PX) continue;
@@ -435,7 +435,7 @@ export const layoutGroupLabels = (
             labels.push({ key: group.key, kind: 'pill', rect: slot, area, text, count, px: size });
             continue;
         }
-        const slot = placeGroupTitle(group, width / s, hScreen / s, inset);
+        const slot = placeGroupTitle(group, width / s, hScreen / s, inset, drawing.groups);
         if (!pillClear(slot, group, drawing.groups)) continue;
         labels.push({ key: group.key, kind: 'pill', rect: slot, area, text, count, px: size });
     }

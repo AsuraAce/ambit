@@ -298,8 +298,9 @@ describe('layoutGroupLabels', () => {
         expect(narrow).toMatchObject({ text: 'Group', count: null });
     });
 
-    // Every pill sits at its group's top-left at every level, so it never moves while the view zooms.
-    it('puts every pill at its group’s top-left, at every zoom', () => {
+    // Every pill sits just above its group's top-left at every level, so it never covers the group's nodes and never
+    // moves while the view zooms.
+    it('puts every pill just above its group’s top-left edge, at every zoom', () => {
         const box = group('a', 'Upscale', 300, 100, 2000, 1000);
         for (const [s, level] of [
             [0.45, 'far'],
@@ -307,11 +308,11 @@ describe('layoutGroupLabels', () => {
             [0.15, 'overview'],
         ] as const) {
             const [label] = layoutGroupLabels({ groups: [box] }, s, level, measure);
-            // Inset from the corner by at most 6 px on screen, the same along both edges.
+            // In from the left edge by at most 6 px on screen, and half that clear of the top edge.
             const inset = label.rect.x - box.x;
             expect(inset).toBeGreaterThan(0);
             expect(inset * s).toBeLessThanOrEqual(6 + 1e-9);
-            expect(label.rect.y - box.y).toBeCloseTo(inset, 9);
+            expect(box.y - (label.rect.y + label.rect.h)).toBeCloseTo(inset / 2, 9);
         }
     });
 
@@ -323,31 +324,32 @@ describe('layoutGroupLabels', () => {
         expect(labels.map((label) => label.key)).toEqual(['big']);
     });
 
-    // At Fit on Lily a short group's pill, a few hundred world units tall that far out, ran over the group below and
-    // read as its title. A pill has to stay inside its own group and off the others: it shrinks to the floor first,
-    // and a group it still won't fit goes without a title.
-    describe('a short group above another', () => {
-        const below = group('below', 'Sampling', 0, 340, 3000, 2000);
+    // Zoomed out, a pill grows to hundreds of world units. Over the group above it would read as that group's title, so
+    // a pill with no room above goes into its own group's corner, and is dropped only if it does not fit there either.
+    describe('a group stacked under another', () => {
+        const upper = group('upper', 'Loaders', 0, 0, 3000, 200);
         const keys = (labels: readonly { key: string }[]) => labels.map((label) => label.key);
+        const pill = (labels: readonly { key: string; rect: { y: number; h: number } }[], key: string) =>
+            labels.find((label) => label.key === key)!.rect;
 
-        it('drops the short group’s overview pill when not even the floor size fits', () => {
-            const short = group('short', 'Loaders', 0, 0, 3000, 200);
-            expect(keys(layoutGroupLabels({ groups: [short, below] }, 0.1, 'overview', measure))).toEqual(['below']);
+        it('keeps the upper pill above its group and nudges the lower one into its corner', () => {
+            const lower = group('lower', 'Sampling', 0, 340, 3000, 2000);
+            const labels = layoutGroupLabels({ groups: [upper, lower] }, 0.1, 'overview', measure);
+            expect(keys(labels).sort()).toEqual(['lower', 'upper']);
+            expect(pill(labels, 'upper').y + pill(labels, 'upper').h).toBeLessThan(0);
+            expect(pill(labels, 'lower').y).toBeGreaterThan(340);
         });
 
-        it('shrinks the overview pill to the floor when that fits, without its count', () => {
-            // At 10 % the pill's bottom sits about 318 world units down at the cap and 263 at the floor.
-            const short = group('short', 'Loaders', 0, 0, 3000, 280);
-            const labels = layoutGroupLabels({ groups: [short, below] }, 0.1, 'overview', measure);
-            const pill = labels.find((label) => label.key === 'short');
-            expect(pill).toMatchObject({ text: 'Loaders', count: null, px: OVERVIEW_TITLE_MIN_PX });
-            expect(pill!.rect.y + pill!.rect.h).toBeLessThanOrEqual(280);
-            expect(pill!.rect.y + pill!.rect.h).toBeLessThan(below.y);
+        it('keeps the lower pill above its edge where the gap fits it', () => {
+            const lower = group('lower', 'Sampling', 0, 340, 3000, 2000);
+            const rect = pill(layoutGroupLabels({ groups: [upper, lower] }, 0.3, 'far', measure), 'lower');
+            expect(rect.y).toBeGreaterThanOrEqual(200);
+            expect(rect.y + rect.h).toBeLessThan(340);
         });
 
-        it('drops a far pill taller than its group', () => {
-            const short = group('short', 'Loaders', 0, 0, 3000, 60);
-            expect(keys(layoutGroupLabels({ groups: [short, below] }, 0.3, 'far', measure))).toEqual(['below']);
+        it('drops a nudged pill too tall for its short group, even at the floor size', () => {
+            const short = group('short', 'Upscale', 0, 210, 3000, 200);
+            expect(keys(layoutGroupLabels({ groups: [upper, short] }, 0.1, 'overview', measure))).toEqual(['upper']);
         });
 
         it('keeps the pill of a group around a nested one', () => {
@@ -357,10 +359,10 @@ describe('layoutGroupLabels', () => {
         });
     });
 
-    it('shows each far title with its node count, in a pill inside the group’s top band', () => {
+    it('shows each far title with its node count, in a pill above the group’s top edge', () => {
         const [label] = layoutGroupLabels({ groups: [group('a', 'Upscale', 0, 100, 2000, 1000)] }, 0.3, 'far', measure);
         expect(label).toMatchObject({ kind: 'pill', text: 'Upscale', count: '2 nodes' });
-        expect(label.rect.y).toBeGreaterThan(100);
+        expect(label.rect.y + label.rect.h).toBeLessThan(100);
     });
 
     // In a narrow group the title gets the room first: the count goes before the title is cut. On 152349 the

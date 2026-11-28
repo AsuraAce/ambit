@@ -290,7 +290,7 @@
         opacity 160ms var(--wg-out);
 }
 
-/* An open group's title: a pill at its top-left, over the nodes. Its tint is a step stronger than the group's own
+/* An open group's title: a pill just above its top-left edge, clear of its nodes. Its tint is a step stronger than the group's own
    fill so the pills lead the far view; the dimmest title keeps 5.3:1 against it (black #000 in Familiar). */
 .wg-gtitle {
     position: absolute;

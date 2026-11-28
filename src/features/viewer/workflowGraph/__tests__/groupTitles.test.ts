@@ -1,14 +1,42 @@
 import { describe, expect, it } from 'vitest';
-import { DETAIL_FADE_SCALE, detailOpacity, FAR_EXIT_SCALE, FAR_SCALE, OVERVIEW_SCALE, viewLevel } from '../geometry';
+import { type Rect, DETAIL_FADE_SCALE, detailOpacity, FAR_EXIT_SCALE, FAR_SCALE, OVERVIEW_SCALE, viewLevel } from '../geometry';
 import { dropOverlaps, fitOverviewTitle, GROUP_TITLE_CAP_PX, keepsEnough, OVERVIEW_TITLE_MIN_PX, placeGroupTitle } from '../groupTitles';
 
 const group = { x: 100, y: 400, w: 300, h: 200 };
 
 describe('placeGroupTitle', () => {
-    // The owner's pick (2026-11-26): every group title is a pill inside its group, never a tab above it. After the
-    // look pass the pill stays at the top-left: sliding along the band to dodge nodes read as inconsistent mid-zoom.
-    it('puts the title in a pill at the group’s top-left, inside its insets', () => {
-        expect(placeGroupTitle(group, 150, 24, 6)).toEqual({ x: 106, y: 406, w: 150, h: 24 });
+    // The owner's pick (2026-11-28): the pill sits just above the group's top edge, so it never covers one of the
+    // group's nodes (a pill inside the band hid the title of the node under it). It stays put at every zoom.
+    it('puts the title in a pill just above the group’s top-left edge', () => {
+        expect(placeGroupTitle(group, 150, 24, 6)).toEqual({ x: 106, y: 373, w: 150, h: 24 });
+    });
+
+    // Groups stacked edge to edge leave no room above the lower one: its pill goes into its own corner rather than
+    // over the group above, where it would read as that group's title.
+    it('nudges the pill into its own corner where another group takes the space above', () => {
+        const above = { x: 100, y: 180, w: 300, h: 210 };
+        expect(placeGroupTitle(group, 150, 24, 6, [above, group])).toEqual({ x: 106, y: 406, w: 150, h: 24 });
+        // A gap the pill fits in keeps it above; a group around this one never pushes it in.
+        expect(placeGroupTitle(group, 150, 24, 6, [{ ...above, h: 180 }, group]).y).toBe(373);
+        expect(placeGroupTitle(group, 150, 24, 6, [{ x: 0, y: 0, w: 1000, h: 1000 }, group]).y).toBe(373);
+    });
+
+    // A pill over a node of its own group hides that node's title, which is what moving the pill out fixed.
+    it('never puts a pill over a node of its own group while there is room above', () => {
+        const members = [
+            { x: 106, y: 400, w: 200, h: 60 },
+            { x: 100, y: 402, w: 300, h: 40 },
+            { x: 300, y: 500, w: 100, h: 100 },
+        ];
+        const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        for (const [w, h, inset] of [
+            [150, 24, 6],
+            [900, 24, 6],
+            [400, 300, 40],
+        ]) {
+            const pill = placeGroupTitle(group, w, h, inset, [group, { x: 600, y: 0, w: 300, h: 900 }]);
+            for (const node of members) expect(overlaps(pill, node)).toBe(false);
+        }
     });
 
     it('never makes a title wider than its group, inside its insets', () => {

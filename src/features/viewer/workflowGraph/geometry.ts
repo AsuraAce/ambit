@@ -39,7 +39,7 @@ export const FAR_SCALE = 0.5;
 export const FAR_EXIT_SCALE = 0.55;
 /** Below this scale the far canvas shows the overview: node shapes and group titles, no node text. */
 export const OVERVIEW_SCALE = 0.22;
-/** A group title pill's height, in world units, inside the group's top band. */
+/** A group title pill's height, in world units; the pill sits just above the group's top edge. */
 export const GROUP_TITLE_H = 24;
 
 /** How long a group fold takes; workflowGraph.css uses the same time. */

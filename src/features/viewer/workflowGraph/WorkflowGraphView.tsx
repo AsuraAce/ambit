@@ -322,9 +322,12 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         shownWiresRef.current = shownWires;
     });
 
-    // Each open group's title is a pill at its top-left.
+    // Each open group's title is a pill just above its top-left (placeGroupTitle).
     const titleSlots = React.useMemo(() => {
         const slots = new Map<string, { rect: Rect; count: boolean }>();
+        const boxes = model.groups
+            .filter((group) => !scene.hiddenGroups.has(group.key))
+            .map((group) => groupBox(group, foldedGroups.has(group.key)));
         const family = getComputedStyle(document.documentElement).fontFamily || 'sans-serif';
         for (const group of model.groups) {
             if (scene.hiddenGroups.has(group.key) || foldedGroups.has(group.key)) continue;
@@ -333,7 +336,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             // A narrow group drops the count before it cuts the title.
             const count = countFits(titleW, countW, group.w - 2 * TITLE_INSET - TITLE_CHROME);
             const width = titleW + TITLE_CHROME + (count ? countW : 0);
-            const rect = placeGroupTitle(groupBox(group, false), width, GROUP_TITLE_H, TITLE_INSET);
+            const rect = placeGroupTitle(groupBox(group, false), width, GROUP_TITLE_H, TITLE_INSET, boxes);
             slots.set(group.key, { rect, count });
         }
         return slots;
@@ -891,6 +894,19 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         pendingFlyRef.current = null;
         flyToNode(id);
     });
+    // A double-click on a node's header folds it, and each of its two clicks has glided the view to the node as it
+    // was. Once the fold is drawn, the view centres on the node's new height instead.
+    const recentreRef = React.useRef<string | null>(null);
+    const recentreAfterFold = (event: React.MouseEvent<HTMLDivElement>) => {
+        if (!(event.target instanceof Element) || event.target.closest('.wg-cb')) return;
+        recentreRef.current = event.target.closest('.wg-nh')?.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId ?? null;
+    };
+    React.useLayoutEffect(() => {
+        const id = recentreRef.current;
+        if (id === null) return;
+        recentreRef.current = null;
+        flyToNode(id, true);
+    });
     const announceNode = (id: string) => {
         const node = model.byId.get(id);
         if (node) setAnnouncement(`${node.title}, ${node.nodeType}`);
@@ -1352,6 +1368,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                     onPointerMove={handlePointerMove}
                     onPointerUp={endDrag}
                     onPointerCancel={endDrag}
+                    onDoubleClick={recentreAfterFold}
                     onPointerLeave={(event) => setHoverPill(event.currentTarget, null)}
                 >
                     <div ref={dotsRef} className="wg-dots" />
