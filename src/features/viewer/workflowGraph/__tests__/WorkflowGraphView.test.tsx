@@ -1806,6 +1806,20 @@ describe('WorkflowGraphView', () => {
             expect(node('1').classList.contains('miss')).toBe(false);
         });
 
+        // Pointing lights the image's node the way a search does, so the picked node's focus veil gives way to it.
+        it('lifts the picked node’s focus while the picture points, and brings it back after', () => {
+            renderFloat();
+            fireEvent.click(pic());
+            fireEvent.pointerLeave(pic());
+            const world = () => screen.getByTestId('workflow-graph-world');
+            expect(world().hasAttribute('data-focus')).toBe(true);
+            fireEvent.pointerEnter(pic());
+            expect(world().hasAttribute('data-focus')).toBe(false);
+            expect(lit()).toEqual(['2']);
+            fireEvent.pointerLeave(pic());
+            expect(world().hasAttribute('data-focus')).toBe(true);
+        });
+
         it('lights the node while the picture has the keyboard focus', () => {
             renderFloat();
             fireEvent.keyDown(document.body, { key: 'Tab' });
