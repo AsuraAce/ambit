@@ -5,6 +5,7 @@
     --wg-spring: cubic-bezier(0.16, 1, 0.3, 1);
     --wg-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
     --wg-ww: 2.2px;
+    --wg-frost-blur: blur(14px) saturate(1.2);
 
     position: fixed;
     inset: 0;
@@ -704,7 +705,7 @@
 /* Floating controls */
 .wg-frost {
     background: var(--graph-frost);
-    backdrop-filter: blur(14px) saturate(1.2);
+    backdrop-filter: var(--wg-frost-blur);
     border: 1px solid var(--graph-line-hi);
     box-shadow: 0 10px 30px var(--graph-shadow);
 }
@@ -717,6 +718,22 @@
     gap: 6px;
     padding: 5px;
     border-radius: 10px;
+}
+
+/* A toolbar holds frosted popovers: the search results and the wire menus. A backdrop-filter on the toolbar itself
+   makes it their backdrop root, so their own blur would reach nothing past it and the graph would show through. The
+   toolbar's blur is drawn on a layer behind its content instead. */
+.wg-tb.wg-frost {
+    backdrop-filter: none;
+}
+
+.wg-tb.wg-frost::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    backdrop-filter: var(--wg-frost-blur);
 }
 
 .wg-tb.bottom-left {
@@ -1100,7 +1117,9 @@ button.wg-crumb:hover {
     overflow: auto;
     padding: 5px;
     border-radius: 10px;
+    /* scrollbar-width makes the browser ignore the app's ::-webkit-scrollbar thumbs, so the colour is set here. */
     scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb-dark) transparent;
 }
 
 .wg-res {
