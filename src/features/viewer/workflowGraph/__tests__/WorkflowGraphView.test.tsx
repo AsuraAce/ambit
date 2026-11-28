@@ -8,7 +8,14 @@ import { useSettingsStore } from '../../../../stores/settingsStore';
 import { useWorkflowGraphStore } from '../../../../stores/workflowGraphStore';
 import { useViewerKeyboard } from '../../hooks/useViewerKeyboard';
 import { WIRE_DRAW_LIMIT } from '../entrance';
-import { FOCUS_REST_NODE_ALPHA, farSceneFor, layoutGroupLabels } from '../farCanvas';
+import {
+    FOCUS_GROUP_ALPHA,
+    FOCUS_REST_NODE_ALPHA,
+    FOCUS_REST_WIRE_ALPHA,
+    FOCUS_WIRE_WIDTH,
+    farSceneFor,
+    layoutGroupLabels,
+} from '../farCanvas';
 import {
     DETAIL_FADE_SCALE,
     DETAIL_STEPS,
@@ -28,6 +35,18 @@ import { handleLayoutRequest, type LayoutRequest, type LayoutResponse } from '..
 import { LAYOUT_TIME_CAP_MS } from '../useTidyPositions';
 import WorkflowGraphView from '../WorkflowGraphView';
 import { canvasGroup, canvasLink, canvasNode, level, port, report } from './canvasFixtures';
+
+// Counts each node's renders, so a test can tell which nodes a change re-rendered. The real node still renders.
+const nodeRenders = vi.hoisted(() => new Map<string, number>());
+vi.mock('../GraphNode', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../GraphNode')>();
+    const { createElement, memo } = await import('react');
+    const Counted = (props: React.ComponentProps<typeof actual.GraphNode>) => {
+        nodeRenders.set(props.node.id, (nodeRenders.get(props.node.id) ?? 0) + 1);
+        return createElement(actual.GraphNode, props);
+    };
+    return { ...actual, GraphNode: memo(Counted) };
+});
 
 /** Runs the real layout on the main thread, answering like the worker does. */
 class FakeLayoutWorker {
@@ -1215,7 +1234,9 @@ describe('WorkflowGraphView', () => {
             );
             return { ...view, onClose };
         };
-        const wires = () => Array.from(document.querySelectorAll<SVGPathElement>('.wg-world .wg-wire'));
+        // The wire layer under the focus veil; the picked node's wires are drawn again over it (litWires).
+        const wires = () => Array.from(document.querySelectorAll<SVGPathElement>('.wg-world .wg-wires:not(.wg-lit) .wg-wire'));
+        const litWires = () => Array.from(document.querySelectorAll<SVGPathElement>('.wg-world .wg-lit .wg-wire'));
         const drawnWires = () => wires().filter((wire) => !wire.classList.contains('gone'));
         const pickNode = (id: string) => {
             const element = document.querySelector<HTMLElement>(`.wg-world [data-node-id="${id}"]`)!;
@@ -1463,25 +1484,46 @@ describe('WorkflowGraphView', () => {
         describe('the picked node’s focus', () => {
             const node = (id: string) => document.querySelector<HTMLElement>(`.wg-world [data-node-id="${id}"]`)!;
             const wireOf = (type: string) => wires().find((wire) => wire.classList.contains(`t-${type}`))!;
+            const litTypes = () => litWires().map((wire) => Array.from(wire.classList).find((name) => name.startsWith('t-')));
+            const world = () => screen.getByTestId('workflow-graph-world');
 
             it('keeps the picked node, its neighbours and its wires in full, and fades the rest', () => {
                 renderWires();
                 pickNode('1');
-                expect(wireOf('latent').classList.contains('lit')).toBe(true);
-                expect(wireOf('image').classList.contains('dim')).toBe(true);
-                expect(['1', '2', '3'].map((id) => node(id).classList.contains('dim'))).toEqual([false, false, true]);
+                // The world's veil covers every node not marked related; the picked node's wires are drawn over it.
+                expect(world().hasAttribute('data-focus')).toBe(true);
+                expect(litTypes()).toEqual(['t-latent']);
+                expect(litWires().every((wire) => wire.classList.contains('lit'))).toBe(true);
+                expect(['1', '2', '3'].map((id) => node(id).classList.contains('rel'))).toEqual([true, true, false]);
                 pickNode('2');
-                expect(['latent', 'image'].map((type) => wireOf(type).classList.contains('lit'))).toEqual([true, true]);
-                expect(['1', '2', '3'].some((id) => node(id).classList.contains('dim'))).toBe(false);
+                expect(litTypes().sort()).toEqual(['t-image', 't-latent']);
+                expect(['1', '2', '3'].every((id) => node(id).classList.contains('rel'))).toBe(true);
+                // The wires under the veil keep their classes: a pick restyles only the lit copies.
+                expect(wires().some((wire) => wire.classList.contains('lit'))).toBe(false);
+            });
+
+            // On a large graph a selection change must cost about what it did before the focus: a node the picked node
+            // does not touch, before or after, is not re-rendered. The world's veil covers it.
+            it('re-renders only the nodes whose part in the focus changes when the pick changes', () => {
+                renderWires();
+                nodeRenders.clear();
+                pickNode('1');
+                expect(nodeRenders.has('3')).toBe(false);
+                nodeRenders.clear();
+                fireEvent.click(screen.getByRole('button', { name: 'Close the node details' }));
+                expect(document.querySelector('.wg-panel')).toBeNull();
+                expect(nodeRenders.has('3')).toBe(false);
             });
 
             it('fades nothing with no node picked, or while a search is showing its hits', () => {
                 renderWires();
-                expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit')).toHaveLength(0);
+                expect(world().hasAttribute('data-focus')).toBe(false);
+                expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit, .wg-world .rel')).toHaveLength(0);
                 pickNode('1');
                 fireEvent.keyDown(document.body, { key: '/' });
                 fireEvent.change(screen.getByRole('combobox', { name: 'Find a node or value' }), { target: { value: 'Save' } });
-                expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit')).toHaveLength(0);
+                expect(world().hasAttribute('data-focus')).toBe(false);
+                expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit, .wg-world .rel')).toHaveLength(0);
             });
 
             it('keeps a Hidden wire hidden rather than faded', () => {
@@ -1489,46 +1531,59 @@ describe('WorkflowGraphView', () => {
                 openMenu('Wires');
                 choose(/^Hidden/);
                 pickNode('1');
-                expect(wireOf('latent').classList.contains('lit')).toBe(true);
+                expect(litTypes()).toEqual(['t-latent']);
                 expect(wireOf('image').classList.contains('gone')).toBe(true);
-                expect(wireOf('image').classList.contains('dim')).toBe(false);
             });
 
-            it('fades groups and their pills, but not a folded group that hides a neighbour', () => {
+            it('leaves groups and their pills under the veil, but raises a folded group that hides a neighbour', () => {
                 renderGraph();
                 const group = () => document.querySelector<HTMLElement>('.wg-world .wg-group')!;
                 pickNode('2');
-                expect(group().classList.contains('dim')).toBe(true);
-                expect(document.querySelector('.wg-world .wg-gtitle')?.classList.contains('dim')).toBe(true);
+                expect(group().classList.contains('rel')).toBe(false);
                 fireEvent.click(screen.getByRole('button', { name: 'Fold group Sampling' }));
                 pickNode('2');
-                expect(group().classList.contains('dim')).toBe(false);
+                expect(group().classList.contains('rel')).toBe(true);
             });
 
-            // The levels the owner judges in the smoke; a change here is a change to what they accepted.
-            it('fades nodes to 35 %, wires to 20 % and groups to 50 %, and widens the lit wires 1.6 times', () => {
-                const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
-                const rule = (selector: string) =>
-                    new RegExp(`${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1] ?? '';
-                expect(rule('.wg-node.dim')).toMatch(/opacity:\s*calc\(var\(--wg-node-alpha, 1\) \* 0\.35\);/);
-                expect(rule('.wg-wire.dim')).toMatch(/opacity:\s*0\.2;/);
-                expect(rule('.wg-group.dim,\\s*.wg-gtitle.dim')).toMatch(/opacity:\s*0\.5;/);
-                expect(rule('.wg-wire.lit')).toMatch(/stroke-width:\s*calc\(var\(--wg-ww\) \* 1\.6\);/);
+            // jsdom applies no stylesheet, so these check the rules.
+            const graphCss = () => readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+            const escape = (selector: string) => selector.replace(/[.[\]():]/g, '\\$&');
+            const rule = (css: string, selector: string) =>
+                new RegExp(`(?:^|\\n)${escape(selector)}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+            const zOf = (body: string) => Number(/z-index:\s*(\d+);/.exec(body)?.[1]);
+
+            // The levels the owner judges in the smoke, the same in the near view as on the far canvas: a change here is
+            // a change to what they accepted.
+            it('fades nodes, groups and pills to 35 % and wires to 20 % as the far canvas does, and widens the lit wires', () => {
+                const css = graphCss();
+                expect(rule(css, '.wg-world::after')).toMatch(/background:\s*var\(--graph-canvas\);/);
+                const veil = Number(/opacity:\s*([\d.]+);/.exec(rule(css, '.wg-world[data-focus]::after'))?.[1]);
+                expect(1 - veil).toBeCloseTo(FOCUS_REST_NODE_ALPHA);
+                expect(1 - veil).toBeCloseTo(FOCUS_GROUP_ALPHA);
+                // The unlit wires fade with their layer under the veil; a fold's move still hides the layer.
+                const layer = /opacity:\s*calc\(([\d.]+) \/ ([\d.]+)\);/.exec(
+                    rule(css, '.wg-world[data-focus]:not(.moving) .wg-wires:not(.wg-lit)')
+                );
+                expect(Number(layer?.[1])).toBeCloseTo(FOCUS_REST_WIRE_ALPHA);
+                expect(Number(layer?.[2])).toBeCloseTo(1 - veil);
+                expect(rule(css, '.wg-wire.lit')).toMatch(/stroke-width:\s*calc\(var\(--wg-ww\) \* 1\.6\);/);
+                expect(FOCUS_WIRE_WIDTH).toBe(1.6);
             });
 
             // The far canvas draws the arrow keys' ring in full on a faded node and multiplies a muted node's fade by
-            // the focus fade; the near view must agree. An outline fades with its node, so the ring's node keeps its
-            // own opacity there, while a search fades it too. jsdom applies no stylesheet, so this checks the rules.
+            // the focus fade; the near view must agree. An outline fades with its node, so the ring's node rises over the
+            // veil and keeps its own opacity, while a search fades it too.
             it('keeps the arrow keys’ ring in full on a faded node, and fades a muted node by both, as the canvas does', () => {
-                const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
-                const rule = (selector: string) =>
-                    new RegExp(`(?:^|\\n)${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1];
-                expect(rule('.wg-node.mute')).toMatch(/--wg-node-alpha:\s*0\.45;\s*opacity:\s*var\(--wg-node-alpha\);/);
-                expect(rule('.wg-node.kf.dim,\\s*.wg-node.kf.miss')).toMatch(/opacity:\s*var\(--wg-node-alpha, 1\);/);
-                // The ring rule comes after both fades, so it wins over them.
-                const at = (selector: string) => graphCss.search(new RegExp(`(?:^|\\n)${selector.replace(/\./g, '\\.')}\\s*[{,]`));
-                expect(at('.wg-node.kf.dim')).toBeGreaterThan(Math.max(at('.wg-node.dim'), at('.wg-node.miss')));
-                expect(FOCUS_REST_NODE_ALPHA).toBe(0.35);
+                const css = graphCss();
+                const veil = zOf(rule(css, '.wg-world::after'));
+                expect(zOf(rule(css, '.wg-world[data-focus] .wg-node.kf'))).toBeGreaterThan(veil);
+                expect(zOf(rule(css, '.wg-world[data-focus] .wg-node.rel,\n.wg-world[data-focus] .wg-group.rel'))).toBeGreaterThan(veil);
+                expect(zOf(rule(css, '.wg-wires.wg-lit'))).toBeGreaterThan(veil);
+                // A muted node keeps its own fade, which the veil over it multiplies.
+                expect(rule(css, '.wg-node.mute')).toMatch(/--wg-node-alpha:\s*0\.45;\s*opacity:\s*var\(--wg-node-alpha\);/);
+                expect(rule(css, '.wg-node.kf.miss')).toMatch(/opacity:\s*var\(--wg-node-alpha, 1\);/);
+                const at = (selector: string) => css.search(new RegExp(`(?:^|\\n)${escape(selector)}\\s*[{,]`));
+                expect(at('.wg-node.kf.miss')).toBeGreaterThan(at('.wg-node.miss'));
             });
 
             it('marks the arrow keys’ node as faded and ringed when it is not wired to the picked node', () => {
@@ -1539,7 +1594,7 @@ describe('WorkflowGraphView', () => {
                 for (let step = 0; step < 4 && !node('3').classList.contains('kf'); step++)
                     fireEvent.keyDown(canvas, { key: 'ArrowRight' });
                 expect(node('3').classList.contains('kf')).toBe(true);
-                expect(node('3').classList.contains('dim')).toBe(true);
+                expect(node('3').classList.contains('rel')).toBe(false);
             });
         });
     });

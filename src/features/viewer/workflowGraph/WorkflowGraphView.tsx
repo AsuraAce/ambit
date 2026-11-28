@@ -1174,7 +1174,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             return (
                 <div
                     key={`title-${group.key}`}
-                    className={focus ? 'wg-gtitle dim' : 'wg-gtitle'}
+                    className="wg-gtitle"
                     style={style}
                     data-group-key={group.key}
                     onClick={(event) => clickPill(event, group.key)}
@@ -1266,19 +1266,22 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         svg.classList.add('swap');
     }, [shape]);
     const drawnKeys = React.useMemo(() => new Set(drawnWires.map((wire) => wire.key)), [drawnWires]);
-    // A wire Hidden leaves out is gone; with a node picked, its own wires are lit and the rest dim, unless a fold is
-    // moving the wire (its fade or ease leads then).
-    const wireFocus = (key: string, motion: string | null) => {
-        if (!drawnKeys.has(key)) return ' gone';
-        if (!focus) return '';
-        if (focus.wires.has(key)) return ' lit';
-        return motion ? '' : ' dim';
-    };
     // Moving dots run on the picked node's wires, in near view (the far rules hide them); never under reduced motion.
     const flowing =
         prefs.movingDots && selected !== null && !reducedMotion()
             ? drawnWires.filter((wire) => wire.from === selected || wire.to === selected)
             : [];
+    const flowPaths = flowing.map((wire) => <path key={`flow-${wire.key}`} className="wg-flow" d={wire.d} />);
+    const wirePath = ({ wire, motion }: (typeof shownWires)[number], lit: boolean) => (
+        <path
+            key={wire.key}
+            className={`wg-wire t-${wire.type}${wire.bypassed ? ' bypassed' : ''}${motion ? ` ${motion}` : ''}${drawnKeys.has(wire.key) ? '' : ' gone'}${lit ? ' lit' : ''}`}
+            d={wire.d}
+            // CSS eases the d property, not the attribute: a morphing wire carries its route
+            // in its style too, so the change from the old route is a transition.
+            style={motion === 'morph' ? { d: `path("${wire.d}")` } : undefined}
+        />
+    );
 
     const hint =
         model.nodes.length === 0
@@ -1384,24 +1387,25 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                         data-testid="workflow-graph-world"
                         // An attribute, not a class: apply() toggles classes on this element that a re-render must keep.
                         data-searching={spot ? '' : undefined}
+                        // The picked node's focus shows one veil over what it does not touch, so a pick re-renders only
+                        // the nodes whose part in it changes (GraphNode's related, which rise above it), not every node.
+                        data-focus={focus ? '' : undefined}
                     >
                         {positions ? (
                             <>
                                 <svg ref={wiresRef} className="wg-wires" aria-hidden="true">
-                                    {shownWires.map(({ wire, motion }) => (
-                                        <path
-                                            key={wire.key}
-                                            className={`wg-wire t-${wire.type}${wire.bypassed ? ' bypassed' : ''}${motion ? ` ${motion}` : ''}${wireFocus(wire.key, motion)}`}
-                                            d={wire.d}
-                                            // CSS eases the d property, not the attribute: a morphing wire carries its route
-                                            // in its style too, so the change from the old route is a transition.
-                                            style={motion === 'morph' ? { d: `path("${wire.d}")` } : undefined}
-                                        />
-                                    ))}
-                                    {flowing.map((wire) => (
-                                        <path key={`flow-${wire.key}`} className="wg-flow" d={wire.d} />
-                                    ))}
+                                    {shownWires.map((shown) => wirePath(shown, false))}
+                                    {focus ? null : flowPaths}
                                 </svg>
+                                {focus ? (
+                                    // The picked node's wires, drawn again over the focus veil, with their moving dots.
+                                    <svg className="wg-wires wg-lit" aria-hidden="true" data-testid="workflow-graph-lit-wires">
+                                        {shownWires
+                                            .filter(({ wire }) => focus.wires.has(wire.key) && drawnKeys.has(wire.key))
+                                            .map((shown) => wirePath(shown, true))}
+                                        {flowPaths}
+                                    </svg>
+                                ) : null}
                                 {model.groups.map((group) => {
                                     if (scene.hiddenGroups.has(group.key)) return null;
                                     const shut = foldedGroups.has(group.key);
@@ -1417,7 +1421,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                                     return (
                                         <div
                                             key={group.key}
-                                            className={`wg-group${shut ? ' shut' : ''}${spotGroups?.has(group.key) ? ' hit' : ''}${focus && !(shut && focus.groups.has(group.key)) ? ' dim' : ''}`}
+                                            className={`wg-group${shut ? ' shut' : ''}${spotGroups?.has(group.key) ? ' hit' : ''}${shut && focus?.groups.has(group.key) ? ' rel' : ''}`}
                                             style={style}
                                             data-group-key={group.key}
                                         >
@@ -1452,7 +1456,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                                             selected={selected === node.id}
                                             cursor={canvasFocused && cursor === node.id}
                                             found={spot ? (spot.has(node.id) ? 'hit' : 'miss') : null}
-                                            dimmed={focus !== null && !focus.nodes.has(node.id) && !leaving}
+                                            related={focus?.nodes.has(node.id) ?? false}
                                             onToggleFold={toggleNode}
                                             onOpen={canOpen(node) ? openFromPointer : undefined}
                                         />

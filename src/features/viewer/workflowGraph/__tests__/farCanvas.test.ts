@@ -521,8 +521,8 @@ describe('the picked node’s focus on the far canvas', () => {
             // Nodes 1 and 2 are wired; 3 and 4 are not.
             expect(count(paints, 'fill:a@1')).toBe(2);
             expect(count(paints, 'fill:a@0.35')).toBe(2);
-            // The group's box and its pill's backing.
-            expect(count(paints, 'fill:g@0.5')).toBe(2);
+            // The group's box and its pill's outline (the overview also tints nodes in the group's colour).
+            expect(count(paints, 'stroke:g@0.35')).toBe(2);
             expect(paints).not.toContain('fill:g@1');
         }
     });
@@ -551,7 +551,7 @@ describe('the picked node’s focus on the far canvas', () => {
         const { drawing, focus } = focused('2', new Set([groupKey]));
         drawFarScene(ctx, drawing, view, 1, 'far', null, NO_FAR_MARKS, null, focus);
         expect(paints).toContain('fill:g@1');
-        expect(paints).not.toContain('fill:g@0.5');
+        expect(paints).not.toContain('fill:g@0.35');
     });
 
     // The arrow keys' ring on a faded node must still be seen.

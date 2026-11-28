@@ -534,7 +534,8 @@ export interface FarFocus {
 
 export const FOCUS_REST_NODE_ALPHA = 0.35;
 export const FOCUS_REST_WIRE_ALPHA = 0.2;
-export const FOCUS_GROUP_ALPHA = 0.5;
+// The near view fades groups and pills under the same veil as the nodes, so the far canvas fades them alike.
+export const FOCUS_GROUP_ALPHA = 0.35;
 export const FOCUS_WIRE_WIDTH = 1.6;
 
 export const prepareFarFocus = (scene: FarScene, palette: FarPalette, focus: Focus): FarFocus => {
