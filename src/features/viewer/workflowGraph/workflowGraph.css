@@ -1547,6 +1547,11 @@ button.wg-crumb:hover {
     margin: 2px 9px 6px;
 }
 
+/* In a menu the switch spans the menu, so its buttons share the track evenly instead of leaving it empty at the end. */
+.wg-mseg button {
+    flex: 1;
+}
+
 .wg-mdiv {
     height: 1px;
     background: var(--graph-line);

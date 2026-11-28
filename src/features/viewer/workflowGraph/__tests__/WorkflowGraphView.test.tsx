@@ -1247,6 +1247,17 @@ describe('WorkflowGraphView', () => {
             expect(screen.getByRole('dialog', { name: 'Workflow graph' }).getAttribute('data-wire-width')).toBe('thick');
         });
 
+        // The owner's look on smoke-423: the Width switch's track spans the menu, and its buttons left it empty after
+        // Thick. jsdom lays nothing out, so this guards the rule: in a menu the buttons share the track.
+        it('lets the Width buttons share the whole track in the Wires menu', () => {
+            renderWires();
+            openMenu('Wires');
+            expect(screen.getByRole('group', { name: 'Wire width' }).classList.contains('wg-mseg')).toBe(true);
+            const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+            const button = /(?:^|\n)\.wg-mseg button\s*\{([^}]*)\}/.exec(graphCss)?.[1];
+            expect(button).toMatch(/flex:\s*1;/);
+        });
+
         // Hidden clears the canvas of wires but keeps the picked node's, so its connections can still be read.
         it('with Hidden wires, shows only the picked node’s wires, with moving dots on them', () => {
             renderWires();
