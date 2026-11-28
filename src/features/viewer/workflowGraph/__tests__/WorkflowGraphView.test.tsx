@@ -1806,6 +1806,26 @@ describe('WorkflowGraphView', () => {
             expect(node('1').classList.contains('miss')).toBe(false);
         });
 
+        // A key pressed on a clicked picture (Esc) makes its focus visible, so the focus the window gives back on its
+        // return would light the node with no pointer on the picture. The picture lets go of its focus with the window.
+        it('lets go of the picture’s focus when the window loses it, so nothing relights on return', () => {
+            renderFloat();
+            fireEvent.pointerEnter(pic());
+            fireEvent.pointerDown(pic(), { button: 0, pointerId: 1 });
+            act(() => pic().focus());
+            fireEvent.pointerUp(pic(), { button: 0, pointerId: 1 });
+            fireEvent.pointerLeave(pic());
+            fireEvent.keyDown(pic(), { key: 'Escape' });
+            act(() => {
+                window.dispatchEvent(new FocusEvent('blur'));
+            });
+            expect(document.activeElement).not.toBe(pic());
+            act(() => {
+                window.dispatchEvent(new FocusEvent('focus'));
+            });
+            expect(lit()).toEqual([]);
+        });
+
         // Pointing lights the image's node the way a search does, so the picked node's focus veil gives way to it.
         it('lifts the picked node’s focus while the picture points, and brings it back after', () => {
             renderFloat();
