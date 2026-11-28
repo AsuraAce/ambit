@@ -9,11 +9,12 @@ import {
     NO_FAR_MARKS,
     prepareFarArrival,
     prepareFarDrawing,
+    prepareFarFocus,
     readFarPalette,
     type FarPalette,
 } from '../farCanvas';
 import { ARRIVE_STEPS, planEntrance } from '../entrance';
-import { FAR_SCALE, groupBox, LOWEST_SCALE, OVERVIEW_SCALE, nodeHeight, sceneFor, wirePaths } from '../geometry';
+import { FAR_SCALE, focusOf, groupBox, LOWEST_SCALE, OVERVIEW_SCALE, nodeHeight, sceneFor, wirePaths } from '../geometry';
 import { GROUP_TITLE_CAP_PX, OVERVIEW_TITLE_MIN_PX, TITLE_CHROME, TITLE_INSET } from '../groupTitles';
 import { buildGraphModel, savedPositions } from '../graphModel';
 import { canvasGroup, canvasLink, canvasNode, level, port } from './canvasFixtures';
@@ -113,7 +114,8 @@ const recordingCanvas = () => {
     const calls: string[] = [];
     const texts: string[] = [];
     const paints: string[] = [];
-    const style = { fill: '', stroke: '', alpha: 1 };
+    const widths: { stroke: string; width: number }[] = [];
+    const style = { fill: '', stroke: '', alpha: 1, width: 1 };
     const ctx = new Proxy(
         { canvas: { width: 800, height: 600 }, measureText: (text: string) => ({ width: text.length }) },
         {
@@ -124,17 +126,21 @@ const recordingCanvas = () => {
                           calls.push(String(key));
                           if (key === 'fillText') texts.push(String(args[0]));
                           if (key === 'fill' || key === 'fillText') paints.push(`${String(key)}:${style.fill}@${style.alpha}`);
-                          if (key === 'stroke') paints.push(`stroke:${style.stroke}@${style.alpha}`);
+                          if (key === 'stroke') {
+                              paints.push(`stroke:${style.stroke}@${style.alpha}`);
+                              widths.push({ stroke: style.stroke, width: style.width });
+                          }
                       },
             set: (_target, key, value) => {
                 if (key === 'fillStyle') style.fill = String(value);
                 if (key === 'strokeStyle') style.stroke = String(value);
                 if (key === 'globalAlpha') style.alpha = Number(value);
+                if (key === 'lineWidth') style.width = Number(value);
                 return true;
             },
         }
     ) as unknown as CanvasRenderingContext2D;
-    return { ctx, calls, texts, paints };
+    return { ctx, calls, texts, paints, widths };
 };
 
 const look = { fill: 'a', stroke: 'b', alpha: 1, dashed: false };
@@ -292,8 +298,9 @@ describe('layoutGroupLabels', () => {
         expect(narrow).toMatchObject({ text: 'Group', count: null });
     });
 
-    // Every pill sits at its group's top-left at every level, so it never moves while the view zooms.
-    it('puts every pill at its group’s top-left, at every zoom', () => {
+    // Every pill sits just above its group's top-left at every level, so it never covers the group's nodes and never
+    // moves while the view zooms.
+    it('puts every pill just above its group’s top-left edge, at every zoom', () => {
         const box = group('a', 'Upscale', 300, 100, 2000, 1000);
         for (const [s, level] of [
             [0.45, 'far'],
@@ -301,11 +308,11 @@ describe('layoutGroupLabels', () => {
             [0.15, 'overview'],
         ] as const) {
             const [label] = layoutGroupLabels({ groups: [box] }, s, level, measure);
-            // Inset from the corner by at most 6 px on screen, the same along both edges.
+            // In from the left edge by at most 6 px on screen, and half that clear of the top edge.
             const inset = label.rect.x - box.x;
             expect(inset).toBeGreaterThan(0);
             expect(inset * s).toBeLessThanOrEqual(6 + 1e-9);
-            expect(label.rect.y - box.y).toBeCloseTo(inset, 9);
+            expect(box.y - (label.rect.y + label.rect.h)).toBeCloseTo(inset / 2, 9);
         }
     });
 
@@ -317,31 +324,32 @@ describe('layoutGroupLabels', () => {
         expect(labels.map((label) => label.key)).toEqual(['big']);
     });
 
-    // At Fit on Lily a short group's pill, a few hundred world units tall that far out, ran over the group below and
-    // read as its title. A pill has to stay inside its own group and off the others: it shrinks to the floor first,
-    // and a group it still won't fit goes without a title.
-    describe('a short group above another', () => {
-        const below = group('below', 'Sampling', 0, 340, 3000, 2000);
+    // Zoomed out, a pill grows to hundreds of world units. Over the group above it would read as that group's title, so
+    // a pill with no room above goes into its own group's corner, and is dropped only if it does not fit there either.
+    describe('a group stacked under another', () => {
+        const upper = group('upper', 'Loaders', 0, 0, 3000, 200);
         const keys = (labels: readonly { key: string }[]) => labels.map((label) => label.key);
+        const pill = (labels: readonly { key: string; rect: { y: number; h: number } }[], key: string) =>
+            labels.find((label) => label.key === key)!.rect;
 
-        it('drops the short group’s overview pill when not even the floor size fits', () => {
-            const short = group('short', 'Loaders', 0, 0, 3000, 200);
-            expect(keys(layoutGroupLabels({ groups: [short, below] }, 0.1, 'overview', measure))).toEqual(['below']);
+        it('keeps the upper pill above its group and nudges the lower one into its corner', () => {
+            const lower = group('lower', 'Sampling', 0, 340, 3000, 2000);
+            const labels = layoutGroupLabels({ groups: [upper, lower] }, 0.1, 'overview', measure);
+            expect(keys(labels).sort()).toEqual(['lower', 'upper']);
+            expect(pill(labels, 'upper').y + pill(labels, 'upper').h).toBeLessThan(0);
+            expect(pill(labels, 'lower').y).toBeGreaterThan(340);
         });
 
-        it('shrinks the overview pill to the floor when that fits, without its count', () => {
-            // At 10 % the pill's bottom sits about 318 world units down at the cap and 263 at the floor.
-            const short = group('short', 'Loaders', 0, 0, 3000, 280);
-            const labels = layoutGroupLabels({ groups: [short, below] }, 0.1, 'overview', measure);
-            const pill = labels.find((label) => label.key === 'short');
-            expect(pill).toMatchObject({ text: 'Loaders', count: null, px: OVERVIEW_TITLE_MIN_PX });
-            expect(pill!.rect.y + pill!.rect.h).toBeLessThanOrEqual(280);
-            expect(pill!.rect.y + pill!.rect.h).toBeLessThan(below.y);
+        it('keeps the lower pill above its edge where the gap fits it', () => {
+            const lower = group('lower', 'Sampling', 0, 340, 3000, 2000);
+            const rect = pill(layoutGroupLabels({ groups: [upper, lower] }, 0.3, 'far', measure), 'lower');
+            expect(rect.y).toBeGreaterThanOrEqual(200);
+            expect(rect.y + rect.h).toBeLessThan(340);
         });
 
-        it('drops a far pill taller than its group', () => {
-            const short = group('short', 'Loaders', 0, 0, 3000, 60);
-            expect(keys(layoutGroupLabels({ groups: [short, below] }, 0.3, 'far', measure))).toEqual(['below']);
+        it('drops a nudged pill too tall for its short group, even at the floor size', () => {
+            const short = group('short', 'Upscale', 0, 210, 3000, 200);
+            expect(keys(layoutGroupLabels({ groups: [upper, short] }, 0.1, 'overview', measure))).toEqual(['upper']);
         });
 
         it('keeps the pill of a group around a nested one', () => {
@@ -351,10 +359,10 @@ describe('layoutGroupLabels', () => {
         });
     });
 
-    it('shows each far title with its node count, in a pill inside the group’s top band', () => {
+    it('shows each far title with its node count, in a pill above the group’s top edge', () => {
         const [label] = layoutGroupLabels({ groups: [group('a', 'Upscale', 0, 100, 2000, 1000)] }, 0.3, 'far', measure);
         expect(label).toMatchObject({ kind: 'pill', text: 'Upscale', count: '2 nodes' });
-        expect(label.rect.y).toBeGreaterThan(100);
+        expect(label.rect.y + label.rect.h).toBeLessThan(100);
     });
 
     // In a narrow group the title gets the room first: the count goes before the title is cut. On 152349 the
@@ -482,5 +490,85 @@ describe('the open row at far and overview', () => {
         const { ctx, paints } = recordingCanvas();
         drawFarScene(ctx, prepareFarDrawing(doorScene(new Set(['s'])), palette), { x: 0, y: 0, s: 0.2 }, 1, 'far');
         expect(paints).not.toContain('fill:sage@0.3');
+    });
+});
+
+// The near view's focus, kept at far and overview: until now those levels only ringed the picked node.
+describe('the picked node’s focus on the far canvas', () => {
+    beforeEach(() =>
+        vi.stubGlobal(
+            'Path2D',
+            class {
+                roundRect() {}
+            }
+        )
+    );
+    afterEach(() => vi.unstubAllGlobals());
+    const view = { x: 0, y: 0, s: 0.4 };
+    const focused = (selected: string, foldedGroups: ReadonlySet<string> = new Set()) => {
+        const scene = sceneFor(model, 'saved', foldedGroups);
+        const wires = wirePaths(model, positions, new Set(), scene, 'bundled');
+        const far = farSceneFor(model, positions, new Set(), foldedGroups, scene, wires);
+        return { drawing: prepareFarDrawing(far, palette), focus: prepareFarFocus(far, palette, focusOf(selected, wires, scene)) };
+    };
+    const count = (paints: string[], paint: string) => paints.filter((each) => each === paint).length;
+
+    it('draws the picked node and its neighbour in full and fades the other nodes, the groups and their pills', () => {
+        for (const level of ['far', 'overview'] as const) {
+            const { ctx, paints } = recordingCanvas();
+            const { drawing, focus } = focused('1');
+            drawFarScene(ctx, drawing, view, 1, level, null, NO_FAR_MARKS, null, focus);
+            // Nodes 1 and 2 are wired; 3 and 4 are not.
+            expect(count(paints, 'fill:a@1')).toBe(2);
+            expect(count(paints, 'fill:a@0.35')).toBe(2);
+            // The group's box and its pill's outline (the overview also tints nodes in the group's colour).
+            expect(count(paints, 'stroke:g@0.35')).toBe(2);
+            expect(paints).not.toContain('fill:g@1');
+        }
+    });
+
+    it('draws the picked node’s wires in full at 1.6 times the width, and the others at 20 %', () => {
+        const base = (() => {
+            const { ctx, widths } = recordingCanvas();
+            drawFarScene(ctx, focused('1').drawing, view, 1);
+            return widths.find((each) => each.stroke === 'w')!.width;
+        })();
+        const lit = recordingCanvas();
+        const one = focused('1');
+        drawFarScene(lit.ctx, one.drawing, view, 1, 'far', null, NO_FAR_MARKS, null, one.focus);
+        expect(lit.paints).toContain('stroke:w@1');
+        expect(lit.widths.find((each) => each.stroke === 'w')!.width).toBeCloseTo(base * 1.6);
+        const away = recordingCanvas();
+        const three = focused('3');
+        drawFarScene(away.ctx, three.drawing, view, 1, 'far', null, NO_FAR_MARKS, null, three.focus);
+        expect(away.paints).toContain('stroke:w@0.2');
+        expect(away.paints).not.toContain('stroke:w@1');
+        expect(away.widths.find((each) => each.stroke === 'w')!.width).toBeCloseTo(base);
+    });
+
+    it('keeps a folded group that hides a neighbour in full', () => {
+        const { ctx, paints } = recordingCanvas();
+        const { drawing, focus } = focused('2', new Set([groupKey]));
+        drawFarScene(ctx, drawing, view, 1, 'far', null, NO_FAR_MARKS, null, focus);
+        expect(paints).toContain('fill:g@1');
+        expect(paints).not.toContain('fill:g@0.35');
+    });
+
+    // The arrow keys' ring on a faded node must still be seen.
+    it('rings a faded node in full', () => {
+        const { ctx, paints } = recordingCanvas();
+        const { drawing, focus } = focused('1');
+        drawFarScene(ctx, drawing, view, 1, 'far', null, { ...NO_FAR_MARKS, selected: '1', cursor: '3' }, null, focus);
+        expect(paints.filter((paint) => paint.startsWith('stroke:sage@'))).toEqual(['stroke:sage@1', 'stroke:sage@1']);
+    });
+
+    it('leaves the entrance to fade nodes in on its own', () => {
+        const { ctx, paints } = recordingCanvas();
+        const { drawing, focus } = focused('1');
+        const far = farScene(new Set(), new Set()).far;
+        const plan = planEntrance(far.nodes, false);
+        const steps = prepareFarArrival(far, palette, plan);
+        drawFarScene(ctx, drawing, view, 1, 'far', null, NO_FAR_MARKS, { steps, t: plan.end }, focus);
+        expect(paints.some((paint) => paint.endsWith('@0.35') || paint.endsWith('@0.5'))).toBe(false);
     });
 });

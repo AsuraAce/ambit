@@ -134,12 +134,13 @@ Moving around:
 
 - Drag the empty space to pan, and use the mouse wheel to zoom around the pointer.
 - **Fit** (`F`) shows the whole level. The **−** and **+** buttons, or the `-` and `+` keys, zoom out and in.
-- Zoomed far out, only the coloured group pills show, each with its node count. Closer in, the node titles appear, and close up every setting shows. Click a group's title pill to zoom to that group.
+- Zoomed far out, only the coloured group pills show, each with its node count. Closer in, the node titles appear, and close up every setting shows. Click a group's title pill to zoom to that group. The pill sits just above the group's top-left edge, so it never covers one of the group's nodes; where another group sits right above, the pill goes into its group's top-left corner instead.
 - **As saved** shows the file's own layout. **Tidy** lets Ambit lay the nodes out again, left to right.
 
 Reading nodes:
 
 - Click a node to open its side panel. The view glides to centre the node and keeps your zoom; zoomed out, at the node titles or further, the click instead flies to the node and zooms in to 100 %. Going to a node from the search, the side panel or the picture centres it, and zooms to 100 % if its text is still faded; the zoom and the move happen together. The panel shows the node's settings, **Inputs from** (where each input comes from), **Outputs to** (where each output goes), and its raw JSON with **Copy**. Click a row under Inputs from or Outputs to to go to that node.
+- While a node is picked, the graph fades everything that is not wired straight to it: the node, the nodes wired to it and its wires stay in full (its wires drawn wider), and the other nodes, wires and groups fade back. A folded group that hides one of those nodes stays in full. This holds at every zoom. While the search shows its matches, the search's fading applies instead.
 - Bypassed and muted nodes are marked as in ComfyUI. A note node shows its text.
 - Each node and each group has a fold button. Folding a group shrinks it to one box, and its wires join at the box.
 - `/` opens the search, **Find a node or value**. It matches node titles, node types and setting values. The matching nodes light up, and the Up and Down arrows and Enter pick one from the list.

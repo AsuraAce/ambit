@@ -7,32 +7,36 @@ export const TITLE_INSET = 6;
 
 const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-/**
- * Where a group's title goes: a pill at the top-left of the group (the owner's pick), drawn over the nodes. It never
- * moves to dodge them, so it sits in the same place at every zoom and in both views.
- *
- * @param group the group's box
- * @param w the title's full width, h its height (both in world units)
- * @param inset the pill's distance from the group's edges
- */
-export const placeGroupTitle = (group: Rect, w: number, h: number, inset: number): Rect => ({
-    x: group.x + inset,
-    y: group.y + inset,
-    w: Math.min(w, Math.max(0, group.w - inset * 2)),
-    h,
-});
-
 const contains = (outer: Rect, inner: Rect) =>
     outer.x <= inner.x && outer.y <= inner.y && outer.x + outer.w >= inner.x + inner.w && outer.y + outer.h >= inner.y + inner.h;
 
+/** Groups that neither hold nor sit inside `group`: the ones its pill must keep off. */
+const strangers = (group: Rect, groups: readonly Rect[]) =>
+    groups.filter((other) => other !== group && !contains(other, group) && !contains(group, other));
+
 /**
- * Whether a group's pill stays inside its group and off every other group's box. Groups nested in it or around it
- * don't count: pills over each other there are left to dropOverlaps. Zoomed far out a pill grows to hundreds of
- * world units, and one that runs over the group below reads as that group's title.
+ * Where a group's title goes: a pill just above the group's top edge, at its left inset (the owner's pick,
+ * 2026-11-28), so it never covers one of the group's nodes. It sits in the same place at every zoom and in both
+ * views. Where another group's box takes that space (a group stacked right under another), the pill is nudged into
+ * its own group's top-left corner instead, over the nodes, rather than over the other group.
+ *
+ * @param group the group's box
+ * @param w the title's full width, h its height (both in world units)
+ * @param inset the pill's distance from the group's left edge; half of it is the gap above the top edge
+ * @param groups every group's box drawn with it, for the nudge
+ */
+export const placeGroupTitle = (group: Rect, w: number, h: number, inset: number, groups: readonly Rect[] = []): Rect => {
+    const above = { x: group.x + inset, y: group.y - inset / 2 - h, w: Math.min(w, Math.max(0, group.w - inset * 2)), h };
+    return strangers(group, groups).some((other) => overlaps(above, other)) ? { ...above, y: group.y + inset } : above;
+};
+
+/**
+ * Whether a group's pill stays off every other group's box and, when nudged inside, within its group. Groups nested
+ * in it or around it don't count: pills over each other there are left to dropOverlaps. Zoomed far out a pill grows
+ * to hundreds of world units, and one that runs over another group reads as that group's title.
  */
 export const pillClear = (pill: Rect, group: Rect, groups: readonly Rect[]): boolean =>
-    pill.y + pill.h <= group.y + group.h &&
-    groups.every((other) => other === group || contains(other, group) || contains(group, other) || !overlaps(pill, other));
+    pill.y + pill.h <= group.y + group.h && strangers(group, groups).every((other) => !overlaps(pill, other));
 
 /** The title gets a group label's room first: the node count shows only beside a whole title. */
 export const countFits = (titleWidth: number, countWidth: number, room: number): boolean => titleWidth + countWidth <= room;

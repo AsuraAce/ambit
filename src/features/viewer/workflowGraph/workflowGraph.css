@@ -179,6 +179,21 @@
     opacity: 0;
 }
 
+/* A picked node's wires lead and the rest step back (the owner judges the levels in the smoke). */
+.wg-wire.lit {
+    stroke-width: calc(var(--wg-ww) * 1.6);
+}
+
+/* The picked node's wires are drawn again in their own layer, over the focus veil. The rest fade with their layer,
+   under the veil, to 0.2 in all, as on the far canvas; a fold's move still hides them. */
+.wg-wires.wg-lit {
+    z-index: 2;
+}
+
+.wg-world[data-focus]:not(.moving) .wg-wires:not(.wg-lit) {
+    opacity: calc(0.2 / 0.35);
+}
+
 /* A new wire shape fades in over the old. */
 .wg-wires.swap {
     animation: wg-wire-swap 260ms var(--wg-out);
@@ -278,7 +293,7 @@
         height 220ms var(--wg-out);
 }
 
-/* An open group's title: a pill at its top-left, over the nodes. Its tint is a step stronger than the group's own
+/* An open group's title: a pill just above its top-left edge, clear of its nodes. Its tint is a step stronger than the group's own
    fill so the pills lead the far view; the dimmest title keeps 5.3:1 against it (black #000 in Familiar). */
 .wg-gtitle {
     position: absolute;
@@ -456,8 +471,10 @@
     opacity: 0.55;
 }
 
+/* A muted node's own fade, which the focus fade multiplies, as the far canvas does. */
 .wg-node.mute {
-    opacity: 0.45;
+    --wg-node-alpha: 0.45;
+    opacity: var(--wg-node-alpha);
 }
 
 .wg-nh {
@@ -899,6 +916,45 @@
 
 .wg-node.miss {
     opacity: 0.22;
+}
+
+/* What the picked node does not touch steps back under one veil of the canvas colour, which the world shows while it
+   marks a focus; the related nodes (rel), a folded group in the focus, and the lit wires' layer rise above it. One
+   element fades, so a pick re-renders only the nodes whose part changes and restyles only them: per-element opacity
+   on a 500-node graph cost a pick twice main's time. Over the plain canvas the veil reads as opacity 0.35. */
+.wg-world::after {
+    content: '';
+    position: absolute;
+    left: -50000px;
+    top: -50000px;
+    width: 100000px;
+    height: 100000px;
+    z-index: 1;
+    pointer-events: none;
+    background: var(--graph-canvas);
+    opacity: 0;
+}
+
+/* Only the fade in eases. A deselect drops the related nodes and the lit wires back under the veil at once, so a
+   veil still fading out would flash them dark; it goes at once too. */
+.wg-world[data-focus]::after {
+    opacity: 0.65;
+    transition: opacity 160ms var(--wg-out);
+}
+
+.wg-world[data-focus] .wg-node.rel,
+.wg-world[data-focus] .wg-group.rel {
+    z-index: 2;
+}
+
+/* The arrow keys' ring stays in full on a node the focus or a search fades, as on the far canvas: the outline fades
+   with its node, so the node rises over the veil and keeps its own opacity. */
+.wg-world[data-focus] .wg-node.kf {
+    z-index: 2;
+}
+
+.wg-node.kf.miss {
+    opacity: var(--wg-node-alpha, 1);
 }
 
 .wg-world[data-searching] .wg-wire {
@@ -1530,6 +1586,11 @@ button.wg-crumb:hover {
     margin: 2px 9px 6px;
 }
 
+/* In a menu the switch spans the menu, so its buttons share the track evenly instead of leaving it empty at the end. */
+.wg-mseg button {
+    flex: 1;
+}
+
 .wg-mdiv {
     height: 1px;
     background: var(--graph-line);
@@ -1775,6 +1836,7 @@ button.wg-crumb:hover {
     .wg-node.leaving,
     .wg-nb,
     .wg-wires,
+    .wg-world[data-focus]::after,
     .wg-wire.morph,
     .wg-wire.leaving,
     .wg-cb svg,

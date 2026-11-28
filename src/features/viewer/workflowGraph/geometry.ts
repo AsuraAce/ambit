@@ -39,7 +39,7 @@ export const FAR_SCALE = 0.5;
 export const FAR_EXIT_SCALE = 0.55;
 /** Below this scale the far canvas shows the overview: node shapes and group titles, no node text. */
 export const OVERVIEW_SCALE = 0.22;
-/** A group title pill's height, in world units, inside the group's top band. */
+/** A group title pill's height, in world units; the pill sits just above the group's top edge. */
 export const GROUP_TITLE_H = 24;
 
 /** How long a group fold takes; workflowGraph.css uses the same time. */
@@ -250,6 +250,27 @@ export const wirePaths = (
 /** The wires drawn: all of them, or with Hidden only those of the picked node. */
 export const visibleWires = (wires: WirePath[], shape: WireShape, selected: string | null): WirePath[] =>
     shape !== 'hidden' ? wires : selected === null ? [] : wires.filter((wire) => wire.from === selected || wire.to === selected);
+
+/** What a picked node brings forward: its wires, the nodes at their other ends, and folded groups holding those. */
+export interface Focus {
+    nodes: ReadonlySet<string>;
+    wires: ReadonlySet<string>;
+    groups: ReadonlySet<string>;
+}
+
+/** The picked node's focus; everything outside it steps back. */
+export const focusOf = (selected: string, wires: readonly WirePath[], scene: Scene): Focus => {
+    const nodes = new Set([selected]);
+    const lit = new Set<string>();
+    for (const wire of wires) {
+        if (wire.from !== selected && wire.to !== selected) continue;
+        lit.add(wire.key);
+        nodes.add(wire.from);
+        nodes.add(wire.to);
+    }
+    const groups = new Set([...nodes].flatMap((id) => scene.hiddenBy.get(id)?.key ?? []));
+    return { nodes, wires: lit, groups };
+};
 
 /** The drawn extent: visible nodes and visible group boxes. */
 export const boundsOf = (
