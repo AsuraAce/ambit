@@ -1633,6 +1633,31 @@ describe('WorkflowGraphView', () => {
             expect(panel()).toBe('Node Decode');
         });
 
+        // A click leaves the picture focused. Switching to another window and back blurs it and gives the focus back
+        // with no pointer on it; that focus lit the node and dimmed the rest until the picture was blurred again.
+        it('does not light the node again when the window gives a clicked picture its focus back', () => {
+            renderFloat();
+            fireEvent.pointerEnter(pic());
+            fireEvent.pointerDown(pic(), { button: 0, pointerId: 1 });
+            act(() => pic().focus());
+            fireEvent.pointerUp(pic(), { button: 0, pointerId: 1 });
+            fireEvent.pointerLeave(pic());
+            expect(lit()).toEqual([]);
+            act(() => pic().blur());
+            act(() => pic().focus());
+            expect(lit()).toEqual([]);
+            expect(node('1').classList.contains('miss')).toBe(false);
+        });
+
+        it('lights the node while the picture has the keyboard focus', () => {
+            renderFloat();
+            fireEvent.keyDown(document.body, { key: 'Tab' });
+            act(() => pic().focus());
+            expect(lit()).toEqual(['2']);
+            act(() => pic().blur());
+            expect(lit()).toEqual([]);
+        });
+
         // WebView2 draws a native title as its own window under the pointer: moving onto it leaves the picture, so the
         // lit node went dark and came back as the tooltip showed and hid. Nothing over the picture may carry one.
         it('puts no native tooltip on the picture, so pointing at it keeps the node lit', () => {

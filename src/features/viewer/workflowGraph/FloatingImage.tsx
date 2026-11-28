@@ -218,7 +218,9 @@ export const FloatingImage: React.FC<FloatingImageProps> = ({
                 // leaves the picture and the lit node flickers. The note below says why nothing lights.
                 onPointerEnter={() => linked && onPoint(true)}
                 onPointerLeave={() => onPoint(false)}
-                onFocus={() => linked && onPoint(true)}
+                // Only a keyboard focus points. A click leaves the picture focused, and the window gives that focus back
+                // when it is activated again, with no pointer on the picture: lighting then would never be undone.
+                onFocus={(event) => linked && event.currentTarget.matches(':focus-visible') && onPoint(true)}
                 onBlur={() => onPoint(false)}
                 onClick={() => linked && onPick()}
             >
