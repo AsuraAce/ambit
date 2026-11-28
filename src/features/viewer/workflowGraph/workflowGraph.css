@@ -472,8 +472,10 @@
     opacity: 0.55;
 }
 
+/* A muted node's own fade, which the focus fade multiplies, as the far canvas does. */
 .wg-node.mute {
-    opacity: 0.45;
+    --wg-node-alpha: 0.45;
+    opacity: var(--wg-node-alpha);
 }
 
 .wg-nh {
@@ -903,7 +905,14 @@
 
 /* Nodes, groups and titles the picked node does not touch step back. */
 .wg-node.dim {
-    opacity: 0.35;
+    opacity: calc(var(--wg-node-alpha, 1) * 0.35);
+}
+
+/* The arrow keys' ring stays in full on a faded node, as on the far canvas: the outline fades with its node, so the
+   node keeps its own opacity. */
+.wg-node.kf.dim,
+.wg-node.kf.miss {
+    opacity: var(--wg-node-alpha, 1);
 }
 
 .wg-group.dim,

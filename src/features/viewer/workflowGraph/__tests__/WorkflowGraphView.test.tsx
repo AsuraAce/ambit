@@ -8,7 +8,7 @@ import { useSettingsStore } from '../../../../stores/settingsStore';
 import { useWorkflowGraphStore } from '../../../../stores/workflowGraphStore';
 import { useViewerKeyboard } from '../../hooks/useViewerKeyboard';
 import { WIRE_DRAW_LIMIT } from '../entrance';
-import { farSceneFor, layoutGroupLabels } from '../farCanvas';
+import { FOCUS_REST_NODE_ALPHA, farSceneFor, layoutGroupLabels } from '../farCanvas';
 import {
     DETAIL_FADE_SCALE,
     DETAIL_STEPS,
@@ -1499,10 +1499,36 @@ describe('WorkflowGraphView', () => {
                 const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
                 const rule = (selector: string) =>
                     new RegExp(`${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1] ?? '';
-                expect(rule('.wg-node.dim')).toMatch(/opacity:\s*0\.35;/);
+                expect(rule('.wg-node.dim')).toMatch(/opacity:\s*calc\(var\(--wg-node-alpha, 1\) \* 0\.35\);/);
                 expect(rule('.wg-wire.dim')).toMatch(/opacity:\s*0\.2;/);
                 expect(rule('.wg-group.dim,\\s*.wg-gtitle.dim')).toMatch(/opacity:\s*0\.5;/);
                 expect(rule('.wg-wire.lit')).toMatch(/stroke-width:\s*calc\(var\(--wg-ww\) \* 1\.6\);/);
+            });
+
+            // The far canvas draws the arrow keys' ring in full on a faded node and multiplies a muted node's fade by
+            // the focus fade; the near view must agree. An outline fades with its node, so the ring's node keeps its
+            // own opacity there, while a search fades it too. jsdom applies no stylesheet, so this checks the rules.
+            it('keeps the arrow keys’ ring in full on a faded node, and fades a muted node by both, as the canvas does', () => {
+                const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+                const rule = (selector: string) =>
+                    new RegExp(`(?:^|\\n)${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1];
+                expect(rule('.wg-node.mute')).toMatch(/--wg-node-alpha:\s*0\.45;\s*opacity:\s*var\(--wg-node-alpha\);/);
+                expect(rule('.wg-node.kf.dim,\\s*.wg-node.kf.miss')).toMatch(/opacity:\s*var\(--wg-node-alpha, 1\);/);
+                // The ring rule comes after both fades, so it wins over them.
+                const at = (selector: string) => graphCss.search(new RegExp(`(?:^|\\n)${selector.replace(/\./g, '\\.')}\\s*[{,]`));
+                expect(at('.wg-node.kf.dim')).toBeGreaterThan(Math.max(at('.wg-node.dim'), at('.wg-node.miss')));
+                expect(FOCUS_REST_NODE_ALPHA).toBe(0.35);
+            });
+
+            it('marks the arrow keys’ node as faded and ringed when it is not wired to the picked node', () => {
+                renderWires();
+                pickNode('1');
+                const canvas = document.querySelector<HTMLElement>('.wg-canvas')!;
+                fireEvent.focus(canvas);
+                for (let step = 0; step < 4 && !node('3').classList.contains('kf'); step++)
+                    fireEvent.keyDown(canvas, { key: 'ArrowRight' });
+                expect(node('3').classList.contains('kf')).toBe(true);
+                expect(node('3').classList.contains('dim')).toBe(true);
             });
         });
     });

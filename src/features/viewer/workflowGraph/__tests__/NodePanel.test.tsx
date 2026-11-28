@@ -130,10 +130,12 @@ describe('NodePanel', () => {
     // node's class giving way to the buttons. jsdom lays nothing out, so this guards the rules themselves.
     it('keeps the panel’s sage edge and a header row that never wraps', () => {
         const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
-        const rule = (selector: string) =>
-            new RegExp(`(?:^|\\n)${selector.replace(/[.:]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1] ?? '';
+        const rule = (selector: string) => new RegExp(`(?:^|\\n)${selector.replace(/[.:]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1];
         expect(rule('.wg-panel::before')).toMatch(/background:[^;]*var\(--graph-sage\)/);
-        expect(rule('.wg-ph .row')).not.toMatch(/flex-wrap:\s*wrap/);
+        // The row must exist and be a flex row, or "does not wrap" would pass on a missing rule.
+        const row = rule('.wg-ph .row');
+        expect(row).toMatch(/display:\s*flex;/);
+        expect(row).not.toMatch(/flex-wrap:\s*wrap/);
         const cls = rule('.wg-ph .cls');
         for (const declaration of [
             /flex:\s*1;/,
