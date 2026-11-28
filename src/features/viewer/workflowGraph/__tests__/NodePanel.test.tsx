@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildGraphModel } from '../graphModel';
@@ -105,13 +106,45 @@ describe('NodePanel', () => {
 
     it('folds the node and offers Open only for a subgraph it can open', () => {
         const { onToggleFold } = renderPanel();
-        // An icon beside Close, so its name and tooltip say what it does.
-        const fold = screen.getByRole('button', { name: 'Fold the node' });
+        // An icon beside Close. Its name stays "Fold" and aria-expanded carries the state, so a screen reader hears the
+        // state once; the tooltip says what a click does.
+        const fold = screen.getByRole('button', { name: 'Fold' });
+        expect(fold.getAttribute('aria-expanded')).toBe('true');
         expect(fold.getAttribute('title')).toBe('Fold the node');
         expect(fold.closest('.row')?.querySelector('[aria-label="Close the node details"]')).toBeTruthy();
         fireEvent.click(fold);
         expect(onToggleFold).toHaveBeenCalledWith('7');
         expect(screen.queryByRole('button', { name: /^Open subgraph/ })).toBeNull();
+    });
+
+    it('keeps the Fold name on a folded node, and says in the tooltip that a click unfolds it', () => {
+        const { onToggleFold } = renderPanel('7', { folded: true });
+        const fold = screen.getByRole('button', { name: 'Fold' });
+        expect(fold.getAttribute('aria-expanded')).toBe('false');
+        expect(fold.getAttribute('title')).toBe('Unfold the node');
+        fireEvent.click(fold);
+        expect(onToggleFold).toHaveBeenCalledWith('7');
+    });
+
+    // The owner's look on smoke-423: the panel has a sage edge, and its header stays one row at any width, with the
+    // node's class giving way to the buttons. jsdom lays nothing out, so this guards the rules themselves.
+    it('keeps the panel’s sage edge and a header row that never wraps', () => {
+        const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+        const rule = (selector: string) => new RegExp(`(?:^|\\n)${selector.replace(/[.:]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1];
+        expect(rule('.wg-panel::before')).toMatch(/background:[^;]*var\(--graph-sage\)/);
+        // The row must exist and be a flex row, or "does not wrap" would pass on a missing rule.
+        const row = rule('.wg-ph .row');
+        expect(row).toMatch(/display:\s*flex;/);
+        expect(row).not.toMatch(/flex-wrap:\s*wrap/);
+        const cls = rule('.wg-ph .cls');
+        for (const declaration of [
+            /flex:\s*1;/,
+            /min-width:\s*0;/,
+            /overflow:\s*hidden;/,
+            /text-overflow:\s*ellipsis;/,
+            /white-space:\s*nowrap;/,
+        ])
+            expect(cls).toMatch(declaration);
     });
 
     // The owner's look on smoke-423: Open sat on a row of its own under the title, as Fold had. The header is one

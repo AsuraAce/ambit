@@ -113,7 +113,7 @@ export const NodePanel: React.FC<NodePanelProps> = ({ model, node, folded, onClo
                         <button
                             type="button"
                             className="wg-tbtn"
-                            aria-label={folded ? 'Unfold the node' : 'Fold the node'}
+                            aria-label="Fold"
                             title={folded ? 'Unfold the node' : 'Fold the node'}
                             aria-expanded={!folded}
                             onClick={() => onToggleFold(node.id)}

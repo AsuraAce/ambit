@@ -6,6 +6,7 @@ import {
     endpoint,
     fitView,
     flightView,
+    focusOf,
     LOWEST_SCALE,
     MAX_SCALE,
     MIN_SCALE,
@@ -309,5 +310,42 @@ describe('flightView', () => {
 
     it('pans in a straight line when the zoom does not change', () => {
         expect(flightView({ x: 0, y: 0, s: 1 }, { x: 100, y: -40, s: 1 }, 0.25)).toEqual({ x: 25, y: -10, s: 1 });
+    });
+});
+
+describe('focusOf', () => {
+    const chain = buildGraphModel(
+        level(
+            [
+                canvasNode('a', { pos: { x: 20, y: 80 }, size: { width: 100, height: 40 }, outputs: [port(0, 'LATENT')] }),
+                canvasNode('b', { pos: { x: 400, y: 80 }, inputs: [port(0, 'LATENT')], outputs: [port(0, 'LATENT')] }),
+                canvasNode('c', { pos: { x: 800, y: 80 }, inputs: [port(0, 'LATENT')] }),
+                canvasNode('d', { pos: { x: 800, y: 400 } }),
+            ],
+            [canvasLink('a', 0, 'b', 0), canvasLink('b', 0, 'c', 0)],
+            [canvasGroup('Start', 0, 0, 300, 200), canvasGroup('Spare', 700, 350, 300, 200)]
+        )
+    );
+    const focusIn = (selected: string, folded: ReadonlySet<string>) => {
+        const scene = sceneFor(chain, 'saved', folded);
+        return focusOf(selected, wirePaths(chain, savedPositions(chain), none, scene, 'bundled'), scene);
+    };
+    const [start, spare] = chain.groups.map((group) => group.key);
+
+    // Only direct neighbours: a node two wires away is not part of the picked node's connections.
+    it('takes the picked node, the nodes wired straight to it, and only those wires', () => {
+        const fromA = focusIn('a', none);
+        expect([...fromA.nodes].sort()).toEqual(['a', 'b']);
+        expect(fromA.wires.size).toBe(1);
+        expect([...focusIn('b', none).nodes].sort()).toEqual(['a', 'b', 'c']);
+        expect(focusIn('b', none).wires.size).toBe(2);
+        expect([...focusIn('d', none).nodes]).toEqual(['d']);
+        expect(focusIn('d', none).wires.size).toBe(0);
+    });
+
+    // A folded group draws the wire in place of the node it hides, so it stands in for that neighbour.
+    it('keeps a folded group that hides a neighbour, and no other group', () => {
+        expect([...focusIn('b', new Set([start, spare])).groups]).toEqual([start]);
+        expect(focusIn('b', none).groups.size).toBe(0);
     });
 });

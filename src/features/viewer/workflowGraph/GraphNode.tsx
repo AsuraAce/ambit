@@ -18,6 +18,8 @@ interface GraphNodeProps {
     cursor?: boolean;
     /** A search is running: the node matches it, or does not. */
     found?: 'hit' | 'miss' | null;
+    /** The picked node, or wired straight to it. While a node is picked, the world's veil covers every node without this. */
+    related?: boolean;
     onToggleFold: (id: string) => void;
     /** Opens a subgraph instance's own level; absent when the report has no definition for it. */
     onOpen?: (id: string) => void;
@@ -36,12 +38,13 @@ const GraphNodeView: React.FC<GraphNodeProps> = ({
     selected = false,
     cursor = false,
     found = null,
+    related = false,
     onToggleFold,
     onOpen,
 }) => {
     const style: React.CSSProperties = { transform: `translate(${at.x}px, ${at.y}px)`, width: node.width };
     const leaving = motion === 'leaving';
-    const states = [motion, selected ? 'sel' : null, cursor ? 'kf' : null, found].filter(Boolean).join(' ');
+    const states = [motion, selected ? 'sel' : null, cursor ? 'kf' : null, found, related ? 'rel' : null].filter(Boolean).join(' ');
 
     if (node.kind === 'reroute') {
         const type = node.outputs[0]?.type ?? node.inputs[0]?.type ?? 'any';

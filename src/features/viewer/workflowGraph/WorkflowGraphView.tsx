@@ -13,6 +13,7 @@ import {
     detailOpacity,
     fitView,
     flightView,
+    focusOf,
     FOLD_MS,
     GROUP_TITLE_H,
     groupBox,
@@ -43,10 +44,14 @@ import {
     NO_FAR_MARKS,
     prepareFarArrival,
     prepareFarDrawing,
+    prepareFarFocus,
     readFarPalette,
     type FarArrival,
     type FarDrawing,
+    type FarFocus,
     type FarMarks,
+    type FarPalette,
+    type FarScene,
     type GroupLabel,
 } from './farCanvas';
 import {
@@ -295,6 +300,8 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         () => (positions ? wirePaths(model, positions, foldedNodes, scene, shape) : []),
         [model, positions, foldedNodes, scene, shape]
     );
+    // A picked node's wires lead and what it does not touch steps back, at every zoom; a search's dimming wins.
+    const focus = React.useMemo(() => (selected === null || spot ? null : focusOf(selected, wires, scene)), [selected, spot, wires, scene]);
     // During a fold the wires it moves ease or fade, and the ones it tucks away stay drawn while they fade out. One
     // list, so a wire keeps its element as it goes from drawn to leaving. Every element already drawn keeps its place
     // in the DOM until the fold ends, as Chromium cancels the transition of an element that moves; new wires go last.
@@ -315,9 +322,12 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         shownWiresRef.current = shownWires;
     });
 
-    // Each open group's title is a pill at its top-left.
+    // Each open group's title is a pill just above its top-left (placeGroupTitle).
     const titleSlots = React.useMemo(() => {
         const slots = new Map<string, { rect: Rect; count: boolean }>();
+        const boxes = model.groups
+            .filter((group) => !scene.hiddenGroups.has(group.key))
+            .map((group) => groupBox(group, foldedGroups.has(group.key)));
         const family = getComputedStyle(document.documentElement).fontFamily || 'sans-serif';
         for (const group of model.groups) {
             if (scene.hiddenGroups.has(group.key) || foldedGroups.has(group.key)) continue;
@@ -326,7 +336,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             // A narrow group drops the count before it cuts the title.
             const count = countFits(titleW, countW, group.w - 2 * TITLE_INSET - TITLE_CHROME);
             const width = titleW + TITLE_CHROME + (count ? countW : 0);
-            const rect = placeGroupTitle(groupBox(group, false), width, GROUP_TITLE_H, TITLE_INSET);
+            const rect = placeGroupTitle(groupBox(group, false), width, GROUP_TITLE_H, TITLE_INSET, boxes);
             slots.set(group.key, { rect, count });
         }
         return slots;
@@ -357,6 +367,10 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
     const farPillsRef = React.useRef<GroupLabel[]>([]);
     const hoverPillRef = React.useRef<string | null>(null);
     const farMarksRef = React.useRef<FarMarks>(NO_FAR_MARKS);
+    // The picked node's focus, and its two drawings, built from the far scene the first time a focused frame needs them.
+    const farFocusRef = React.useRef(focus);
+    const farBaseRef = React.useRef<{ scene: FarScene; palette: FarPalette } | null>(null);
+    const farFocusDrawingRef = React.useRef<FarFocus | null>(null);
     const mapRedrawRef = React.useRef<(() => void) | null>(null);
     const entranceRef = React.useRef<Entrance | null>(null);
     // Ends the entrance at once, wherever it is: what it animated shows as it is now drawn.
@@ -435,10 +449,15 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             const palette = readFarPalette(layer);
             drawing = prepareFarDrawing(farScene, palette);
             farDrawingRef.current = drawing;
+            farBaseRef.current = { scene: farScene, palette };
+            farFocusDrawingRef.current = null;
             const entrance = entranceRef.current;
             if (entrance) entrance.far = prepareFarArrival(farScene, palette, entrance.plan);
         }
         const entrance = entranceRef.current;
+        const focus = farFocusRef.current;
+        const base = farBaseRef.current;
+        if (focus && base && !farFocusDrawingRef.current) farFocusDrawingRef.current = prepareFarFocus(base.scene, base.palette, focus);
         farPillsRef.current = drawFarScene(
             ctx,
             drawing,
@@ -447,7 +466,8 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             levelRef.current === 'overview' ? 'overview' : 'far',
             hoverPillRef.current,
             farMarksRef.current,
-            entrance?.far ? { steps: entrance.far, t: performance.now() - entrance.start } : null
+            entrance?.far ? { steps: entrance.far, t: performance.now() - entrance.start } : null,
+            focus ? farFocusDrawingRef.current : null
         );
     }, [canvasRect]);
 
@@ -507,11 +527,16 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         mapRedrawRef.current?.();
     }, [drawFar, stopEntrance]);
 
-    // The far canvas rings the picked node, the arrow keys' node and a search's hits (or the image's nodes).
+    // The far canvas rings the picked node, the arrow keys' node and a search's hits (or the image's nodes), and fades
+    // all but the picked node's neighbourhood.
     React.useLayoutEffect(() => {
         farMarksRef.current = { selected, cursor: canvasFocused ? cursor : null, hits: spot };
+        if (farFocusRef.current !== focus) {
+            farFocusRef.current = focus;
+            farFocusDrawingRef.current = null;
+        }
         if (isFarRef.current) drawFar();
-    }, [selected, cursor, canvasFocused, spot, drawFar]);
+    }, [selected, cursor, canvasFocused, spot, focus, drawFar]);
 
     // A changed graph (layout, folds, wires, colours) is redrawn at once when far mode is showing it.
     React.useLayoutEffect(() => {
@@ -868,6 +893,19 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         if (id === null || !drawnRect(id)) return;
         pendingFlyRef.current = null;
         flyToNode(id);
+    });
+    // A double-click on a node's header folds it, and each of its two clicks has glided the view to the node as it
+    // was. Once the fold is drawn, the view centres on the node's new height instead.
+    const recentreRef = React.useRef<string | null>(null);
+    const recentreAfterFold = (event: React.MouseEvent<HTMLDivElement>) => {
+        if (!(event.target instanceof Element) || event.target.closest('.wg-cb')) return;
+        recentreRef.current = event.target.closest('.wg-nh')?.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId ?? null;
+    };
+    React.useLayoutEffect(() => {
+        const id = recentreRef.current;
+        if (id === null) return;
+        recentreRef.current = null;
+        flyToNode(id, true);
     });
     const announceNode = (id: string) => {
         const node = model.byId.get(id);
@@ -1233,6 +1271,17 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         prefs.movingDots && selected !== null && !reducedMotion()
             ? drawnWires.filter((wire) => wire.from === selected || wire.to === selected)
             : [];
+    const flowPaths = flowing.map((wire) => <path key={`flow-${wire.key}`} className="wg-flow" d={wire.d} />);
+    const wirePath = ({ wire, motion }: (typeof shownWires)[number], lit: boolean) => (
+        <path
+            key={wire.key}
+            className={`wg-wire t-${wire.type}${wire.bypassed ? ' bypassed' : ''}${motion ? ` ${motion}` : ''}${drawnKeys.has(wire.key) ? '' : ' gone'}${lit ? ' lit' : ''}`}
+            d={wire.d}
+            // CSS eases the d property, not the attribute: a morphing wire carries its route
+            // in its style too, so the change from the old route is a transition.
+            style={motion === 'morph' ? { d: `path("${wire.d}")` } : undefined}
+        />
+    );
 
     const hint =
         model.nodes.length === 0
@@ -1322,6 +1371,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                     onPointerMove={handlePointerMove}
                     onPointerUp={endDrag}
                     onPointerCancel={endDrag}
+                    onDoubleClick={recentreAfterFold}
                     onPointerLeave={(event) => setHoverPill(event.currentTarget, null)}
                 >
                     <div ref={dotsRef} className="wg-dots" />
@@ -1337,24 +1387,25 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                         data-testid="workflow-graph-world"
                         // An attribute, not a class: apply() toggles classes on this element that a re-render must keep.
                         data-searching={spot ? '' : undefined}
+                        // The picked node's focus shows one veil over what it does not touch, so a pick re-renders only
+                        // the nodes whose part in it changes (GraphNode's related, which rise above it), not every node.
+                        data-focus={focus ? '' : undefined}
                     >
                         {positions ? (
                             <>
                                 <svg ref={wiresRef} className="wg-wires" aria-hidden="true">
-                                    {shownWires.map(({ wire, motion }) => (
-                                        <path
-                                            key={wire.key}
-                                            className={`wg-wire t-${wire.type}${wire.bypassed ? ' bypassed' : ''}${motion ? ` ${motion}` : ''}${drawnKeys.has(wire.key) ? '' : ' gone'}`}
-                                            d={wire.d}
-                                            // CSS eases the d property, not the attribute: a morphing wire carries its route
-                                            // in its style too, so the change from the old route is a transition.
-                                            style={motion === 'morph' ? { d: `path("${wire.d}")` } : undefined}
-                                        />
-                                    ))}
-                                    {flowing.map((wire) => (
-                                        <path key={`flow-${wire.key}`} className="wg-flow" d={wire.d} />
-                                    ))}
+                                    {shownWires.map((shown) => wirePath(shown, false))}
+                                    {focus ? null : flowPaths}
                                 </svg>
+                                {focus ? (
+                                    // The picked node's wires, drawn again over the focus veil, with their moving dots.
+                                    <svg className="wg-wires wg-lit" aria-hidden="true" data-testid="workflow-graph-lit-wires">
+                                        {shownWires
+                                            .filter(({ wire }) => focus.wires.has(wire.key) && drawnKeys.has(wire.key))
+                                            .map((shown) => wirePath(shown, true))}
+                                        {flowPaths}
+                                    </svg>
+                                ) : null}
                                 {model.groups.map((group) => {
                                     if (scene.hiddenGroups.has(group.key)) return null;
                                     const shut = foldedGroups.has(group.key);
@@ -1370,7 +1421,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                                     return (
                                         <div
                                             key={group.key}
-                                            className={`wg-group${shut ? ' shut' : ''}${spotGroups?.has(group.key) ? ' hit' : ''}`}
+                                            className={`wg-group${shut ? ' shut' : ''}${spotGroups?.has(group.key) ? ' hit' : ''}${shut && focus?.groups.has(group.key) ? ' rel' : ''}`}
                                             style={style}
                                             data-group-key={group.key}
                                         >
@@ -1405,6 +1456,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                                             selected={selected === node.id}
                                             cursor={canvasFocused && cursor === node.id}
                                             found={spot ? (spot.has(node.id) ? 'hit' : 'miss') : null}
+                                            related={focus?.nodes.has(node.id) ?? false}
                                             onToggleFold={toggleNode}
                                             onOpen={canOpen(node) ? openFromPointer : undefined}
                                         />
