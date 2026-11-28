@@ -7,6 +7,7 @@ import {
     type Rect,
     type Scene,
     type View,
+    type Focus,
     type ViewLevel,
     type WirePath,
 } from './geometry';
@@ -522,9 +523,38 @@ export const prepareFarArrival = (scene: FarScene, palette: FarPalette, plan: En
 };
 
 /**
+ * A picked node's focus on the far canvas, as in the near view: the node, its wired neighbours and their wires drawn
+ * in full (the wires wider), everything else faded. Folded groups that hide a neighbour stay in full.
+ */
+export interface FarFocus {
+    lit: FarDrawing;
+    rest: FarDrawing;
+    groups: ReadonlySet<string>;
+}
+
+export const FOCUS_REST_NODE_ALPHA = 0.35;
+export const FOCUS_REST_WIRE_ALPHA = 0.2;
+export const FOCUS_GROUP_ALPHA = 0.5;
+export const FOCUS_WIRE_WIDTH = 1.6;
+
+export const prepareFarFocus = (scene: FarScene, palette: FarPalette, focus: Focus): FarFocus => {
+    const part = (lit: boolean) =>
+        prepareFarDrawing(
+            {
+                groups: [],
+                nodes: scene.nodes.filter((node) => focus.nodes.has(node.id) === lit),
+                wires: scene.wires.filter((wire) => focus.wires.has(wire.key) === lit),
+            },
+            palette
+        );
+    return { lit: part(true), rest: part(false), groups: focus.groups };
+};
+
+/**
  * Paints the far drawing over the whole canvas, in the view's pan and zoom; `dpr` is the canvas's pixel ratio. The
  * pill of the `hover` group gets the near pill's hover border. During the entrance, `arrival` and its time `t` (ms
- * since it started) draw the nodes and wires step by step instead. Returns the title pills it drew, for hit-testing.
+ * since it started) draw the nodes and wires step by step instead. Otherwise a `focus` fades all but the picked
+ * node's neighbourhood. Returns the title pills it drew, for hit-testing.
  */
 export const drawFarScene = (
     ctx: CanvasRenderingContext2D,
@@ -534,7 +564,8 @@ export const drawFarScene = (
     level: Exclude<ViewLevel, 'near'> = 'far',
     hover: string | null = null,
     marks: FarMarks = NO_FAR_MARKS,
-    arrival: { steps: FarArrival; t: number } | null = null
+    arrival: { steps: FarArrival; t: number } | null = null,
+    focus: FarFocus | null = null
 ): GroupLabel[] => {
     const { x, y, s } = view;
     const inv = 1 / s;
@@ -547,14 +578,28 @@ export const drawFarScene = (
     const wireWidth = drawing.wireWidth * Math.min(inv, WIRE_SCALE_CAP);
     ctx.lineCap = 'round';
     ctx.lineWidth = wireWidth;
+    const focused = arrival ? null : focus;
     const wireLayers = arrival
-        ? arrival.steps.wires.map((step) => ({ drawing: step.drawing, alpha: arrived(arrival.t, step.delay, WIRE_DRAW_MS) }))
-        : [{ drawing, alpha: 1 }];
+        ? arrival.steps.wires.map((step) => ({ drawing: step.drawing, alpha: arrived(arrival.t, step.delay, WIRE_DRAW_MS), width: 1 }))
+        : focused
+          ? [
+                { drawing: focused.rest, alpha: FOCUS_REST_WIRE_ALPHA, width: 1 },
+                { drawing: focused.lit, alpha: 1, width: FOCUS_WIRE_WIDTH },
+            ]
+          : [{ drawing, alpha: 1, width: 1 }];
     const nodeLayers = arrival
         ? arrival.steps.nodes.map((step) => ({ drawing: step.drawing, alpha: arrived(arrival.t, step.delay, NODE_ARRIVE_MS) }))
-        : [{ drawing, alpha: 1 }];
+        : focused
+          ? [
+                { drawing: focused.rest, alpha: FOCUS_REST_NODE_ALPHA },
+                { drawing: focused.lit, alpha: 1 },
+            ]
+          : [{ drawing, alpha: 1 }];
     const groupAlpha = arrival ? arrived(arrival.t, 0, GROUP_ARRIVE_MS) : 1;
+    // A folded group that hides one of the picked node's neighbours stands in for it, so it stays in full.
+    const groupFade = (key: string, shut: boolean) => (focused && !(shut && focused.groups.has(key)) ? FOCUS_GROUP_ALPHA : 1);
     for (const layer of wireLayers) {
+        ctx.lineWidth = wireWidth * layer.width;
         ctx.globalAlpha = (overview ? OVERVIEW_WIRE_ALPHA : 1) * layer.alpha;
         for (const wire of layer.drawing.wires) {
             ctx.strokeStyle = wire.colour;
@@ -567,6 +612,7 @@ export const drawFarScene = (
 
     ctx.lineWidth = inv;
     for (const group of drawing.groups) {
+        ctx.globalAlpha = groupAlpha * groupFade(group.key, group.shut);
         ctx.fillStyle = group.fill;
         ctx.fill(group.path);
         ctx.strokeStyle = group.stroke;
@@ -603,7 +649,11 @@ export const drawFarScene = (
             ctx.fillText(label.count, after, mid);
         }
     };
-    for (const label of groupLabels) if (label.kind === 'inside') paintGroupLabel(label);
+    for (const label of groupLabels) {
+        if (label.kind !== 'inside') continue;
+        ctx.globalAlpha = groupAlpha * groupFade(label.key, true);
+        paintGroupLabel(label);
+    }
 
     ctx.globalAlpha = 1;
 
@@ -651,9 +701,10 @@ export const drawFarScene = (
     }
     ctx.globalAlpha = 1;
 
-    for (const layer of nodeLayers) paintMarks(ctx, layer.drawing, marks, inv, layer.alpha);
+    // A ring stays in full on a faded node, as the arrow keys' ring does in the near view.
+    for (const layer of nodeLayers) paintMarks(ctx, layer.drawing, marks, inv, arrival ? layer.alpha : 1);
 
-    ctx.globalAlpha = groupAlpha;
+    ctx.globalAlpha = groupAlpha * (focused ? FOCUS_GROUP_ALPHA : 1);
     const pills = groupLabels.filter((label) => label.kind === 'pill');
     for (const label of pills) paintGroupLabel(label);
     ctx.globalAlpha = 1;

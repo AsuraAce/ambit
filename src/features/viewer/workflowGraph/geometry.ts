@@ -251,6 +251,27 @@ export const wirePaths = (
 export const visibleWires = (wires: WirePath[], shape: WireShape, selected: string | null): WirePath[] =>
     shape !== 'hidden' ? wires : selected === null ? [] : wires.filter((wire) => wire.from === selected || wire.to === selected);
 
+/** What a picked node brings forward: its wires, the nodes at their other ends, and folded groups holding those. */
+export interface Focus {
+    nodes: ReadonlySet<string>;
+    wires: ReadonlySet<string>;
+    groups: ReadonlySet<string>;
+}
+
+/** The picked node's focus; everything outside it steps back. */
+export const focusOf = (selected: string, wires: readonly WirePath[], scene: Scene): Focus => {
+    const nodes = new Set([selected]);
+    const lit = new Set<string>();
+    for (const wire of wires) {
+        if (wire.from !== selected && wire.to !== selected) continue;
+        lit.add(wire.key);
+        nodes.add(wire.from);
+        nodes.add(wire.to);
+    }
+    const groups = new Set([...nodes].flatMap((id) => scene.hiddenBy.get(id)?.key ?? []));
+    return { nodes, wires: lit, groups };
+};
+
 /** The drawn extent: visible nodes and visible group boxes. */
 export const boundsOf = (
     model: GraphModel,

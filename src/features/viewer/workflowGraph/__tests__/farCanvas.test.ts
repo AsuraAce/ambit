@@ -9,11 +9,12 @@ import {
     NO_FAR_MARKS,
     prepareFarArrival,
     prepareFarDrawing,
+    prepareFarFocus,
     readFarPalette,
     type FarPalette,
 } from '../farCanvas';
 import { ARRIVE_STEPS, planEntrance } from '../entrance';
-import { FAR_SCALE, groupBox, LOWEST_SCALE, OVERVIEW_SCALE, nodeHeight, sceneFor, wirePaths } from '../geometry';
+import { FAR_SCALE, focusOf, groupBox, LOWEST_SCALE, OVERVIEW_SCALE, nodeHeight, sceneFor, wirePaths } from '../geometry';
 import { GROUP_TITLE_CAP_PX, OVERVIEW_TITLE_MIN_PX, TITLE_CHROME, TITLE_INSET } from '../groupTitles';
 import { buildGraphModel, savedPositions } from '../graphModel';
 import { canvasGroup, canvasLink, canvasNode, level, port } from './canvasFixtures';
@@ -113,7 +114,8 @@ const recordingCanvas = () => {
     const calls: string[] = [];
     const texts: string[] = [];
     const paints: string[] = [];
-    const style = { fill: '', stroke: '', alpha: 1 };
+    const widths: { stroke: string; width: number }[] = [];
+    const style = { fill: '', stroke: '', alpha: 1, width: 1 };
     const ctx = new Proxy(
         { canvas: { width: 800, height: 600 }, measureText: (text: string) => ({ width: text.length }) },
         {
@@ -124,17 +126,21 @@ const recordingCanvas = () => {
                           calls.push(String(key));
                           if (key === 'fillText') texts.push(String(args[0]));
                           if (key === 'fill' || key === 'fillText') paints.push(`${String(key)}:${style.fill}@${style.alpha}`);
-                          if (key === 'stroke') paints.push(`stroke:${style.stroke}@${style.alpha}`);
+                          if (key === 'stroke') {
+                              paints.push(`stroke:${style.stroke}@${style.alpha}`);
+                              widths.push({ stroke: style.stroke, width: style.width });
+                          }
                       },
             set: (_target, key, value) => {
                 if (key === 'fillStyle') style.fill = String(value);
                 if (key === 'strokeStyle') style.stroke = String(value);
                 if (key === 'globalAlpha') style.alpha = Number(value);
+                if (key === 'lineWidth') style.width = Number(value);
                 return true;
             },
         }
     ) as unknown as CanvasRenderingContext2D;
-    return { ctx, calls, texts, paints };
+    return { ctx, calls, texts, paints, widths };
 };
 
 const look = { fill: 'a', stroke: 'b', alpha: 1, dashed: false };
@@ -482,5 +488,85 @@ describe('the open row at far and overview', () => {
         const { ctx, paints } = recordingCanvas();
         drawFarScene(ctx, prepareFarDrawing(doorScene(new Set(['s'])), palette), { x: 0, y: 0, s: 0.2 }, 1, 'far');
         expect(paints).not.toContain('fill:sage@0.3');
+    });
+});
+
+// The near view's focus, kept at far and overview: until now those levels only ringed the picked node.
+describe('the picked node’s focus on the far canvas', () => {
+    beforeEach(() =>
+        vi.stubGlobal(
+            'Path2D',
+            class {
+                roundRect() {}
+            }
+        )
+    );
+    afterEach(() => vi.unstubAllGlobals());
+    const view = { x: 0, y: 0, s: 0.4 };
+    const focused = (selected: string, foldedGroups: ReadonlySet<string> = new Set()) => {
+        const scene = sceneFor(model, 'saved', foldedGroups);
+        const wires = wirePaths(model, positions, new Set(), scene, 'bundled');
+        const far = farSceneFor(model, positions, new Set(), foldedGroups, scene, wires);
+        return { drawing: prepareFarDrawing(far, palette), focus: prepareFarFocus(far, palette, focusOf(selected, wires, scene)) };
+    };
+    const count = (paints: string[], paint: string) => paints.filter((each) => each === paint).length;
+
+    it('draws the picked node and its neighbour in full and fades the other nodes, the groups and their pills', () => {
+        for (const level of ['far', 'overview'] as const) {
+            const { ctx, paints } = recordingCanvas();
+            const { drawing, focus } = focused('1');
+            drawFarScene(ctx, drawing, view, 1, level, null, NO_FAR_MARKS, null, focus);
+            // Nodes 1 and 2 are wired; 3 and 4 are not.
+            expect(count(paints, 'fill:a@1')).toBe(2);
+            expect(count(paints, 'fill:a@0.35')).toBe(2);
+            // The group's box and its pill's backing.
+            expect(count(paints, 'fill:g@0.5')).toBe(2);
+            expect(paints).not.toContain('fill:g@1');
+        }
+    });
+
+    it('draws the picked node’s wires in full at 1.6 times the width, and the others at 20 %', () => {
+        const base = (() => {
+            const { ctx, widths } = recordingCanvas();
+            drawFarScene(ctx, focused('1').drawing, view, 1);
+            return widths.find((each) => each.stroke === 'w')!.width;
+        })();
+        const lit = recordingCanvas();
+        const one = focused('1');
+        drawFarScene(lit.ctx, one.drawing, view, 1, 'far', null, NO_FAR_MARKS, null, one.focus);
+        expect(lit.paints).toContain('stroke:w@1');
+        expect(lit.widths.find((each) => each.stroke === 'w')!.width).toBeCloseTo(base * 1.6);
+        const away = recordingCanvas();
+        const three = focused('3');
+        drawFarScene(away.ctx, three.drawing, view, 1, 'far', null, NO_FAR_MARKS, null, three.focus);
+        expect(away.paints).toContain('stroke:w@0.2');
+        expect(away.paints).not.toContain('stroke:w@1');
+        expect(away.widths.find((each) => each.stroke === 'w')!.width).toBeCloseTo(base);
+    });
+
+    it('keeps a folded group that hides a neighbour in full', () => {
+        const { ctx, paints } = recordingCanvas();
+        const { drawing, focus } = focused('2', new Set([groupKey]));
+        drawFarScene(ctx, drawing, view, 1, 'far', null, NO_FAR_MARKS, null, focus);
+        expect(paints).toContain('fill:g@1');
+        expect(paints).not.toContain('fill:g@0.5');
+    });
+
+    // The arrow keys' ring on a faded node must still be seen.
+    it('rings a faded node in full', () => {
+        const { ctx, paints } = recordingCanvas();
+        const { drawing, focus } = focused('1');
+        drawFarScene(ctx, drawing, view, 1, 'far', null, { ...NO_FAR_MARKS, selected: '1', cursor: '3' }, null, focus);
+        expect(paints.filter((paint) => paint.startsWith('stroke:sage@'))).toEqual(['stroke:sage@1', 'stroke:sage@1']);
+    });
+
+    it('leaves the entrance to fade nodes in on its own', () => {
+        const { ctx, paints } = recordingCanvas();
+        const { drawing, focus } = focused('1');
+        const far = farScene(new Set(), new Set()).far;
+        const plan = planEntrance(far.nodes, false);
+        const steps = prepareFarArrival(far, palette, plan);
+        drawFarScene(ctx, drawing, view, 1, 'far', null, NO_FAR_MARKS, { steps, t: plan.end }, focus);
+        expect(paints.some((paint) => paint.endsWith('@0.35') || paint.endsWith('@0.5'))).toBe(false);
     });
 });

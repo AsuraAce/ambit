@@ -137,6 +137,9 @@
     fill: none;
     stroke-width: var(--wg-ww);
     stroke-linecap: round;
+    transition:
+        opacity 160ms var(--wg-out),
+        stroke-width 160ms var(--wg-out);
 }
 
 /* A fold moves only the wires it touches, in step with the box: a rerouted wire eases to its new ports, one whose
@@ -176,6 +179,15 @@
 /* Hidden: every wire but the picked node's is drawn clear; it stays in the DOM, so its colour can still be read. */
 .wg-wire.gone {
     opacity: 0;
+}
+
+/* A picked node's wires lead and the rest step back (the owner judges the levels in the smoke). */
+.wg-wire.lit {
+    stroke-width: calc(var(--wg-ww) * 1.6);
+}
+
+.wg-wire.dim {
+    opacity: 0.2;
 }
 
 /* A new wire shape fades in over the old. */
@@ -274,7 +286,8 @@
     background: color-mix(in srgb, var(--gc) 9%, transparent);
     transition:
         width 220ms var(--wg-out),
-        height 220ms var(--wg-out);
+        height 220ms var(--wg-out),
+        opacity 160ms var(--wg-out);
 }
 
 /* An open group's title: a pill at its top-left, over the nodes. Its tint is a step stronger than the group's own
@@ -294,6 +307,7 @@
     border-radius: 7px;
     box-shadow: 0 4px 12px var(--graph-shadow);
     cursor: pointer;
+    transition: opacity 160ms var(--wg-out);
 }
 
 /* A click on the pill zooms to its group; the far canvas strokes a hovered pill in the same title colour. */
@@ -411,7 +425,9 @@
     interpolate-size: allow-keywords;
     overflow: clip;
     overflow-clip-margin: 8px;
-    transition: height 220ms var(--wg-out);
+    transition:
+        height 220ms var(--wg-out),
+        opacity 160ms var(--wg-out);
 }
 
 .wg-node.shut {
@@ -421,7 +437,8 @@
 .wg-world.moving .wg-node {
     transition:
         transform 620ms var(--wg-spring),
-        height 220ms var(--wg-out);
+        height 220ms var(--wg-out),
+        opacity 160ms var(--wg-out);
 }
 
 /* Members of a group being folded fade and shrink toward it; those of one being unfolded come back the same way. */
@@ -882,6 +899,16 @@
 
 .wg-node.miss {
     opacity: 0.22;
+}
+
+/* Nodes, groups and titles the picked node does not touch step back. */
+.wg-node.dim {
+    opacity: 0.35;
+}
+
+.wg-group.dim,
+.wg-gtitle.dim {
+    opacity: 0.5;
 }
 
 .wg-world[data-searching] .wg-wire {
@@ -1756,6 +1783,8 @@ button.wg-crumb:hover {
     .wg-node.leaving,
     .wg-nb,
     .wg-wires,
+    .wg-wire,
+    .wg-gtitle,
     .wg-wire.morph,
     .wg-wire.leaving,
     .wg-cb svg,

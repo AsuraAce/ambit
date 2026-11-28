@@ -13,6 +13,7 @@ import {
     detailOpacity,
     fitView,
     flightView,
+    focusOf,
     FOLD_MS,
     GROUP_TITLE_H,
     groupBox,
@@ -43,10 +44,14 @@ import {
     NO_FAR_MARKS,
     prepareFarArrival,
     prepareFarDrawing,
+    prepareFarFocus,
     readFarPalette,
     type FarArrival,
     type FarDrawing,
+    type FarFocus,
     type FarMarks,
+    type FarPalette,
+    type FarScene,
     type GroupLabel,
 } from './farCanvas';
 import {
@@ -295,6 +300,8 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         () => (positions ? wirePaths(model, positions, foldedNodes, scene, shape) : []),
         [model, positions, foldedNodes, scene, shape]
     );
+    // A picked node's wires lead and what it does not touch steps back, at every zoom; a search's dimming wins.
+    const focus = React.useMemo(() => (selected === null || spot ? null : focusOf(selected, wires, scene)), [selected, spot, wires, scene]);
     // During a fold the wires it moves ease or fade, and the ones it tucks away stay drawn while they fade out. One
     // list, so a wire keeps its element as it goes from drawn to leaving. Every element already drawn keeps its place
     // in the DOM until the fold ends, as Chromium cancels the transition of an element that moves; new wires go last.
@@ -357,6 +364,10 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
     const farPillsRef = React.useRef<GroupLabel[]>([]);
     const hoverPillRef = React.useRef<string | null>(null);
     const farMarksRef = React.useRef<FarMarks>(NO_FAR_MARKS);
+    // The picked node's focus, and its two drawings, built from the far scene the first time a focused frame needs them.
+    const farFocusRef = React.useRef(focus);
+    const farBaseRef = React.useRef<{ scene: FarScene; palette: FarPalette } | null>(null);
+    const farFocusDrawingRef = React.useRef<FarFocus | null>(null);
     const mapRedrawRef = React.useRef<(() => void) | null>(null);
     const entranceRef = React.useRef<Entrance | null>(null);
     // Ends the entrance at once, wherever it is: what it animated shows as it is now drawn.
@@ -435,10 +446,15 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             const palette = readFarPalette(layer);
             drawing = prepareFarDrawing(farScene, palette);
             farDrawingRef.current = drawing;
+            farBaseRef.current = { scene: farScene, palette };
+            farFocusDrawingRef.current = null;
             const entrance = entranceRef.current;
             if (entrance) entrance.far = prepareFarArrival(farScene, palette, entrance.plan);
         }
         const entrance = entranceRef.current;
+        const focus = farFocusRef.current;
+        const base = farBaseRef.current;
+        if (focus && base && !farFocusDrawingRef.current) farFocusDrawingRef.current = prepareFarFocus(base.scene, base.palette, focus);
         farPillsRef.current = drawFarScene(
             ctx,
             drawing,
@@ -447,7 +463,8 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             levelRef.current === 'overview' ? 'overview' : 'far',
             hoverPillRef.current,
             farMarksRef.current,
-            entrance?.far ? { steps: entrance.far, t: performance.now() - entrance.start } : null
+            entrance?.far ? { steps: entrance.far, t: performance.now() - entrance.start } : null,
+            focus ? farFocusDrawingRef.current : null
         );
     }, [canvasRect]);
 
@@ -507,11 +524,16 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         mapRedrawRef.current?.();
     }, [drawFar, stopEntrance]);
 
-    // The far canvas rings the picked node, the arrow keys' node and a search's hits (or the image's nodes).
+    // The far canvas rings the picked node, the arrow keys' node and a search's hits (or the image's nodes), and fades
+    // all but the picked node's neighbourhood.
     React.useLayoutEffect(() => {
         farMarksRef.current = { selected, cursor: canvasFocused ? cursor : null, hits: spot };
+        if (farFocusRef.current !== focus) {
+            farFocusRef.current = focus;
+            farFocusDrawingRef.current = null;
+        }
         if (isFarRef.current) drawFar();
-    }, [selected, cursor, canvasFocused, spot, drawFar]);
+    }, [selected, cursor, canvasFocused, spot, focus, drawFar]);
 
     // A changed graph (layout, folds, wires, colours) is redrawn at once when far mode is showing it.
     React.useLayoutEffect(() => {
@@ -1136,7 +1158,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
             return (
                 <div
                     key={`title-${group.key}`}
-                    className="wg-gtitle"
+                    className={focus ? 'wg-gtitle dim' : 'wg-gtitle'}
                     style={style}
                     data-group-key={group.key}
                     onClick={(event) => clickPill(event, group.key)}
@@ -1228,6 +1250,14 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
         svg.classList.add('swap');
     }, [shape]);
     const drawnKeys = React.useMemo(() => new Set(drawnWires.map((wire) => wire.key)), [drawnWires]);
+    // A wire Hidden leaves out is gone; with a node picked, its own wires are lit and the rest dim, unless a fold is
+    // moving the wire (its fade or ease leads then).
+    const wireFocus = (key: string, motion: string | null) => {
+        if (!drawnKeys.has(key)) return ' gone';
+        if (!focus) return '';
+        if (focus.wires.has(key)) return ' lit';
+        return motion ? '' : ' dim';
+    };
     // Moving dots run on the picked node's wires, in near view (the far rules hide them); never under reduced motion.
     const flowing =
         prefs.movingDots && selected !== null && !reducedMotion()
@@ -1344,7 +1374,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                                     {shownWires.map(({ wire, motion }) => (
                                         <path
                                             key={wire.key}
-                                            className={`wg-wire t-${wire.type}${wire.bypassed ? ' bypassed' : ''}${motion ? ` ${motion}` : ''}${drawnKeys.has(wire.key) ? '' : ' gone'}`}
+                                            className={`wg-wire t-${wire.type}${wire.bypassed ? ' bypassed' : ''}${motion ? ` ${motion}` : ''}${wireFocus(wire.key, motion)}`}
                                             d={wire.d}
                                             // CSS eases the d property, not the attribute: a morphing wire carries its route
                                             // in its style too, so the change from the old route is a transition.
@@ -1370,7 +1400,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                                     return (
                                         <div
                                             key={group.key}
-                                            className={`wg-group${shut ? ' shut' : ''}${spotGroups?.has(group.key) ? ' hit' : ''}`}
+                                            className={`wg-group${shut ? ' shut' : ''}${spotGroups?.has(group.key) ? ' hit' : ''}${focus && !(shut && focus.groups.has(group.key)) ? ' dim' : ''}`}
                                             style={style}
                                             data-group-key={group.key}
                                         >
@@ -1405,6 +1435,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                                             selected={selected === node.id}
                                             cursor={canvasFocused && cursor === node.id}
                                             found={spot ? (spot.has(node.id) ? 'hit' : 'miss') : null}
+                                            dimmed={focus !== null && !focus.nodes.has(node.id) && !leaving}
                                             onToggleFold={toggleNode}
                                             onOpen={canOpen(node) ? openFromPointer : undefined}
                                         />

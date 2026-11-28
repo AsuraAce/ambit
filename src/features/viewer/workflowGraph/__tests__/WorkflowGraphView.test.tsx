@@ -1444,6 +1444,64 @@ describe('WorkflowGraphView', () => {
                 restore();
             }
         });
+
+        // A picked node's connections must stand out: its wires and wired neighbours stay in full, the rest fades.
+        describe('the picked node’s focus', () => {
+            const node = (id: string) => document.querySelector<HTMLElement>(`.wg-world [data-node-id="${id}"]`)!;
+            const wireOf = (type: string) => wires().find((wire) => wire.classList.contains(`t-${type}`))!;
+
+            it('keeps the picked node, its neighbours and its wires in full, and fades the rest', () => {
+                renderWires();
+                pickNode('1');
+                expect(wireOf('latent').classList.contains('lit')).toBe(true);
+                expect(wireOf('image').classList.contains('dim')).toBe(true);
+                expect(['1', '2', '3'].map((id) => node(id).classList.contains('dim'))).toEqual([false, false, true]);
+                pickNode('2');
+                expect(['latent', 'image'].map((type) => wireOf(type).classList.contains('lit'))).toEqual([true, true]);
+                expect(['1', '2', '3'].some((id) => node(id).classList.contains('dim'))).toBe(false);
+            });
+
+            it('fades nothing with no node picked, or while a search is showing its hits', () => {
+                renderWires();
+                expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit')).toHaveLength(0);
+                pickNode('1');
+                fireEvent.keyDown(document.body, { key: '/' });
+                fireEvent.change(screen.getByRole('combobox', { name: 'Find a node or value' }), { target: { value: 'Save' } });
+                expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit')).toHaveLength(0);
+            });
+
+            it('keeps a Hidden wire hidden rather than faded', () => {
+                renderWires();
+                openMenu('Wires');
+                choose(/^Hidden/);
+                pickNode('1');
+                expect(wireOf('latent').classList.contains('lit')).toBe(true);
+                expect(wireOf('image').classList.contains('gone')).toBe(true);
+                expect(wireOf('image').classList.contains('dim')).toBe(false);
+            });
+
+            it('fades groups and their pills, but not a folded group that hides a neighbour', () => {
+                renderGraph();
+                const group = () => document.querySelector<HTMLElement>('.wg-world .wg-group')!;
+                pickNode('2');
+                expect(group().classList.contains('dim')).toBe(true);
+                expect(document.querySelector('.wg-world .wg-gtitle')?.classList.contains('dim')).toBe(true);
+                fireEvent.click(screen.getByRole('button', { name: 'Fold group Sampling' }));
+                pickNode('2');
+                expect(group().classList.contains('dim')).toBe(false);
+            });
+
+            // The levels the owner judges in the smoke; a change here is a change to what they accepted.
+            it('fades nodes to 35 %, wires to 20 % and groups to 50 %, and widens the lit wires 1.6 times', () => {
+                const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+                const rule = (selector: string) =>
+                    new RegExp(`${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1] ?? '';
+                expect(rule('.wg-node.dim')).toMatch(/opacity:\s*0\.35;/);
+                expect(rule('.wg-wire.dim')).toMatch(/opacity:\s*0\.2;/);
+                expect(rule('.wg-group.dim,\\s*.wg-gtitle.dim')).toMatch(/opacity:\s*0\.5;/);
+                expect(rule('.wg-wire.lit')).toMatch(/stroke-width:\s*calc\(var\(--wg-ww\) \* 1\.6\);/);
+            });
+        });
     });
     // P4: the saved image floats over the graph. It is the viewer's own picture, kept on the canvas, and points at
     // the node that saved it.
