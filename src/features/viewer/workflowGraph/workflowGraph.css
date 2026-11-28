@@ -916,11 +916,13 @@
     pointer-events: none;
     background: var(--graph-canvas);
     opacity: 0;
-    transition: opacity 160ms var(--wg-out);
 }
 
+/* Only the fade in eases. A deselect drops the related nodes and the lit wires back under the veil at once, so a
+   veil still fading out would flash them dark; it goes at once too. */
 .wg-world[data-focus]::after {
     opacity: 0.65;
+    transition: opacity 160ms var(--wg-out);
 }
 
 .wg-world[data-focus] .wg-node.rel,
@@ -1815,7 +1817,7 @@ button.wg-crumb:hover {
     .wg-node.leaving,
     .wg-nb,
     .wg-wires,
-    .wg-world::after,
+    .wg-world[data-focus]::after,
     .wg-wire.morph,
     .wg-wire.leaving,
     .wg-cb svg,

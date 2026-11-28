@@ -1566,6 +1566,10 @@ describe('WorkflowGraphView', () => {
                 );
                 expect(Number(layer?.[1])).toBeCloseTo(FOCUS_REST_WIRE_ALPHA);
                 expect(Number(layer?.[2])).toBeCloseTo(1 - veil);
+                // Only the fade in eases: on a deselect the related nodes and lit wires drop under the veil at once, so a
+                // veil still fading out would flash them dark.
+                expect(rule(css, '.wg-world::after')).not.toMatch(/transition/);
+                expect(rule(css, '.wg-world[data-focus]::after')).toMatch(/transition:\s*opacity 160ms/);
                 expect(rule(css, '.wg-wire.lit')).toMatch(/stroke-width:\s*calc\(var\(--wg-ww\) \* 1\.6\);/);
                 expect(FOCUS_WIRE_WIDTH).toBe(1.6);
             });
