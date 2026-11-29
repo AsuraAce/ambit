@@ -1526,6 +1526,23 @@ describe('WorkflowGraphView', () => {
                 expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit, .wg-world .rel')).toHaveLength(0);
             });
 
+            // A search's fade switches at once, so a veil easing in once the search clears let the unrelated nodes
+            // flash to full first. Only a pick from the plain graph eases in, and a new one after a deselect does again.
+            it('shows the veil at once when a search clears over a picked node', () => {
+                renderWires();
+                pickNode('1');
+                expect(world().getAttribute('data-focus')).toBe('');
+                fireEvent.keyDown(document.body, { key: '/' });
+                const search = () => screen.getByRole('combobox', { name: 'Find a node or value' });
+                fireEvent.change(search(), { target: { value: 'Save' } });
+                fireEvent.change(search(), { target: { value: '' } });
+                expect(world().getAttribute('data-focus')).toBe('now');
+                fireEvent.click(screen.getByRole('button', { name: 'Close the node details' }));
+                expect(world().hasAttribute('data-focus')).toBe(false);
+                pickNode('1');
+                expect(world().getAttribute('data-focus')).toBe('');
+            });
+
             it('keeps a Hidden wire hidden rather than faded', () => {
                 renderWires();
                 openMenu('Wires');
@@ -1570,6 +1587,7 @@ describe('WorkflowGraphView', () => {
                 // veil still fading out would flash them dark.
                 expect(rule(css, '.wg-world::after')).not.toMatch(/transition/);
                 expect(rule(css, '.wg-world[data-focus]::after')).toMatch(/transition:\s*opacity 160ms/);
+                expect(rule(css, ".wg-world[data-focus='now']::after")).toMatch(/transition:\s*none;/);
                 expect(rule(css, '.wg-wire.lit')).toMatch(/stroke-width:\s*calc\(var\(--wg-ww\) \* 1\.6\);/);
                 expect(FOCUS_WIRE_WIDTH).toBe(1.6);
             });
@@ -1788,6 +1806,77 @@ describe('WorkflowGraphView', () => {
             expect(node('1').classList.contains('miss')).toBe(false);
             fireEvent.click(pic());
             expect(panel()).toBe('Node Decode');
+        });
+
+        // A click leaves the picture focused. Switching to another window and back blurs it and gives the focus back
+        // with no pointer on it; that focus lit the node and dimmed the rest until the picture was blurred again.
+        it('does not light the node again when the window gives a clicked picture its focus back', () => {
+            renderFloat();
+            fireEvent.pointerEnter(pic());
+            fireEvent.pointerDown(pic(), { button: 0, pointerId: 1 });
+            act(() => pic().focus());
+            fireEvent.pointerUp(pic(), { button: 0, pointerId: 1 });
+            fireEvent.pointerLeave(pic());
+            expect(lit()).toEqual([]);
+            act(() => pic().blur());
+            act(() => pic().focus());
+            expect(lit()).toEqual([]);
+            expect(node('1').classList.contains('miss')).toBe(false);
+        });
+
+        // A key pressed on a clicked picture (Esc) makes its focus visible, so the focus the window gives back on its
+        // return would light the node with no pointer on the picture. The picture lets go of its focus with the window.
+        it('lets go of the picture’s focus when the window loses it, so nothing relights on return', () => {
+            renderFloat();
+            fireEvent.pointerEnter(pic());
+            fireEvent.pointerDown(pic(), { button: 0, pointerId: 1 });
+            act(() => pic().focus());
+            fireEvent.pointerUp(pic(), { button: 0, pointerId: 1 });
+            fireEvent.pointerLeave(pic());
+            fireEvent.keyDown(pic(), { key: 'Escape' });
+            act(() => {
+                window.dispatchEvent(new FocusEvent('blur'));
+            });
+            expect(document.activeElement).not.toBe(pic());
+            act(() => {
+                window.dispatchEvent(new FocusEvent('focus'));
+            });
+            expect(lit()).toEqual([]);
+        });
+
+        // Pointing lights the image's node the way a search does, so the picked node's focus veil gives way to it.
+        it('lifts the picked node’s focus while the picture points, and brings it back after', () => {
+            renderFloat();
+            fireEvent.click(pic());
+            fireEvent.pointerLeave(pic());
+            const world = () => screen.getByTestId('workflow-graph-world');
+            expect(world().hasAttribute('data-focus')).toBe(true);
+            fireEvent.pointerEnter(pic());
+            expect(world().hasAttribute('data-focus')).toBe(false);
+            expect(lit()).toEqual(['2']);
+            fireEvent.pointerLeave(pic());
+            expect(world().hasAttribute('data-focus')).toBe(true);
+        });
+
+        // The picture's fade switches at once, so a veil easing in after it let the unrelated nodes flash to full
+        // for its 160 ms. A pick from the plain graph still eases in.
+        it('shows the picked node’s veil at once when the picture stops pointing', () => {
+            renderFloat();
+            fireEvent.click(pic());
+            const world = () => screen.getByTestId('workflow-graph-world');
+            expect(world().getAttribute('data-focus')).toBe('');
+            fireEvent.pointerEnter(pic());
+            fireEvent.pointerLeave(pic());
+            expect(world().getAttribute('data-focus')).toBe('now');
+        });
+
+        it('lights the node while the picture has the keyboard focus', () => {
+            renderFloat();
+            fireEvent.keyDown(document.body, { key: 'Tab' });
+            act(() => pic().focus());
+            expect(lit()).toEqual(['2']);
+            act(() => pic().blur());
+            expect(lit()).toEqual([]);
         });
 
         // WebView2 draws a native title as its own window under the pointer: moving onto it leaves the picture, so the

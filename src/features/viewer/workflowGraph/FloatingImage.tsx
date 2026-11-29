@@ -141,6 +141,18 @@ export const FloatingImage: React.FC<FloatingImageProps> = ({
         if (from !== to) element.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: FOLD_EASE_MS, easing: EASE_OUT });
     }, [state.folded]);
 
+    // The window gives its focus back to the picture when it is activated again, with no pointer on it. A key pressed
+    // while it was focused (Esc, say) makes even a clicked picture's focus visible, so that returned focus would light
+    // the node and leave it lit. The picture lets go of its focus when the window loses it; a keyboard user tabs back.
+    const picRef = React.useRef<HTMLButtonElement>(null);
+    React.useEffect(() => {
+        const letGo = () => {
+            if (document.activeElement === picRef.current) picRef.current?.blur();
+        };
+        window.addEventListener('blur', letGo);
+        return () => window.removeEventListener('blur', letGo);
+    }, []);
+
     // Nothing stays lit once the picture is hidden.
     React.useEffect(() => {
         if (!state.open || state.folded) onPoint(false);
@@ -209,6 +221,7 @@ export const FloatingImage: React.FC<FloatingImageProps> = ({
             </div>
             <button
                 type="button"
+                ref={picRef}
                 className="wg-fpic"
                 style={{ aspectRatio: String(aspect) }}
                 aria-label={linked ? 'Go to the node that saved this image' : 'This image'}
@@ -218,7 +231,9 @@ export const FloatingImage: React.FC<FloatingImageProps> = ({
                 // leaves the picture and the lit node flickers. The note below says why nothing lights.
                 onPointerEnter={() => linked && onPoint(true)}
                 onPointerLeave={() => onPoint(false)}
-                onFocus={() => linked && onPoint(true)}
+                // Only a keyboard focus points. A click leaves the picture focused, and the window gives that focus back
+                // when it is activated again, with no pointer on the picture: lighting then would never be undone.
+                onFocus={(event) => linked && event.currentTarget.matches(':focus-visible') && onPoint(true)}
                 onBlur={() => onPoint(false)}
                 onClick={() => linked && onPick()}
             >
