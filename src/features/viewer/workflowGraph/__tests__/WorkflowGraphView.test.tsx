@@ -1526,6 +1526,23 @@ describe('WorkflowGraphView', () => {
                 expect(document.querySelectorAll('.wg-world .dim, .wg-world .lit, .wg-world .rel')).toHaveLength(0);
             });
 
+            // A search's fade switches at once, so a veil easing in once the search clears let the unrelated nodes
+            // flash to full first. Only a pick from the plain graph eases in, and a new one after a deselect does again.
+            it('shows the veil at once when a search clears over a picked node', () => {
+                renderWires();
+                pickNode('1');
+                expect(world().getAttribute('data-focus')).toBe('');
+                fireEvent.keyDown(document.body, { key: '/' });
+                const search = () => screen.getByRole('combobox', { name: 'Find a node or value' });
+                fireEvent.change(search(), { target: { value: 'Save' } });
+                fireEvent.change(search(), { target: { value: '' } });
+                expect(world().getAttribute('data-focus')).toBe('now');
+                fireEvent.click(screen.getByRole('button', { name: 'Close the node details' }));
+                expect(world().hasAttribute('data-focus')).toBe(false);
+                pickNode('1');
+                expect(world().getAttribute('data-focus')).toBe('');
+            });
+
             it('keeps a Hidden wire hidden rather than faded', () => {
                 renderWires();
                 openMenu('Wires');
@@ -1570,6 +1587,7 @@ describe('WorkflowGraphView', () => {
                 // veil still fading out would flash them dark.
                 expect(rule(css, '.wg-world::after')).not.toMatch(/transition/);
                 expect(rule(css, '.wg-world[data-focus]::after')).toMatch(/transition:\s*opacity 160ms/);
+                expect(rule(css, ".wg-world[data-focus='now']::after")).toMatch(/transition:\s*none;/);
                 expect(rule(css, '.wg-wire.lit')).toMatch(/stroke-width:\s*calc\(var\(--wg-ww\) \* 1\.6\);/);
                 expect(FOCUS_WIRE_WIDTH).toBe(1.6);
             });
@@ -1838,6 +1856,18 @@ describe('WorkflowGraphView', () => {
             expect(lit()).toEqual(['2']);
             fireEvent.pointerLeave(pic());
             expect(world().hasAttribute('data-focus')).toBe(true);
+        });
+
+        // The picture's fade switches at once, so a veil easing in after it let the unrelated nodes flash to full
+        // for its 160 ms. A pick from the plain graph still eases in.
+        it('shows the picked node’s veil at once when the picture stops pointing', () => {
+            renderFloat();
+            fireEvent.click(pic());
+            const world = () => screen.getByTestId('workflow-graph-world');
+            expect(world().getAttribute('data-focus')).toBe('');
+            fireEvent.pointerEnter(pic());
+            fireEvent.pointerLeave(pic());
+            expect(world().getAttribute('data-focus')).toBe('now');
         });
 
         it('lights the node while the picture has the keyboard focus', () => {

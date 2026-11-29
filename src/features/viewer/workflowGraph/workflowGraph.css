@@ -942,6 +942,11 @@
     transition: opacity 160ms var(--wg-out);
 }
 
+/* A focus that takes over from a search's or the picture's fade: that fade switched at once, so the veil does too. */
+.wg-world[data-focus='now']::after {
+    transition: none;
+}
+
 .wg-world[data-focus] .wg-node.rel,
 .wg-world[data-focus] .wg-group.rel {
     z-index: 2;

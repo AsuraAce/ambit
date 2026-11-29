@@ -302,6 +302,13 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
     );
     // A picked node's wires lead and what it does not touch steps back, at every zoom; a search's dimming wins.
     const focus = React.useMemo(() => (selected === null || spot ? null : focusOf(selected, wires, scene)), [selected, spot, wires, scene]);
+    // The focus veil eases in on a pick made from the plain graph. Taking over from a search's or the picture's fade,
+    // which switches at once, it shows at once too: easing in, it would let the faded nodes flash to full first.
+    const fading = spot !== null;
+    const [veil, setVeil] = React.useState({ fading, atOnce: false });
+    if (veil.fading !== fading || (veil.atOnce && !focus)) {
+        setVeil({ fading, atOnce: focus !== null && veil.fading && !fading });
+    }
     // During a fold the wires it moves ease or fade, and the ones it tucks away stay drawn while they fade out. One
     // list, so a wire keeps its element as it goes from drawn to leaving. Every element already drawn keeps its place
     // in the DOM until the fold ends, as Chromium cancels the transition of an element that moves; new wires go last.
@@ -1389,7 +1396,7 @@ const GraphLevel: React.FC<GraphLevelProps> = ({
                         data-searching={spot ? '' : undefined}
                         // The picked node's focus shows one veil over what it does not touch, so a pick re-renders only
                         // the nodes whose part in it changes (GraphNode's related, which rise above it), not every node.
-                        data-focus={focus ? '' : undefined}
+                        data-focus={focus ? (veil.atOnce ? 'now' : '') : undefined}
                     >
                         {positions ? (
                             <>
