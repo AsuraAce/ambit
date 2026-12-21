@@ -624,10 +624,13 @@ const WorkflowNode: React.FC<{
     const hasConnections = connections.incoming.length > 0 || connections.outgoing.length > 0;
     const hasContent = hasInputs || hasConnections;
 
-    React.useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- expands after the parent's scroll so the followed node's header stays centred
-        if (isFocused && focusRequestId !== null && hasContent) setIsExpanded(true);
-    }, [focusRequestId, hasContent, isFocused]);
+    // Expand during render, so the parent's scroll effect measures the card at its full height.
+    const expandRequestId = isFocused && hasContent ? focusRequestId : null;
+    const [handledExpandRequestId, setHandledExpandRequestId] = useState<number | null>(null);
+    if (handledExpandRequestId !== expandRequestId) {
+        setHandledExpandRequestId(expandRequestId);
+        if (expandRequestId !== null) setIsExpanded(true);
+    }
 
     const renderConnection = (edge: WorkflowDisplayEdge, direction: 'incoming' | 'outgoing') => {
         const connectedNodeId = direction === 'incoming' ? edge.sourceNodeId : edge.targetNodeId;
@@ -1152,7 +1155,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
         if (!element) return;
 
         element.focus({ preventScroll: true });
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // Not centred: an expanded card taller than the panel would have its header scrolled out of view.
+        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, [filteredNodes, focusedConnection, searchQuery]);
 
     const graphSourceLabel =

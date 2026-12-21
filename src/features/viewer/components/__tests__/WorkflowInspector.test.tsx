@@ -277,13 +277,38 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         await waitFor(() => expect(document.activeElement).toBe(target));
         expect(target?.className).toContain('ring-2');
         expect(target?.querySelector('button')?.getAttribute('aria-expanded')).toBe('true');
-        expect(mockScrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+        expect(mockScrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
 
         fireEvent.click(target!.querySelector('button')!);
         expect(target?.querySelector('button')?.getAttribute('aria-expanded')).toBe('false');
         fireEvent.click(screen.getByLabelText('Open outgoing connected node SaveImage (9)'));
         await waitFor(() => expect(target?.querySelector('button')?.getAttribute('aria-expanded')).toBe('true'));
         expect(mockScrollIntoView).toHaveBeenCalledTimes(2);
+    });
+
+    // #545: scrolling to the collapsed card leaves a node near the end low in the panel, because it then grows downwards.
+    it('expands a followed node at the end of the list before scrolling its header to the top', async () => {
+        const expandedAtScroll: (string | null | undefined)[] = [];
+        mockScrollIntoView.mockImplementation(function (this: HTMLElement) {
+            expandedAtScroll.push(this.querySelector('button')?.getAttribute('aria-expanded'));
+        });
+        renderWithOpenParserDiagnostics();
+        await screen.findByText('API Prompt');
+
+        const cards = [...document.querySelectorAll<HTMLElement>('[data-workflow-node-id]')];
+        const last = cards[cards.length - 1];
+        expect(last.getAttribute('data-workflow-node-id')).toBe('9');
+        fireEvent.click(screen.getByTitle('KSampler').closest('button')!);
+        fireEvent.click(screen.getByLabelText('Open outgoing connected node SaveImage (9)'));
+
+        expect(expandedAtScroll).toEqual(['true']);
+        // Centring a card taller than the panel would push its header out of view.
+        expect(mockScrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'start' });
+
+        // Following it again after it was collapsed by hand expands it first too.
+        fireEvent.click(last.querySelector('button')!);
+        fireEvent.click(screen.getByLabelText('Open outgoing connected node SaveImage (9)'));
+        expect(expandedAtScroll).toEqual(['true', 'true']);
     });
 
     it('defaults to all nodes and filters to the parser-selected branch', async () => {
