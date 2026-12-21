@@ -105,7 +105,7 @@ Deferred work: [#345](https://github.com/AsuraAce/ambit/issues/345) (app shell a
 
 ### Workflow Graph
 Purpose: show a ComfyUI workflow saved in an image or video as a full-screen, read-only node graph.
-Code: `src-tauri/src/metadata/comfyui/workflow_canvas.rs` (the `inspect_workflow_canvas` command), `src/features/viewer/components/WorkflowInspector.tsx` (the Graph button), `src/features/viewer/workflowGraph/`, `src/stores/workflowGraphStore.ts`
+Code: `src-tauri/src/metadata/comfyui/workflow_canvas.rs` (the `inspect_workflow_canvas` command), `src/features/viewer/components/WorkflowInspector.tsx` (reads the canvas for the small picture that opens the graph), `src/features/viewer/workflowGraph/`, `src/stores/workflowGraphStore.ts`
 Interacts with: the viewers' privacy gate, the viewer and app keyboard handlers, `AppSettings.workflowGraph`, and the viewer's display sources
 Shape: the canvas report is read from the file's chunks only when Graph is pressed, and is capped (`truncated` marks a partial draw). The view is a lazy chunk, portalled to the body but rendered by `WorkflowInspector`, so whatever closes the sidebar (a masked item, Privacy Mode waiting for its index, another item) unmounts it. Near zoom draws HTML nodes; far and overview zoom paint one canvas (`farCanvas.ts`), switched without a React render. Tidy runs the layout in a worker (`useTidyPositions.ts`) with a time cap. Subgraphs open as their own levels; each level's folds, Tidy layout and view are kept while the graph is open.
 Keyboard: while the graph is open, `workflowGraphStore.open` makes the viewer and app shortcut handlers stand down, and the graph's own capture-phase `keydown` listener stops each key it handles.

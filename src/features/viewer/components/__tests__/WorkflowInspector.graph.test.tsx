@@ -6,11 +6,12 @@ import { canvasNode, level, report } from '../../workflowGraph/__tests__/canvasF
 import { WorkflowInspector } from '../WorkflowInspector';
 
 const mockInspectWorkflowCanvas = vi.hoisted(() => vi.fn());
+const mockInspectWorkflowGraph = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../../bindings', () => ({
     commands: {
         inspectComfyuiMetadataChunks: () => Promise.resolve({ status: 'error', error: 'not under test here' }),
-        inspectComfyuiWorkflowGraph: () => Promise.resolve({ status: 'error', error: 'not under test here' }),
+        inspectComfyuiWorkflowGraph: () => mockInspectWorkflowGraph(),
         inspectWorkflowCanvas: (...args: unknown[]) => mockInspectWorkflowCanvas(...args),
     },
 }));
@@ -24,6 +25,18 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ writeTextFile: vi.fn() }));
 
 const workflowJson = JSON.stringify({ nodes: [{ id: 1, type: 'KSampler' }] });
+const promptJson = JSON.stringify({ '1': { class_type: 'KSampler', inputs: {} } });
+/** The backend's list for a file whose API prompt holds one node. */
+const ranReport = {
+    source: 'api_prompt',
+    nodeCount: 1,
+    nodes: [{ id: '1', nodeType: 'KSampler', title: 'KSampler', inputs: {}, subgraphPath: [] }],
+    edges: [],
+    selectedOutputNodeIds: [],
+    rootSamplerNodeIds: [],
+    selectedBranchNodeIds: [],
+    outputAmbiguous: false,
+};
 
 const metadataFor = (tool: GeneratorTool, extra: Partial<ImageMetadata> = {}): ImageMetadata => ({
     tool,
@@ -53,21 +66,60 @@ const makeImage = (overrides: Partial<AIImage> = {}): AIImage => ({
 
 const drawable = report(level([canvasNode('1', { title: 'Sampler node' })]));
 const graphButton = () => screen.getByRole('button', { name: 'Open the workflow graph' });
-/** The reason the button gives, in the tooltip it shows on focus. */
-const graphReason = () => {
-    fireEvent.focus(graphButton());
-    return screen.getByRole('tooltip').textContent ?? '';
-};
 const graphDialog = () => screen.queryByRole('dialog', { name: 'Workflow graph' });
 
 beforeEach(() => {
+    mockInspectWorkflowGraph.mockReset().mockResolvedValue({ status: 'error', error: 'not under test here' });
     mockInspectWorkflowCanvas.mockReset().mockResolvedValue({ status: 'ok', data: drawable });
 });
-afterEach(() => useWorkflowGraphStore.setState({ open: false }));
+afterEach(() => {
+    vi.useRealTimers();
+    useWorkflowGraphStore.setState({ open: false });
+});
 
-describe('WorkflowInspector graph button', () => {
-    // Reading a large canvas costs hundreds of milliseconds: it happens on open, not for every item browsed.
-    it('reads the canvas from the file chunks only when the graph is opened', async () => {
+describe('WorkflowInspector graph picture', () => {
+    // Reading a large canvas costs hundreds of milliseconds: stepping through images must not pay it for each one.
+    it('reads the canvas for the item the user rests on, not for one stepped past, and opens the graph from it', async () => {
+        vi.useFakeTimers();
+        const next = JSON.stringify({ nodes: [{ id: 2, type: 'KSampler' }] });
+        const view = render(<WorkflowInspector key="1" image={makeImage()} />);
+        await act(async () => vi.advanceTimersByTimeAsync(200));
+        view.rerender(<WorkflowInspector key="2" image={makeImage({ id: 'C:/library/next.png', originalChunks: { workflow: next } })} />);
+        await act(async () => vi.advanceTimersByTimeAsync(200));
+        expect(mockInspectWorkflowCanvas).not.toHaveBeenCalled();
+
+        await act(async () => vi.advanceTimersByTimeAsync(100));
+        expect(mockInspectWorkflowCanvas.mock.calls).toEqual([[{ workflow: next }]]);
+        expect(graphButton().textContent).toContain('1 node');
+        vi.useRealTimers();
+
+        fireEvent.click(graphButton());
+        expect(await screen.findByRole('dialog', { name: 'Workflow graph' }, { timeout: 5000 })).toBeTruthy();
+        expect(mockInspectWorkflowCanvas).toHaveBeenCalledTimes(1);
+    });
+
+    // #630: 1 node ran, 3 were saved. Without both, the list and the graph seem to contradict each other.
+    it('names both counts when the list holds only what ran', async () => {
+        const saved = report(level([canvasNode('1'), canvasNode('2'), canvasNode('3')]));
+        mockInspectWorkflowCanvas.mockResolvedValue({ status: 'ok', data: saved });
+        mockInspectWorkflowGraph.mockResolvedValue({ status: 'ok', data: ranReport });
+        render(<WorkflowInspector image={makeImage({ originalChunks: { workflow: workflowJson, prompt: promptJson } })} />);
+        expect(await screen.findByRole('button', { name: /^API Prompt, 1 node ran · 3 in the workflow:/ })).toBeTruthy();
+    });
+
+    // A subgraph's inner nodes are in the list but not on the graph's top level, so "40 ran · 12 in the workflow" would mislead.
+    it('leaves the saved count out for a workflow with subgraphs', async () => {
+        const saved = report(level([canvasNode('1'), canvasNode('2')]), {
+            subgraphs: [{ id: 'sub', name: 'Sub', level: level([canvasNode('3')]) }],
+        });
+        mockInspectWorkflowCanvas.mockResolvedValue({ status: 'ok', data: saved });
+        mockInspectWorkflowGraph.mockResolvedValue({ status: 'ok', data: ranReport });
+        render(<WorkflowInspector image={makeImage({ originalChunks: { workflow: workflowJson, prompt: promptJson } })} />);
+        await waitFor(() => expect(graphButton().textContent).toContain('2 nodes'));
+        expect(screen.getByRole('button', { name: /^API Prompt, 1 node ran:/ })).toBeTruthy();
+    });
+
+    it('opens the graph at once when clicked before the picture is read', async () => {
         render(<WorkflowInspector image={makeImage()} />);
         await act(async () => {
             await Promise.resolve();
@@ -84,7 +136,7 @@ describe('WorkflowInspector graph button', () => {
         await waitFor(() => expect(useWorkflowGraphStore.getState().open).toBe(true));
     });
 
-    it('returns focus to the Graph button when the graph closes', async () => {
+    it('returns focus to the picture when the graph closes', async () => {
         render(<WorkflowInspector image={makeImage()} />);
         await waitFor(() => expect(graphButton().getAttribute('aria-disabled')).toBeNull());
         fireEvent.click(graphButton());
@@ -125,26 +177,25 @@ describe('WorkflowInspector graph button', () => {
     });
 
     it.each([
-        ['an image from another tool', makeImage({ metadata: metadataFor(GeneratorTool.AUTOMATIC1111) }), 'draws ComfyUI workflows only'],
-        ['a ComfyUI file with no workflow', makeImage({ metadata: metadataFor(GeneratorTool.COMFYUI), originalChunks: {} }), 'No workflow'],
-    ])('stays shut for %s and says why', async (_, image, reason) => {
+        ['an image from another tool', makeImage({ metadata: metadataFor(GeneratorTool.AUTOMATIC1111) })],
+        [
+            'a ComfyUI file with no workflow',
+            makeImage({ metadata: metadataFor(GeneratorTool.COMFYUI, { hasWorkflowHint: false }), originalChunks: {} }),
+        ],
+    ])('shows no picture for %s and reads nothing', async (_, image) => {
+        vi.useFakeTimers();
         render(<WorkflowInspector image={image} />);
-        await act(async () => {
-            await Promise.resolve();
-        });
-        expect(graphButton().getAttribute('aria-disabled')).toBe('true');
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(screen.queryByRole('button', { name: 'Open the workflow graph' })).toBeNull();
         expect(mockInspectWorkflowCanvas).not.toHaveBeenCalled();
-        fireEvent.click(graphButton());
-        expect(graphDialog()).toBeNull();
-        expect(graphReason()).toContain(reason);
     });
 
-    it('stays shut when the backend finds nothing it can draw', async () => {
+    it('replaces the picture with a reason when the backend finds nothing it can draw', async () => {
         mockInspectWorkflowCanvas.mockResolvedValue({ status: 'ok', data: report(level([]), { source: 'none' }) });
         render(<WorkflowInspector image={makeImage()} />);
         fireEvent.click(graphButton());
-        await waitFor(() => expect(graphReason()).toContain('no ComfyUI graph that Ambit can draw'));
-        expect(graphButton().getAttribute('aria-disabled')).toBe('true');
+        expect(await screen.findByText(/no ComfyUI graph that Ambit can draw/)).toBeTruthy();
+        expect(screen.queryByRole('button', { name: 'Open the workflow graph' })).toBeNull();
         expect(graphDialog()).toBeNull();
         expect(useWorkflowGraphStore.getState().open).toBe(false);
     });

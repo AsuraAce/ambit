@@ -107,7 +107,7 @@ describe('WorkflowInspector', () => {
 
         const headings = screen.getAllByTitle(/Sampler|Positive Prompt|Load Model|Empty/).map((node) => node.textContent);
         expect(headings).toEqual(['Sampler', 'Positive Prompt', 'Load Model', 'Empty']);
-        expect(screen.getByText('4')).toBeTruthy();
+        expect(screen.getByText('4 nodes')).toBeTruthy();
 
         fireEvent.click(screen.getByTitle('Sampler'));
         expect(screen.getByText('seed:')).toBeTruthy();
@@ -117,7 +117,7 @@ describe('WorkflowInspector', () => {
         expect(screen.queryByText('longLink:')).toBeNull();
         fireEvent.click(screen.getByTitle('Sampler'));
 
-        const search = screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')...");
+        const search = screen.getByLabelText('Search nodes');
         fireEvent.change(search, { target: { value: 'loader' } });
         expect(screen.getByTitle('Load Model')).toBeTruthy();
         expect(screen.queryByTitle('Sampler')).toBeNull();
@@ -239,8 +239,6 @@ describe('WorkflowInspector', () => {
         const workflow = JSON.stringify({ nodes: [{ id: 1, type: 'Prompt', inputs: { text: 'hello' } }] });
         render(<WorkflowInspector image={withWorkflow(workflow)} />);
 
-        expect(screen.getByText('Node Graph')).toBeTruthy();
-        expect(screen.queryByText('Full Node Graph')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: 'Copy workflow JSON' }));
         expect(navigator.clipboard.writeText).toHaveBeenCalledWith(workflow);
         expect(screen.getByRole('button', { name: 'Copied workflow JSON' })).toBeTruthy();

@@ -116,8 +116,10 @@ Use Workflow to inspect workflow JSON as a node graph when Ambit can parse one.
 The Workflow tab can:
 
 - lazy-load workflow data from file headers if the catalog does not already have it
-- show the nodes with a count and, for ComfyUI files, a label naming the source: **API Prompt** lists only the nodes that ran, while the graph shows the whole saved workflow, so the two counts can differ
+- show a small picture of a ComfyUI workflow; click it to open the [graph](#workflow-graph)
+- show the nodes with a count, such as **18 nodes ran · 22 in the workflow**: the list can hold only the nodes that ran, while the graph shows the whole saved workflow. Point at the count to see where the list comes from
 - search nodes by title or type
+- show only the nodes that made this image, with **Branch** in the search field
 - expand nodes to inspect simple input values
 - Copy workflow JSON
 - Download workflow JSON to a file
@@ -126,7 +128,7 @@ Some images have no recorded workflow. Some workflow data is valid JSON but not 
 
 ### Workflow Graph
 
-For a ComfyUI image or video, the **Graph** button in the Workflow tab opens the saved workflow as a full-screen node graph, drawn the way ComfyUI lays it out. The graph only shows the workflow; it never changes it. When Ambit can't draw a graph, because the file has no ComfyUI workflow or the tool isn't ComfyUI, the button stays disabled and its tooltip says why. **Back to image** or `Esc` returns to the viewer.
+For a ComfyUI image or video, the small picture at the top of the Workflow tab (**Open graph**) opens the saved workflow as a full-screen node graph, drawn the way ComfyUI lays it out. The graph only shows the workflow; it never changes it. There is no picture when the file has no ComfyUI workflow or comes from another tool. When a ComfyUI file has a workflow that Ambit can't draw, a line says so instead. **Back to image** or `Esc` returns to the viewer.
 
 The graph opens where the file saved its nodes. A file with no saved positions, such as one that only carries an API prompt, is laid out by Ambit from left to right; the top bar reads **ComfyUI API prompt** and the hint "Laid out by Ambit" says so. The right of the top bar also counts the level's nodes and wires. A very large workflow shows **Partly shown** when Ambit draws only part of it.
 

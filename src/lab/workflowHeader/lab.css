@@ -1,0 +1,25 @@
+/* Design lab only (#640). */
+@media (prefers-reduced-motion: no-preference) {
+    .lab-menu {
+        transform-origin: 100% 0;
+        animation: lab-menu-in 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    .lab-picture svg rect,
+    .lab-picture svg path {
+        animation: lab-fade-in 420ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+}
+
+@keyframes lab-menu-in {
+    from {
+        opacity: 0;
+        transform: scale(0.94);
+    }
+}
+
+@keyframes lab-fade-in {
+    from {
+        opacity: 0;
+    }
+}
