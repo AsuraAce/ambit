@@ -1,9 +1,12 @@
 use super::super::diagnostics::{ComfyMetadataField, ComfyParseLayer};
 use super::super::graph::{get_input_connection, ComfyGraph, InputConnection};
-use super::super::workflow_normalizer::{normalize_workflow_with_test_limits, normalized_node_ids};
+use super::super::workflow_normalizer::{
+    normalize_workflow, normalize_workflow_with_test_limits, normalized_node_ids,
+};
 use crate::metadata::comfyui::extract_comfyui_metadata_with_diagnostics;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 const KREA_FIXTURE: &str =
     include_str!("fixtures/real_world/krea2_turbo_official_template.chunks.json");
@@ -944,4 +947,158 @@ fn api_prompt_graph_remains_authoritative() {
     assert_eq!(meta.seed, Some(22));
     assert_eq!(diagnostics.graph_node_count, 3);
     assert_traversal_source(&diagnostics, ComfyMetadataField::Model);
+}
+
+/// A subgraph instance whose definition saves its output links with slot -1, so
+/// only each output's `linkIds` names the slot. `read` lists the instance
+/// outputs that a sink, `100 + slot`, is wired to: each needs a link to reach
+/// it, or the instance stays closed.
+fn output_boundary_workflow(outputs: Value, links: Vec<Value>, read: &[usize]) -> Value {
+    let sinks = read
+        .iter()
+        .map(|slot| json!({ "id": 100 + slot, "type": "PreviewImage" }));
+    let nodes = std::iter::once(json!({ "id": 10, "type": "boundary" }))
+        .chain(sinks)
+        .collect::<Vec<_>>();
+    let root_links = read
+        .iter()
+        .map(|slot| json!([slot + 1, 10, slot, 100 + slot, 0, "IMAGE"]))
+        .collect::<Vec<_>>();
+    json!({
+        "nodes": nodes,
+        "links": root_links,
+        "definitions": { "subgraphs": [{
+            "id": "boundary",
+            "inputNode": { "id": -10 },
+            "outputNode": { "id": -20 },
+            "inputs": [],
+            "outputs": outputs,
+            "nodes": [{ "id": 1, "type": "A" }],
+            "links": links
+        }] }
+    })
+}
+
+/// A saved output link; `origin_slot` tells the links apart afterwards.
+fn boundary_link(id: Value, origin_slot: usize) -> Value {
+    json!({ "id": id, "origin_id": 1, "origin_slot": origin_slot, "target_id": -20, "target_slot": -1, "type": "IMAGE" })
+}
+
+/// Which saved link, by `origin_slot`, reaches which of the instance's outputs.
+fn outputs_reached(workflow: Value) -> Vec<(usize, usize)> {
+    let mut reached = normalize_workflow(&workflow)
+        .expect("workflow normalizes")
+        .edges
+        .into_iter()
+        .filter(|edge| edge.source_id == "10:1")
+        .map(|edge| {
+            let sink: usize = edge.target_id.parse().expect("root sink id");
+            (edge.source_slot, sink - 100)
+        })
+        .collect::<Vec<_>>();
+    reached.sort_unstable();
+    reached
+}
+
+#[test]
+fn first_subgraph_output_listing_a_link_id_keeps_it() {
+    let outputs = json!([
+        { "name": "no links" },
+        { "linkIds": [null, 5] },
+        { "linkIds": [5, 6] }
+    ]);
+    let links = vec![boundary_link(json!(5), 0), boundary_link(json!(6), 1)];
+
+    assert_eq!(
+        outputs_reached(output_boundary_workflow(outputs, links, &[1, 2])),
+        [(0, 1), (1, 2)]
+    );
+}
+
+#[test]
+fn subgraph_output_link_ids_match_across_numbers_and_strings() {
+    // A number matches any string that parses to it; two strings match only
+    // when they are the same text.
+    for (link_id, listed, matches) in [
+        (json!(7), json!(7), true),
+        (json!(7), json!("7"), true),
+        (json!(7), json!("07"), true),
+        (json!(7), json!("+7"), true),
+        (json!("7"), json!(7), true),
+        (json!("07"), json!(7), true),
+        (json!("7"), json!("7"), true),
+        (json!("abc"), json!("abc"), true),
+        (json!("07"), json!("7"), false),
+        (json!(7), json!("7.0"), false),
+        (json!(7), json!(7.0), false),
+        (json!(-7), json!("-7"), true),
+        (json!(0), json!("-0"), true),
+        (json!(u64::MAX), json!(u64::MAX.to_string()), true),
+        (json!(u64::MAX.to_string()), json!(u64::MAX), true),
+    ] {
+        let outputs = json!([{ "linkIds": [] }, { "linkIds": [listed.clone()] }]);
+        let links = vec![boundary_link(link_id.clone(), 0)];
+        let expected: &[(usize, usize)] = if matches { &[(0, 1)] } else { &[] };
+
+        assert_eq!(
+            outputs_reached(output_boundary_workflow(outputs, links, &[1])),
+            expected,
+            "link id {link_id} against {listed}"
+        );
+    }
+}
+
+#[test]
+fn first_subgraph_output_wins_between_number_and_string_spellings() {
+    for (link_id, first, second) in [
+        (json!(7), json!("7"), json!(7)),
+        (json!(7), json!(7), json!("07")),
+        (json!("7"), json!(7), json!("7")),
+        (json!("7"), json!("7"), json!(7)),
+    ] {
+        let outputs = json!([{ "linkIds": [first] }, { "linkIds": [second] }]);
+        let links = vec![boundary_link(link_id.clone(), 0)];
+
+        assert_eq!(
+            outputs_reached(output_boundary_workflow(outputs, links, &[0])),
+            [(0, 0)],
+            "link id {link_id}"
+        );
+    }
+}
+
+#[test]
+fn subgraph_output_link_without_a_listing_output_is_skipped() {
+    let outputs = json!([{ "linkIds": [5] }]);
+    let links = vec![boundary_link(json!(8), 0), boundary_link(json!(5), 1)];
+
+    assert_eq!(
+        outputs_reached(output_boundary_workflow(outputs, links, &[0])),
+        [(1, 0)]
+    );
+}
+
+// Finding an output's slot must not scan `linkIds` once per link. The links' ids
+// sit at the end of a long list, the worst case for a scan (#615).
+#[test]
+fn large_subgraph_output_link_list_is_scanned_once() {
+    let link_ids = (0..210_000).collect::<Vec<_>>();
+    let links = (200_000..210_000)
+        .map(|id| boundary_link(json!(id), 0))
+        .collect();
+    let workflow = output_boundary_workflow(json!([{ "linkIds": link_ids }]), links, &[0]);
+
+    let started = Instant::now();
+    let normalized = normalize_workflow(&workflow).expect("workflow normalizes");
+    let elapsed = started.elapsed();
+    eprintln!("normalizing took {elapsed:?}");
+
+    let bound = normalized
+        .edges
+        .iter()
+        .filter(|edge| edge.source_id == "10:1" && edge.target_id == "100")
+        .count();
+    assert_eq!(bound, 10_000);
+    // Unoptimised test builds included; a scan per link takes far longer.
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
 }
