@@ -367,6 +367,31 @@ describe('collection counts follow the privacy scope', () => {
             expect(counted).not.toContain('ps');
         });
 
+        it('keeps counting a collection first opened while a repair holds smart counts', async () => {
+            setPrivacy(HIDE);
+            await waitFor(() => expect(repo.getAllCollectionsWithStats).toHaveBeenCalledWith(expect.objectContaining({ privacy: HIDE })));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            useCollectionStore.setState({ collections: [archived()] });
+
+            // The owner opens the collection during a repair: the request is held, then replayed merged.
+            useCollectionStore.getState().setOrdinaryCountsReady(false);
+            await useCollectionStore.getState().refreshSmartCounts(selectionRefresh);
+            expect(repo.getSmartCollectionSummaries).not.toHaveBeenCalled();
+            useCollectionStore.getState().setOrdinaryCountsReady(true);
+            await waitFor(() => expect(useCollectionStore.getState().collections[0].count).toBe(3), settled);
+
+            // Hide-mode rows carry no smart count; the opened collection is counted again after them.
+            repo.getSmartCollectionSummaries.mockClear();
+            await useCollectionStore.getState().refreshCollections();
+            expect(useCollectionStore.getState().collections[0].count).toBeUndefined();
+
+            await waitFor(() => expect(useCollectionStore.getState().collections[0].count).toBe(3), settled);
+            expect(repo.getSmartCollectionSummaries).toHaveBeenCalledWith(
+                [expect.objectContaining({ id: 'smart' })],
+                expect.objectContaining({ privacy: HIDE })
+            );
+        });
+
         it('does not count every collection again after the owner-cache repair counted them all once', async () => {
             setPrivacy(HIDE);
             const promptSearch: Collection = { ...smart(), id: 'ps', filters: createDefaultFilters({ searchQuery: 'portrait' }) };
