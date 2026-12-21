@@ -1251,19 +1251,29 @@ export const moveImagesBetweenCollections = async (
     );
 };
 
-export const getOrdinaryCollectionCounts = async (privacy: CollectionCountPrivacy): Promise<Map<string, number>> => {
-    const startedAt = nowMs();
-    const privacyCondition = privacyHiddenPredicate(privacy.privacyEnabled, privacy.maskingMode);
-    const counts = await measureStartupPhase('collection-counts', () =>
-        selectReadonly<{ collection_id: string; count: number }[]>(
-            `SELECT ci.collection_id, COUNT(*) as count
+// The Rust migration tests read both count queries straight from this file
+// (production_collection_stats_query and production_hidden_collection_stats_query) to pin
+// their index plans, so each stays one plain template with no interpolation, the
+// unfiltered one first.
+const ORDINARY_COLLECTION_COUNTS_SQL = `SELECT ci.collection_id, COUNT(*) as count
          FROM scoped_collections c
          JOIN collection_images ci ON ci.collection_id = c.id
          JOIN scoped_images i ON i.id = ci.image_id
-         WHERE i.invoke_scope_hidden = 0${privacyCondition ? ` AND i.${privacyCondition}` : ''}
-         GROUP BY ci.collection_id`
-        )
-    );
+         WHERE i.invoke_scope_hidden = 0
+         GROUP BY ci.collection_id`;
+
+/** The same count in privacy hide mode: the unfiltered query with the rows' privacy predicate added (#573). */
+const ORDINARY_COLLECTION_COUNTS_HIDDEN_SQL = `SELECT ci.collection_id, COUNT(*) as count
+         FROM scoped_collections c
+         JOIN collection_images ci ON ci.collection_id = c.id
+         JOIN scoped_images i ON i.id = ci.image_id
+         WHERE i.invoke_scope_hidden = 0 AND i.privacy_hidden = 0
+         GROUP BY ci.collection_id`;
+
+export const getOrdinaryCollectionCounts = async (privacy: CollectionCountPrivacy): Promise<Map<string, number>> => {
+    const startedAt = nowMs();
+    const sql = countsHidePrivateImages(privacy) ? ORDINARY_COLLECTION_COUNTS_HIDDEN_SQL : ORDINARY_COLLECTION_COUNTS_SQL;
+    const counts = await measureStartupPhase('collection-counts', () => selectReadonly<{ collection_id: string; count: number }[]>(sql));
     logStartupDuration('ordinary collection counts', startedAt);
     return new Map(counts.map((c) => [c.collection_id, c.count]));
 };

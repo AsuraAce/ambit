@@ -153,6 +153,19 @@ mod tests {
         &COLLECTION_REPO_SOURCE[start..end]
     }
 
+    /// The ordinary collection count query that privacy hide mode runs (#573).
+    fn production_hidden_collection_stats_query() -> &'static str {
+        let start = COLLECTION_REPO_SOURCE
+            .find("const ORDINARY_COLLECTION_COUNTS_HIDDEN_SQL = `")
+            .expect("hide-mode collection stats query in collectionRepo.ts")
+            + "const ORDINARY_COLLECTION_COUNTS_HIDDEN_SQL = `".len();
+        let end = start
+            + COLLECTION_REPO_SOURCE[start..]
+                .find('`')
+                .expect("end of hide-mode collection stats query in collectionRepo.ts");
+        &COLLECTION_REPO_SOURCE[start..end]
+    }
+
     #[test]
     fn migrations_include_mainline_and_photography_through_scope_count_indexes_86() {
         let versions: Vec<i64> = get_migrations()
@@ -472,6 +485,102 @@ mod tests {
                 "{label} scope must preserve collection counts"
             );
         }
+    }
+
+    #[test]
+    fn hidden_collection_stats_query_adds_only_the_privacy_predicate_and_keeps_its_plan() {
+        let query = production_collection_stats_query();
+        let hidden = production_hidden_collection_stats_query();
+        // Hide mode must count exactly what the gallery rows show: the shipping query plus the
+        // rows' privacy predicate, nothing else. The shipping query itself stays unfiltered.
+        assert!(!query.contains("privacy_hidden"), "{query}");
+        assert_eq!(
+            hidden,
+            query.replacen(
+                "WHERE i.invoke_scope_hidden = 0",
+                "WHERE i.invoke_scope_hidden = 0 AND i.privacy_hidden = 0",
+                1
+            )
+        );
+
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        for migration in get_migrations() {
+            conn.execute_batch(migration.sql)
+                .unwrap_or_else(|error| panic!("apply migration {}: {error}", migration.version));
+        }
+        conn.execute_batch(
+            r#"
+            -- The privacy trigger derives privacy_hidden from user_masked, as the app does.
+            INSERT INTO images (id, path, timestamp, invoke_scope_hidden, user_masked) VALUES
+                ('visible', 'C:/Library/visible.png', 1, 0, 0),
+                ('private', 'C:/Library/private.png', 2, 0, 1),
+                ('only-private', 'C:/Library/only-private.png', 3, 0, 1);
+
+            INSERT INTO collections (id, name, source) VALUES
+                ('mixed', 'Mixed', 'ambit'),
+                ('private-only', 'Private only', 'ambit');
+
+            INSERT INTO collection_images (collection_id, image_id) VALUES
+                ('mixed', 'visible'),
+                ('mixed', 'private'),
+                ('private-only', 'only-private');
+
+            WITH RECURSIVE image_numbers(n) AS (
+                VALUES(1)
+                UNION ALL
+                SELECT n + 1 FROM image_numbers WHERE n < 5000
+            )
+            INSERT INTO images (id, path, timestamp, invoke_scope_hidden, user_masked)
+            SELECT 'unrelated-' || n, 'C:/Library/unrelated-' || n || '.png', n + 10, 0, n % 2
+            FROM image_numbers;
+            ANALYZE;
+            "#,
+        )
+        .expect("seed privacy collection stats fixture");
+
+        let counts = |sql: &str| -> Vec<(String, i64)> {
+            conn.prepare(&format!("{sql} ORDER BY ci.collection_id"))
+                .expect("prepare collection stats query")
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .expect("read collection stats rows")
+                .collect::<Result<_, _>>()
+                .expect("collect collection stats")
+        };
+        assert_eq!(
+            counts(query),
+            vec![("mixed".into(), 2), ("private-only".into(), 1)],
+            "the unfiltered count includes privacy-hidden members"
+        );
+        assert_eq!(
+            counts(hidden),
+            vec![("mixed".into(), 1)],
+            "hide mode counts only visible members, so a hidden count never leaks"
+        );
+
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {hidden}"))
+            .expect("hide-mode collection stats plan")
+            .query_map([], |row| row.get(3))
+            .expect("hide-mode collection stats plan rows")
+            .collect::<Result<_, _>>()
+            .expect("hide-mode collection stats plan details");
+        assert!(
+            plan.iter()
+                .any(|detail| detail.contains("idx_collection_images_by_collection")),
+            "hide-mode collection stats must traverse memberships by collection: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|detail| {
+                detail.contains("SEARCH i USING INDEX sqlite_autoindex_images_1")
+                    && detail.contains("id=?")
+            }),
+            "hide-mode collection stats must reach each image by primary-key lookup: {plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .all(|detail| !detail.contains("SCAN i") && !detail.contains("SCAN images")),
+            "hide-mode collection stats must not scan the image library: {plan:?}"
+        );
     }
 
     #[test]
