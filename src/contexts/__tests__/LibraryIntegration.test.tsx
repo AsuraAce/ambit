@@ -3309,8 +3309,13 @@ describe('Library Integration (Provider Stack)', () => {
             await act(async () => releaseClaim(createInvokeScopeCacheClaim(dirtyPlan, 3)));
 
             await waitFor(() => expect(isRepairing()).toBe(false));
-            expect(refreshCollections).toHaveBeenCalled();
-            for (const [, options] of refreshCollections.mock.calls as [boolean, { retainThumbnails?: boolean }][]) {
+            // The settings load into hide mode re-reads counts with a bare refresh (#573); every call the
+            // repair makes passes its options.
+            const repairCalls = (refreshCollections.mock.calls as [boolean, { retainThumbnails?: boolean }][]).filter(
+                (args) => args.length > 0
+            );
+            expect(repairCalls.length).toBeGreaterThan(0);
+            for (const [, options] of repairCalls) {
                 expect(options.retainThumbnails).toBe(true);
             }
         });

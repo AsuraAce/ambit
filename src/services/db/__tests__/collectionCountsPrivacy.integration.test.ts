@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
 import { createDefaultFilters } from '../../../utils/filterState';
-import type { AppSettings, Collection } from '../../../types';
+import { GeneratorTool, type AppSettings, type Collection } from '../../../types';
 
 const mocks = vi.hoisted(() => ({ getDb: vi.fn(), execute: vi.fn() }));
 
@@ -35,7 +35,7 @@ const BLUR: Privacy = { privacyEnabled: true, maskingMode: 'blur' };
 const OFF: Privacy = { privacyEnabled: false, maskingMode: 'hide' };
 
 // The smart collection matches every ComfyUI image: three visible, two privacy-hidden.
-const SMART_FILTERS = createDefaultFilters({ tools: ['ComfyUI'] });
+const SMART_FILTERS = createDefaultFilters({ tools: [GeneratorTool.COMFYUI] });
 const smartCollection: Collection = {
     id: 'smart',
     name: 'ComfyUI',

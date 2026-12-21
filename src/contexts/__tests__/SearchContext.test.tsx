@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
     shouldPrefetchResultPages: vi.fn(),
     refreshSmartCounts: vi.fn(),
     invalidateRetainedThumbnails: vi.fn(),
+    invalidatePrivacyScopedCounts: vi.fn(),
     collectionsFailed: { current: false },
 }));
 
@@ -114,7 +115,12 @@ vi.mock('../../stores/collectionStore', () => ({
     useCollectionStore: Object.assign(
         (selector: (state: { refreshSmartCounts: typeof mocks.refreshSmartCounts; initializationError: boolean }) => unknown) =>
             selector({ refreshSmartCounts: mocks.refreshSmartCounts, initializationError: mocks.collectionsFailed.current }),
-        { getState: () => ({ invalidateRetainedThumbnails: mocks.invalidateRetainedThumbnails }) }
+        {
+            getState: () => ({
+                invalidateRetainedThumbnails: mocks.invalidateRetainedThumbnails,
+                invalidatePrivacyScopedCounts: mocks.invalidatePrivacyScopedCounts,
+            }),
+        }
     ),
 }));
 vi.mock('../../utils/imageQueryCache', async (importOriginal) => ({
@@ -1755,6 +1761,8 @@ describe('SearchProvider', () => {
         expect(mocks.clearAllCollectionThumbnailCaches).toHaveBeenCalledOnce();
         // Collection thumbnails read before or during the rebuild are never kept over a repair.
         expect(mocks.invalidateRetainedThumbnails).toHaveBeenCalledTimes(2);
+        // Hide-mode counts read under the old mask may include an image that is now hidden (#573).
+        expect(mocks.invalidatePrivacyScopedCounts).toHaveBeenCalledOnce();
         expect(mocks.incrementFacetCacheVersion).toHaveBeenCalledOnce();
         expect(mocks.queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['parameterRanges'] });
     });

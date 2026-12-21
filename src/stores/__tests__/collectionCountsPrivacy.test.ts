@@ -57,9 +57,11 @@ const ordinary = (count?: number): Collection => ({
     countState: count === undefined ? 'pending' : 'ready',
 });
 
+// The owner changes privacy in loaded settings.
 const setPrivacy = (privacy: { privacyEnabled: boolean; maskingMode: 'blur' | 'hide' }) =>
     act(() => {
         useSettingsStore.setState((state) => ({
+            isLoaded: true,
             privacyEnabled: privacy.privacyEnabled,
             settings: { ...state.settings, maskingMode: privacy.maskingMode },
         }));
@@ -156,5 +158,30 @@ describe('collection counts follow the privacy scope', () => {
         await running;
 
         expect(useCollectionStore.getState().collections[0].count).toBeUndefined();
+    });
+
+    it('drops hide-mode counts and stops a running smart read when the privacy mask changes', async () => {
+        setPrivacy(HIDE);
+        const oldMaskRead = deferred<Record<string, { count: number; thumbnailSourceKind: 'dynamic' }>>();
+        repo.getSmartCollectionSummaries.mockReturnValueOnce(oldMaskRead.promise);
+        useCollectionStore.setState({ collections: [smart(3), ordinary(2)], isLoaded: true });
+
+        const running = useCollectionStore.getState().refreshSmartCounts({ collectionIds: ['smart'] });
+        await waitFor(() => expect(repo.getSmartCollectionSummaries).toHaveBeenCalledTimes(1));
+        // A masked keyword was added: images counted a moment ago may now be hidden.
+        useCollectionStore.getState().invalidatePrivacyScopedCounts();
+        expect(useCollectionStore.getState().collections.map((row) => row.count)).toEqual([undefined, undefined]);
+        oldMaskRead.resolve({ smart: { count: 3, thumbnailSourceKind: 'dynamic' } });
+        await running;
+
+        expect(useCollectionStore.getState().collections[0].count).toBeUndefined();
+    });
+
+    it('keeps blur-mode counts when the privacy mask changes, since blur counts every image', () => {
+        useCollectionStore.setState({ collections: [smart(5), ordinary(16)], isLoaded: true });
+
+        useCollectionStore.getState().invalidatePrivacyScopedCounts();
+
+        expect(useCollectionStore.getState().collections.map((row) => row.count)).toEqual([5, 16]);
     });
 });
