@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use super::graph::compare_node_ids;
@@ -242,6 +243,110 @@ impl BorrowedId<'_> {
     }
 }
 
+/// How a link id and an entry of an output's `linkIds` are looked up, so that
+/// two ids share a key exactly when [`BorrowedId::equals`] says they match.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum OutputLinkKey<'a> {
+    Text(&'a str),
+    Number(i128),
+    /// A string entry that parses to a number: only a numeric link id matches it.
+    NumericText(i128),
+}
+
+fn numeric_text(text: &str) -> Option<i128> {
+    text.parse::<i64>()
+        .map(i128::from)
+        .or_else(|_| text.parse::<u64>().map(i128::from))
+        .ok()
+}
+
+impl<'a> BorrowedId<'a> {
+    fn link_keys(self) -> [Option<OutputLinkKey<'a>>; 2] {
+        let number = |value: i128| {
+            [
+                Some(OutputLinkKey::Number(value)),
+                Some(OutputLinkKey::NumericText(value)),
+            ]
+        };
+        match self {
+            Self::String(value) => [
+                Some(OutputLinkKey::Text(value)),
+                numeric_text(value).map(OutputLinkKey::Number),
+            ],
+            Self::Signed(value) => number(value.into()),
+            Self::Unsigned(value) => number(value.into()),
+        }
+    }
+
+    fn listed_keys(self) -> [Option<OutputLinkKey<'a>>; 2] {
+        match self {
+            Self::String(value) => [
+                Some(OutputLinkKey::Text(value)),
+                numeric_text(value).map(OutputLinkKey::NumericText),
+            ],
+            Self::Signed(value) => [Some(OutputLinkKey::Number(value.into())), None],
+            Self::Unsigned(value) => [Some(OutputLinkKey::Number(value.into())), None],
+        }
+    }
+}
+
+/// The first output slot listing each link id that a definition's output
+/// boundary links ask about. Only those ids are kept, so the map grows with the
+/// saved links and not with the length of `linkIds`.
+struct OutputSlots<'a>(HashMap<OutputLinkKey<'a>, Option<usize>>);
+
+impl<'a> OutputSlots<'a> {
+    fn new(links: &'a [Value], output_id: &str, outputs: &'a Value) -> Self {
+        let mut slots = links
+            .iter()
+            .filter_map(|link| output_boundary_link_id(link, output_id))
+            .flat_map(|id| id.link_keys().into_iter().flatten())
+            .map(|key| (key, None))
+            .collect::<HashMap<_, _>>();
+        let outputs = match outputs {
+            Value::Array(outputs) => outputs.as_slice(),
+            output @ Value::Object(_) => std::slice::from_ref(output),
+            _ => &[],
+        };
+        for (slot, output) in outputs.iter().enumerate() {
+            let listed = output
+                .get("linkIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(borrowed_id);
+            for key in listed.flat_map(|id| id.listed_keys().into_iter().flatten()) {
+                if let Some(first) = slots.get_mut(&key) {
+                    first.get_or_insert(slot);
+                }
+            }
+        }
+        Self(slots)
+    }
+
+    fn get(&self, link_id: BorrowedId<'_>) -> Option<usize> {
+        link_id
+            .link_keys()
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.0.get(&key).copied().flatten())
+            .min()
+    }
+}
+
+/// A subgraph definition, with its output slots read once for all instances.
+struct Definition<'a> {
+    value: &'a Value,
+    output_slots: OnceCell<OutputSlots<'a>>,
+}
+
+/// What `flatten_container` needs when the container is a subgraph definition.
+struct Boundary<'d, 'a> {
+    input_id: String,
+    output_id: String,
+    output_slots: &'d OnceCell<OutputSlots<'a>>,
+}
+
 struct BorrowedWorkflowEdge<'a> {
     link_id: Option<BorrowedId<'a>>,
     source_id: BorrowedId<'a>,
@@ -339,7 +444,13 @@ fn normalize_workflow_with_limits(
         .map(|subgraphs| {
             subgraphs
                 .iter()
-                .filter_map(|definition| value_id(definition.get("id")?).map(|id| (id, definition)))
+                .filter_map(|value| {
+                    let definition = Definition {
+                        value,
+                        output_slots: OnceCell::new(),
+                    };
+                    value_id(value.get("id")?).map(|id| (id, definition))
+                })
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
@@ -354,11 +465,11 @@ fn normalize_workflow_with_limits(
     })
 }
 
-fn flatten_container(
-    container: &Value,
-    definitions: &HashMap<String, &Value>,
+fn flatten_container<'a>(
+    container: &'a Value,
+    definitions: &HashMap<String, Definition<'a>>,
     prefix: &str,
-    boundary_ids: Option<(String, String)>,
+    boundary: Option<Boundary<'_, 'a>>,
     stack: &mut Vec<String>,
     depth: usize,
     budget: &mut ExpansionBudget,
@@ -384,18 +495,27 @@ fn flatten_container(
         nodes.insert(namespaced_id, node);
     }
 
-    let (input_id, output_id) = boundary_ids
-        .map(|(input, output)| (Some(input), Some(output)))
-        .unwrap_or((None, None));
+    let (input_id, output_id, output_slots) = boundary
+        .map(|boundary| {
+            (
+                Some(boundary.input_id),
+                Some(boundary.output_id),
+                Some(boundary.output_slots),
+            )
+        })
+        .unwrap_or_default();
     let mut edges = Vec::new();
     if let Some(raw_edges) = container.get("links").and_then(Value::as_array) {
         for raw_edge in raw_edges {
             let Some(raw_edge) = parse_borrowed_edge(raw_edge).or_else(|| {
-                parse_borrowed_output_boundary_edge(
-                    raw_edge,
-                    output_id.as_deref(),
-                    container.get("outputs"),
-                )
+                let output_id = output_id.as_deref()?;
+                let link_id = output_boundary_link_id(raw_edge, output_id)?;
+                let outputs = container.get("outputs")?;
+                // Built at the first link that needs it; most definitions have none.
+                let output_slot = output_slots?
+                    .get_or_init(|| OutputSlots::new(raw_edges, output_id, outputs))
+                    .get(link_id)?;
+                parse_borrowed_output_boundary_edge(raw_edge, link_id, output_slot)
             }) else {
                 continue;
             };
@@ -482,7 +602,11 @@ fn flatten_container(
             block_instance_inputs(&mut edges, &instance_id);
             continue;
         }
-        let Some(definition) = definitions.get(definition_id) else {
+        let Some(Definition {
+            value: definition,
+            output_slots,
+        }) = definitions.get(definition_id)
+        else {
             block_instance_inputs(&mut edges, &instance_id);
             continue;
         };
@@ -508,7 +632,11 @@ fn flatten_container(
             definition,
             definitions,
             &instance_id,
-            Some((definition_input_id, definition_output_id)),
+            Some(Boundary {
+                input_id: definition_input_id,
+                output_id: definition_output_id,
+                output_slots,
+            }),
             stack,
             depth + 1,
             budget,
@@ -1245,47 +1373,28 @@ fn parse_borrowed_edge(value: &Value) -> Option<BorrowedWorkflowEdge<'_>> {
     })
 }
 
-fn parse_borrowed_output_boundary_edge<'a>(
-    value: &'a Value,
-    output_id: Option<&str>,
-    definition_outputs: Option<&Value>,
-) -> Option<BorrowedWorkflowEdge<'a>> {
-    let output_id = output_id?;
+/// The id of a link saved into the container's outputs with slot -1, which only
+/// an output's `linkIds` can place.
+fn output_boundary_link_id<'a>(value: &'a Value, output_id: &str) -> Option<BorrowedId<'a>> {
     let target_id = borrowed_id(value.get("target_id")?)?;
     if !target_id.equals(BorrowedId::String(output_id))
         || value.get("target_slot")?.as_i64() != Some(-1)
     {
         return None;
     }
+    borrowed_id(value.get("id")?)
+}
 
-    let link_id = value.get("id")?;
-    let borrowed_link_id = borrowed_id(link_id)?;
-    let output_slot = match definition_outputs? {
-        Value::Array(outputs) => outputs.iter().position(|output| {
-            output
-                .get("linkIds")
-                .and_then(Value::as_array)
-                .is_some_and(|ids| {
-                    ids.iter()
-                        .any(|id| borrowed_id(id).is_some_and(|id| id.equals(borrowed_link_id)))
-                })
-        })?,
-        Value::Object(output) => output
-            .get("linkIds")
-            .and_then(Value::as_array)
-            .is_some_and(|ids| {
-                ids.iter()
-                    .any(|id| borrowed_id(id).is_some_and(|id| id.equals(borrowed_link_id)))
-            })
-            .then_some(0)?,
-        _ => return None,
-    };
-
+fn parse_borrowed_output_boundary_edge<'a>(
+    value: &'a Value,
+    link_id: BorrowedId<'a>,
+    output_slot: usize,
+) -> Option<BorrowedWorkflowEdge<'a>> {
     Some(BorrowedWorkflowEdge {
-        link_id: Some(borrowed_link_id),
+        link_id: Some(link_id),
         source_id: borrowed_id(value.get("origin_id")?)?,
         source_slot: value_usize(value.get("origin_slot")?)?,
-        target_id,
+        target_id: borrowed_id(value.get("target_id")?)?,
         target_slot: output_slot,
         link_type: value.get("type").and_then(Value::as_str).unwrap_or("*"),
     })
