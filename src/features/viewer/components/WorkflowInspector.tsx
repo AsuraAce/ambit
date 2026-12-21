@@ -104,6 +104,9 @@ const getTraversalIssueTitle = (reason: string) => {
 /** What kind of error it was, for logs: messages here can name the file, its folder or quote the workflow. */
 const errorKind = (error: unknown) => (error instanceof Error ? error.name : typeof error);
 
+/** How long the panel waits for the backend's graph, which normally takes milliseconds, before it settles for the local one. */
+const BACKEND_GRAPH_WAIT_MS = 1000;
+
 const workflowNodeElementId = (nodeId: string | number) => `workflow-node-${String(nodeId)}`;
 
 const WorkflowOutputAnchors: React.FC<{
@@ -821,9 +824,10 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
     const [nodeMode, setNodeMode] = useState<'all' | 'selected'>('all');
     const [copied, setCopied] = useState(false);
     const [localWorkflow, setLocalWorkflow] = useState<string | undefined>(image.metadata.workflowJson);
+    // A null report means the backend failed or took too long for these chunks.
     const [backendWorkflowGraph, setBackendWorkflowGraph] = useState<{
         chunks: Record<string, string>;
-        report: ComfyWorkflowGraphReport;
+        report: ComfyWorkflowGraphReport | null;
     } | null>(null);
     const [focusedConnection, setFocusedConnection] = useState<{
         nodeId: string;
@@ -873,7 +877,12 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
             ),
         [backendWorkflowGraph, originalChunks]
     );
-    const workflowGraphSource = backendGraphSource ?? fallbackWorkflowGraphSource;
+    // The two can pick different sources and node lists for one file, so the fallback never stands in for a pending answer.
+    const isReadingGraph =
+        image.metadata.tool === GeneratorTool.COMFYUI &&
+        Object.keys(originalChunks).length > 0 &&
+        backendWorkflowGraph?.chunks !== originalChunks;
+    const workflowGraphSource = isReadingGraph ? undefined : (backendGraphSource ?? fallbackWorkflowGraphSource);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- memos derived from this feed effects; a memoised value would change how often they run
     const workflowNodes = workflowGraphSource?.nodes ?? [];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- memos derived from this feed effects; a memoised value would change how often they run
@@ -967,20 +976,24 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
     React.useEffect(() => {
         if (image.metadata.tool !== GeneratorTool.COMFYUI || Object.keys(originalChunks).length === 0) return;
 
-        let cancelled = false;
+        // Settles once: a late answer must not replace the list the user already reads.
+        let settled = false;
+        const settle = (report: ComfyWorkflowGraphReport | null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            setBackendWorkflowGraph({ chunks: originalChunks, report });
+        };
+        const timer = setTimeout(() => settle(null), BACKEND_GRAPH_WAIT_MS);
 
         commands
             .inspectComfyuiWorkflowGraph(originalChunks)
-            .then((result) => {
-                if (cancelled) return;
-                setBackendWorkflowGraph(result.status === 'ok' ? { chunks: originalChunks, report: result.data } : null);
-            })
-            .catch(() => {
-                if (!cancelled) setBackendWorkflowGraph(null);
-            });
+            .then((result) => settle(result.status === 'ok' ? result.data : null))
+            .catch(() => settle(null));
 
         return () => {
-            cancelled = true;
+            settled = true;
+            clearTimeout(timer);
         };
     }, [image.metadata.tool, originalChunks]);
 
@@ -1150,6 +1163,12 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                   ? 'Expanded Workflow'
                   : 'Workflow'
             : null;
+    const graphSourceHint =
+        workflowGraphSource?.source === 'prompt'
+            ? `This list comes from the API prompt, which holds only the nodes that ran.${
+                  originalWorkflow ? ' The graph shows the whole saved workflow, so it can have more nodes.' : ''
+              }`
+            : `This list comes from the saved workflow${workflowGraphSource?.normalizedByBackend ? ', with its subgraphs expanded' : ''}.`;
 
     return (
         <div className="flex flex-col h-full overflow-hidden animate-in fade-in slide-in-from-right-4 duration-300">
@@ -1160,13 +1179,25 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                     icon={Workflow}
                     trailing={
                         <>
-                            <div className="shrink-0 rounded-full bg-gray-100 px-2 py-1 font-mono text-[10px] text-gray-400 dark:bg-white/5">
-                                {nodeMode === 'selected' ? `${modeNodes.length}/${workflowNodes.length}` : workflowNodes.length}
+                            <div
+                                title={graphSourceLabel ? graphSourceHint : undefined}
+                                className="shrink-0 rounded-full bg-gray-100 px-2 py-1 font-mono text-[10px] text-gray-400 dark:bg-white/5"
+                            >
+                                {isReadingGraph
+                                    ? '…'
+                                    : nodeMode === 'selected'
+                                      ? `${modeNodes.length}/${workflowNodes.length}`
+                                      : workflowNodes.length}
                             </div>
                             {graphSourceLabel && (
-                                <div className="rounded-full border border-sage-200 bg-sage-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-sage-600 dark:border-sage-800 dark:bg-sage-900/20 dark:text-sage-300">
+                                <TooltipButton
+                                    label={`${graphSourceLabel}: what this list shows`}
+                                    content={graphSourceHint}
+                                    persistOnClick
+                                    className="cursor-default rounded-full border border-sage-200 bg-sage-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-sage-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:border-sage-800 dark:bg-sage-900/20 dark:text-sage-300"
+                                >
                                     {graphSourceLabel}
-                                </div>
+                                </TooltipButton>
                             )}
                             <span ref={graphButtonRef} className="contents">
                                 <TooltipButton
@@ -1313,6 +1344,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                             />
                         ))}
                     </div>
+                ) : isReadingGraph ? (
+                    <p className="py-12 text-center text-xs text-gray-400">Reading the workflow…</p>
                 ) : (
                     <div className="py-12 text-center border border-dashed border-gray-200 dark:border-white/5 rounded-xl mt-2">
                         {workflowNodes.length === 0 ? (

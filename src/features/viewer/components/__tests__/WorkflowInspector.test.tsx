@@ -1175,10 +1175,111 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        expect(screen.getAllByText('SaveImage').length).toBeGreaterThan(0);
+        expect((await screen.findAllByText('SaveImage')).length).toBeGreaterThan(0);
         await waitFor(() => {
             expect(screen.getByText(/Diagnostics unavailable: parse failed/i)).toBeTruthy();
         });
+    });
+});
+
+// #630: the local fallback and the backend report can pick different sources, node lists and orders for one file.
+describe('WorkflowInspector display source', () => {
+    const workflowWith = (...ids: number[]) => JSON.stringify({ nodes: ids.map((id) => ({ id, type: `WorkflowNode${id}`, inputs: [] })) });
+    /** A workflow of three nodes and a prompt of two: the fallback picks the workflow, the backend the prompt. */
+    const imageWithBothChunks = (): AIImage => {
+        const image = makeImage();
+        const workflow = workflowWith(9, 10, 11);
+        return { ...image, metadata: { ...image.metadata, workflowJson: workflow }, originalChunks: { workflow, prompt: promptJson } };
+    };
+    /** Renders the inspector and records the source label and node ids after every commit that shows nodes. */
+    const renderRecording = (image: AIImage) => {
+        const shown: string[] = [];
+        render(
+            <React.Profiler
+                id="workflow-inspector"
+                onRender={() => {
+                    const ids = [...document.querySelectorAll('[data-workflow-node-id]')].map((node) =>
+                        node.getAttribute('data-workflow-node-id')
+                    );
+                    const label = ['API Prompt', 'Expanded Workflow', 'Workflow'].find((text) => screen.queryByText(text));
+                    if (ids.length > 0 || label) shown.push(`${label}: ${ids.join(',')}`);
+                }}
+            >
+                <WorkflowInspector image={image} />
+            </React.Profiler>
+        );
+        return shown;
+    };
+    const deferGraph = () => {
+        let resolve!: (value: unknown) => void;
+        mockInspectComfyuiWorkflowGraph.mockReturnValue(new Promise((done) => (resolve = done)));
+        return (value: unknown) => act(async () => resolve(value));
+    };
+
+    beforeEach(() => {
+        mockSettings.devMode = false;
+        mockInspectComfyuiWorkflowGraph.mockReset();
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('shows one source and node list for a file with both chunks, from the first list to the last', async () => {
+        const answer = deferGraph();
+        const shown = renderRecording(imageWithBothChunks());
+
+        expect(screen.getByText('Reading the workflow…')).toBeTruthy();
+        // A count of 0 would claim the file has no nodes.
+        expect(screen.queryByText('0')).toBeNull();
+        await answer({ status: 'ok', data: workflowGraphReport });
+
+        expect(screen.queryByText('Reading the workflow…')).toBeNull();
+        expect([...new Set(shown)]).toEqual(['API Prompt: 3,9']);
+    });
+
+    it('shows the local list only once the backend has failed', async () => {
+        const answer = deferGraph();
+        const shown = renderRecording(imageWithBothChunks());
+        await answer({ status: 'error', error: 'normalizer unavailable' });
+
+        expect([...new Set(shown)]).toEqual(['Workflow: 9,10,11']);
+    });
+
+    it('stops waiting for a stuck backend, and a late answer does not replace the list', async () => {
+        vi.useFakeTimers();
+        const answer = deferGraph();
+        const shown = renderRecording(imageWithBothChunks());
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(screen.getByText('Workflow')).toBeTruthy();
+        await answer({ status: 'ok', data: workflowGraphReport });
+
+        expect([...new Set(shown)]).toEqual(['Workflow: 9,10,11']);
+    });
+
+    // The graph view counts every saved node, so the two numbers contradict each other unless the source is named.
+    it('says that an API prompt lists only the nodes that ran while the graph shows the whole workflow', async () => {
+        mockInspectComfyuiWorkflowGraph.mockResolvedValue({ status: 'ok', data: workflowGraphReport });
+        render(<WorkflowInspector image={imageWithBothChunks()} />);
+
+        const label = await screen.findByRole('button', { name: /^API Prompt/ });
+        fireEvent.focus(label);
+        const hint = screen.getByRole('tooltip').textContent;
+        expect(hint).toMatch(/only the nodes that ran/);
+        expect(hint).toMatch(/graph shows the whole saved workflow/);
+        expect(screen.getByText('2').getAttribute('title')).toBe(hint);
+    });
+
+    it('does not promise a saved workflow when the file holds only the API prompt', async () => {
+        mockInspectComfyuiWorkflowGraph.mockResolvedValue({ status: 'ok', data: workflowGraphReport });
+        const image = makeImage();
+        render(
+            <WorkflowInspector
+                image={{ ...image, metadata: { ...image.metadata, workflowJson: undefined }, originalChunks: { prompt: promptJson } }}
+            />
+        );
+
+        fireEvent.focus(await screen.findByRole('button', { name: /^API Prompt/ }));
+        const hint = screen.getByRole('tooltip').textContent;
+        expect(hint).toMatch(/only the nodes that ran/);
+        expect(hint).not.toMatch(/whole saved workflow/);
     });
 });
 
