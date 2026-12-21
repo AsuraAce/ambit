@@ -3303,19 +3303,18 @@ describe('Library Integration (Provider Stack)', () => {
         it('keeps the collection thumbnails showing while the repair refreshes collections', async () => {
             // Nobody's visibility changed, so the last thumbnails stay until the repaired ones are read.
             const refreshCollections = vi.fn().mockResolvedValue(undefined);
-            useCollectionStore.setState({ refreshCollections });
+            // Collections are already loaded, as in the app before a repair; the test no longer relies on an
+            // earlier test leaving them loaded. Privacy stays off, so loading the mocked hide-mode settings
+            // cannot start a count refresh (#573): every refresh here is the repair's.
+            useCollectionStore.setState({ refreshCollections, isLoaded: true });
+            useSettingsStore.setState({ privacyEnabled: false });
             const { releaseClaim } = await startUnchangedAllUsersView();
 
             await act(async () => releaseClaim(createInvokeScopeCacheClaim(dirtyPlan, 3)));
 
             await waitFor(() => expect(isRepairing()).toBe(false));
-            // The settings load into hide mode re-reads counts with a bare refresh (#573); every call the
-            // repair makes passes its options.
-            const repairCalls = (refreshCollections.mock.calls as [boolean, { retainThumbnails?: boolean }][]).filter(
-                (args) => args.length > 0
-            );
-            expect(repairCalls.length).toBeGreaterThan(0);
-            for (const [, options] of repairCalls) {
+            expect(refreshCollections).toHaveBeenCalled();
+            for (const [, options] of refreshCollections.mock.calls as [boolean, { retainThumbnails?: boolean }][]) {
                 expect(options.retainThumbnails).toBe(true);
             }
         });

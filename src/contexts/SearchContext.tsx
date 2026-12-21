@@ -233,8 +233,10 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                     const rebuildStartedAt = performance.now();
                     // Thumbnails read before or during the rebuild may show an image that is now hidden.
                     useCollectionStore.getState().invalidateRetainedThumbnails();
-                    // Hide-mode counts read before the rebuild may include an image that is now hidden.
+                    // Hide-mode counts read before the mask index changed may include an image that is now
+                    // hidden: drop them and count again now, not after the slower thumbnail rebuild.
                     useCollectionStore.getState().invalidatePrivacyScopedCounts();
+                    useCollectionStore.getState().refreshPrivacyScopedCounts();
                     await clearAllCollectionThumbnailCaches();
                     await measureStartupPhase('facets', () => rebuildThumbnailFacetCache());
                     useCollectionStore.getState().invalidateRetainedThumbnails();

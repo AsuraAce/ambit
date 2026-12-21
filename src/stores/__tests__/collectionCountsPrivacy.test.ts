@@ -177,6 +177,53 @@ describe('collection counts follow the privacy scope', () => {
         expect(useCollectionStore.getState().collections[0].count).toBeUndefined();
     });
 
+    it('does not publish the cached smart count when hide mode turns on while collections are first loading', async () => {
+        const blurLoad = deferred<Collection[]>();
+        repo.getAllCollectionsWithStats
+            .mockReturnValueOnce(blurLoad.promise)
+            .mockImplementation(async (options: { privacy?: typeof HIDE }) =>
+                options.privacy?.maskingMode === 'hide' ? [smart()] : [smart(5)]
+            );
+
+        const initializing = useCollectionStore.getState().initialize({ deferHydration: true });
+        await waitFor(() => expect(repo.getAllCollectionsWithStats).toHaveBeenCalledTimes(1));
+        setPrivacy(HIDE);
+        // The load that started under blur mode returns the cached, unfiltered count.
+        blurLoad.resolve([smart(5)]);
+        await act(async () => {
+            await initializing;
+        });
+
+        expect(useCollectionStore.getState().isLoaded).toBe(true);
+        expect(useCollectionStore.getState().collections[0].count).toBeUndefined();
+        expect(repo.getAllCollectionsWithStats).toHaveBeenLastCalledWith(expect.objectContaining({ privacy: HIDE }));
+    });
+
+    it('drops an ordinary count read under the old mask and counts again under the new one', async () => {
+        setPrivacy(HIDE);
+        useCollectionStore.setState({ collections: [ordinary(3)], isLoaded: true, hasOpenedGallery: true, ordinaryCountsReady: true });
+        const oldMaskRead = deferred<Map<string, number>>();
+        repo.getOrdinaryCollectionCounts.mockReturnValueOnce(oldMaskRead.promise).mockResolvedValue(new Map([['ordinary', 1]]));
+        repo.getAllCollectionsWithStats.mockImplementation(async (options: { readCounts?: () => Promise<Map<string, number>> }) => {
+            const counts = await options.readCounts?.();
+            return [ordinary(counts?.get('ordinary') ?? 0)];
+        });
+
+        const running = useCollectionStore.getState().refreshCollections(false, { scheduleSmartRefresh: false });
+        await waitFor(() => expect(repo.getOrdinaryCollectionCounts).toHaveBeenCalledTimes(1));
+        // The privacy mask index commits a change while that read is still running.
+        useCollectionStore.getState().invalidatePrivacyScopedCounts();
+        oldMaskRead.resolve(new Map([['ordinary', 2]]));
+        await running;
+
+        expect(useCollectionStore.getState().collections[0]).toMatchObject({ count: undefined, countState: 'pending' });
+
+        useCollectionStore.getState().refreshPrivacyScopedCounts();
+
+        await waitFor(() => expect(useCollectionStore.getState().collections[0]).toMatchObject({ count: 1, countState: 'ready' }));
+        expect(repo.getOrdinaryCollectionCounts).toHaveBeenLastCalledWith(HIDE);
+    });
+
     it('keeps blur-mode counts when the privacy mask changes, since blur counts every image', () => {
         useCollectionStore.setState({ collections: [smart(5), ordinary(16)], isLoaded: true });
 

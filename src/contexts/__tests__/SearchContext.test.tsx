@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
     refreshSmartCounts: vi.fn(),
     invalidateRetainedThumbnails: vi.fn(),
     invalidatePrivacyScopedCounts: vi.fn(),
+    refreshPrivacyScopedCounts: vi.fn(),
     collectionsFailed: { current: false },
 }));
 
@@ -119,6 +120,7 @@ vi.mock('../../stores/collectionStore', () => ({
             getState: () => ({
                 invalidateRetainedThumbnails: mocks.invalidateRetainedThumbnails,
                 invalidatePrivacyScopedCounts: mocks.invalidatePrivacyScopedCounts,
+                refreshPrivacyScopedCounts: mocks.refreshPrivacyScopedCounts,
             }),
         }
     ),
@@ -1755,14 +1757,18 @@ describe('SearchProvider', () => {
 
         await waitFor(() => expect(mocks.rebuildThumbnailFacetCache).toHaveBeenCalledOnce());
         expect(useSettingsStore.getState().privacyMaskIndexStatus).toBe('pending');
+        // Counts are dropped and read again under the new mask before the slow thumbnail rebuild ends (#573).
+        expect(mocks.invalidatePrivacyScopedCounts).toHaveBeenCalledOnce();
+        expect(mocks.refreshPrivacyScopedCounts).toHaveBeenCalledOnce();
+        expect(mocks.invalidatePrivacyScopedCounts.mock.invocationCallOrder[0]).toBeLessThan(
+            mocks.refreshPrivacyScopedCounts.mock.invocationCallOrder[0]
+        );
         await act(async () => resolveRebuild?.());
         await waitFor(() => expect(useSettingsStore.getState().privacyMaskIndexStatus).toBe('ready'));
         expect(mocks.refreshPrivacyMaskIndex).toHaveBeenCalledWith(['face']);
         expect(mocks.clearAllCollectionThumbnailCaches).toHaveBeenCalledOnce();
         // Collection thumbnails read before or during the rebuild are never kept over a repair.
         expect(mocks.invalidateRetainedThumbnails).toHaveBeenCalledTimes(2);
-        // Hide-mode counts read under the old mask may include an image that is now hidden (#573).
-        expect(mocks.invalidatePrivacyScopedCounts).toHaveBeenCalledOnce();
         expect(mocks.incrementFacetCacheVersion).toHaveBeenCalledOnce();
         expect(mocks.queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['parameterRanges'] });
     });

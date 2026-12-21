@@ -276,6 +276,7 @@ interface CollectionState {
     setOrdinaryCountsReady: (ready: boolean) => void;
     invalidateRetainedThumbnails: () => void;
     invalidatePrivacyScopedCounts: () => void;
+    refreshPrivacyScopedCounts: () => void;
     refreshPendingOrdinaryCounts: () => Promise<void>;
     retryOrdinaryCounts: () => void;
     initialize: (options?: CollectionInitializationOptions) => Promise<boolean>;
@@ -352,10 +353,13 @@ export const useCollectionStore = create<CollectionState>()(
                 thumbnailPrivacyEpoch += 1;
             },
 
-            // Called when what hide mode leaves out may have changed. A smart read already running
-            // counted under the old scope, so it never publishes; in hide mode no count read under
-            // the old scope stays on screen until the next refresh reads it again.
+            // Called when what hide mode leaves out may have changed. Every read already running
+            // (rows, ordinary counts, smart counts) counted under the old scope, so none of them
+            // publishes: a refresh in flight starts again, or the caller's next refresh replaces it.
+            // In hide mode no count read under the old scope stays on screen meanwhile.
             invalidatePrivacyScopedCounts: () => {
+                invalidateCollectionRefreshes();
+                pendingOrdinaryCounts = null;
                 smartCountRunId += 1;
                 smartCountRunsByCollection.clear();
                 if (!countsHidePrivateImages(readCountPrivacy())) return;
@@ -366,6 +370,17 @@ export const useCollectionStore = create<CollectionState>()(
                             : { ...collection, count: undefined, countState: 'pending' }
                     ),
                 }));
+            },
+
+            // Reads the hide-mode counts again without touching rows or thumbnails, so a caller can
+            // count right after the privacy mask index changed, before its thumbnail caches are rebuilt.
+            refreshPrivacyScopedCounts: () => {
+                if (!get().isLoaded || !countsHidePrivateImages(readCountPrivacy())) return;
+                if (get().collections.some((collection) => !collection.filters)) {
+                    pendingOrdinaryCounts = { generation: initializationGeneration, revision: collectionRefreshRunId };
+                    void get().refreshPendingOrdinaryCounts();
+                }
+                void get().refreshSmartCounts({ includeArchived: false, includeThumbnails: false });
             },
 
             refreshPendingOrdinaryCounts: async () => {
