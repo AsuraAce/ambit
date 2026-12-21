@@ -753,6 +753,12 @@
     backdrop-filter: var(--wg-frost-blur);
 }
 
+/* Open search results and wire menus show over the floating image. A toolbar with nothing open stays under it, so an
+   image dragged there keeps its bar in reach. */
+.wg-tb:has(.wg-results, .wg-menu) {
+    z-index: 26;
+}
+
 .wg-tb.bottom-left {
     left: 14px;
     bottom: 14px;
@@ -1028,6 +1034,8 @@
 
 /* A MarkdownNote's text, read as markdown. */
 .wg-md {
+    /* In the side panel it is a grid item, which a wide table would otherwise stretch past the panel's edge. */
+    min-width: 0;
     white-space: normal;
 }
 
@@ -1085,6 +1093,33 @@
 .wg-md hr {
     border: 0;
     border-top: 1px solid var(--graph-line-hi);
+}
+
+/* As wide as its text, up to the note's width. Cells wrap between words; a table still too wide for the note scrolls
+   inside it. */
+.wg-md table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb-dark) transparent;
+}
+
+.wg-md th,
+.wg-md td {
+    padding: 3px 7px;
+    border: 1px solid var(--graph-line-hi);
+    text-align: left;
+    vertical-align: top;
+    /* The note's own "anywhere" would let a column shrink to one letter and cut short words to do it. */
+    overflow-wrap: normal;
+}
+
+.wg-md th {
+    background: var(--graph-shade);
+    color: var(--graph-text);
+    font-weight: 600;
 }
 
 /* Breadcrumb of subgraph levels */
@@ -1341,6 +1376,7 @@ button.wg-crumb:hover {
     overflow: auto;
     padding: 4px 14px 24px;
     scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb-dark) transparent;
 }
 
 .wg-ps {

@@ -81,6 +81,7 @@
     "react-dom": "^19.3.1",
     "react-markdown": "10",
     "recharts": "^3.10.1",
+    "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.7.0",
     "tailwindcss-animate": "^1.0.7",
     "zod": "^4.6.7",

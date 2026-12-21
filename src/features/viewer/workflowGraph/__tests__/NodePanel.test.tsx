@@ -147,6 +147,16 @@ describe('NodePanel', () => {
             expect(cls).toMatch(declaration);
     });
 
+    // scrollbar-width makes the browser ignore the app's ::-webkit-scrollbar thumbs, so a rule that sets it alone falls
+    // back to the browser's own light scrollbar on the graph's dark surfaces.
+    it('gives every thin scrollbar in the graph the app’s dark thumb', () => {
+        const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+        const thin = [...graphCss.matchAll(/([^{}]+)\{([^}]*scrollbar-width:\s*thin;[^}]*)\}/g)];
+        expect(thin.some(([, selector]) => selector.trim().endsWith('.wg-pb'))).toBe(true);
+        for (const [, selector, body] of thin)
+            expect(body, selector.trim()).toMatch(/scrollbar-color:\s*var\(--scrollbar-thumb-dark\) transparent;/);
+    });
+
     // The owner's look on smoke-423: Open sat on a row of its own under the title, as Fold had. The header is one
     // row: the node's class, its mark, Open, Fold and Close; nothing goes under the title.
     it('puts Open and the mark on the header row, with nothing under the title', () => {
@@ -196,5 +206,102 @@ describe('NoteMarkdown', () => {
         expect(container.textContent).toContain('model');
         expect(container.textContent).not.toContain('# Guide');
         expect(container.innerHTML).not.toContain('example.com');
+    });
+
+    // Notes list LoRA trigger words and settings as GitHub-style tables (#636).
+    it('renders a table and struck text', () => {
+        const { container } = render(<NoteMarkdown text={'| Word | Weight |\n| --- | ---: |\n| **glow** | 0.8 |\n\n~~old~~ new'} />);
+        expect([...container.querySelectorAll('thead th')].map((cell) => cell.textContent)).toEqual(['Word', 'Weight']);
+        expect([...container.querySelectorAll('tbody td')].map((cell) => cell.textContent)).toEqual(['glow', '0.8']);
+        expect(container.querySelector('td strong')?.textContent).toBe('glow');
+        expect(container.querySelector('del')?.textContent).toBe('old');
+    });
+
+    // A table's short rows are filled up to its header's width, so a small note can ask for a huge number of cells and
+    // freeze the view. The bound counts columns times rows, over every table in the note.
+    describe('a note whose tables would make too many cells', () => {
+        const cells = (container: HTMLElement) => container.querySelectorAll('th, td').length;
+        const table = (columns: number, rows: number, word: string) =>
+            [`|${word}`.repeat(columns), '|-'.repeat(columns), ...Array.from({ length: rows - 1 }, () => word)].join('\n');
+
+        it('shows a ragged table as text, with nothing lost', () => {
+            // 2,000 characters that would make about 110,000 cells.
+            const text = `**Before**\n\n${table(333, 330, 'a')}\n\nAfter`;
+            const { container } = render(<NoteMarkdown text={text} />);
+            expect(container.querySelector('table')).toBeNull();
+            expect(cells(container)).toBe(0);
+            expect(container.querySelector('strong')?.textContent).toBe('Before');
+            expect(container.textContent?.replace(/\s/g, '')).toBe(text.replace(/\s|\*/g, ''));
+        });
+
+        it('counts all the tables of a note together, nested ones too', () => {
+            const one = table(20, 10, 'x');
+            const alone = render(<NoteMarkdown text={one} />);
+            expect(cells(alone.container)).toBe(200);
+            alone.unmount();
+            const quoted = one.replace(/^/gm, '> ');
+            const { container } = render(<NoteMarkdown text={[one, quoted, one].join('\n\n')} />);
+            expect(cells(container)).toBe(0);
+            expect(container.textContent?.match(/x/g)).toHaveLength(3 * (20 + 9));
+        });
+
+        // The parser counts its offsets without a leading byte order mark, so the source text was cut one short.
+        it('keeps the last character of a table in a note that starts with a byte order mark', () => {
+            const { container } = render(<NoteMarkdown text={`\uFEFF${table(30, 20, 'x')}\n\npost`} />);
+            expect(cells(container)).toBe(0);
+            expect([...container.querySelectorAll('p')].map((p) => p.textContent)).toEqual([table(30, 20, 'x'), 'post']);
+        });
+
+        it('still renders a long real table', () => {
+            const { container } = render(<NoteMarkdown text={table(4, 60, 'word')} />);
+            expect(cells(container)).toBe(240);
+        });
+    });
+
+    // Chinese and Japanese put no space after an address, so an address read up to the next space takes the markdown
+    // after it along and shows its marks.
+    it('reads the markdown right after a bare address', () => {
+        const { container } = render(<NoteMarkdown text="https://example.com/x，**重要**说明" />);
+        expect(container.querySelector('strong')?.textContent).toBe('重要');
+        expect(container.querySelector('p')?.textContent).toBe('https://example.com/x，重要说明');
+        expect(container.querySelector('a')).toBeNull();
+    });
+
+    // A tilde between two numbers is a range; two ranges in a paragraph must not strike out what is between them.
+    it('leaves single tildes as written', () => {
+        const { container } = render(<NoteMarkdown text="Strength 0.6~0.8, steps 20~30. ~~old~~ new" />);
+        expect(container.querySelector('p')?.textContent).toBe('Strength 0.6~0.8, steps 20~30. old new');
+        expect([...container.querySelectorAll('del')].map((struck) => struck.textContent)).toEqual(['old']);
+    });
+
+    // A wide table must not run out of its note, in the node or the side panel, where the note is a grid item that
+    // would grow with it. jsdom lays nothing out, so this guards the rules.
+    it('keeps a wide table inside its note, scrolling there', () => {
+        const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+        const rule = (selector: string) => new RegExp(`\\n${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1];
+        expect(rule('.wg-md')).toMatch(/min-width:\s*0;/);
+        for (const declaration of [/display:\s*block;/, /max-width:\s*100%;/, /overflow-x:\s*auto;/])
+            expect(rule('.wg-md table')).toMatch(declaration);
+    });
+
+    // GitHub's markdown also makes links of bare addresses, checkboxes of task lists, and footnotes with links back.
+    // None of those may be made, and their text stays as the note's author wrote it.
+    it('leaves bare addresses, task lists and footnotes as written', () => {
+        const { container } = render(
+            <NoteMarkdown
+                text={
+                    'See https://example.com/a and www.example.com or me@example.com.[^1]\n\n[^1]: An aside here.\n\n- [x] done\n- [ ] open\n\n' +
+                    '| Link | Picture |\n| --- | --- |\n| https://example.com/b [model](https://example.com/c) | ![pic](https://example.com/p.png) <img src="https://example.com/q.png"> |'
+                }
+            />
+        );
+        expect(container.querySelector('td')).not.toBeNull();
+        expect(container.querySelector('a, img, input, sup, section')).toBeNull();
+        expect(container.querySelector('[href], [src]')).toBeNull();
+        expect(container.querySelector('p')?.textContent).toBe('See https://example.com/a and www.example.com or me@example.com.[^1]');
+        expect(container.textContent).toContain('[^1]: An aside here.');
+        expect([...container.querySelectorAll('li')].map((item) => item.textContent?.trim())).toEqual(['[x] done', '[ ] open']);
+        expect(container.querySelector('td')?.textContent).toBe('https://example.com/b model');
+        expect(container.innerHTML).not.toMatch(/example\.com\/[cpq]/);
     });
 });

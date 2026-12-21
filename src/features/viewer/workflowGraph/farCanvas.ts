@@ -357,8 +357,9 @@ const nodeCount = (count: number) => (count === 1 ? '1 node' : `${count} nodes`)
 /**
  * Every group title for this frame. Sizes are on screen and rects in the world. Each pill sits just above its group's
  * top-left (placeGroupTitle). An open group's far pill is the near pill scaled up as the view zooms out, so at the switch it is the
- * near pill exactly. The overview shrinks titles to fit, drops overlapping ones, and adds the node count after a
- * whole title where it fits: that count is what tells apart groups that all kept ComfyUI's default name.
+ * near pill exactly. The overview shrinks titles to fit, and adds the node count after a whole title where it fits:
+ * that count is what tells apart groups that all kept ComfyUI's default name. Where two titles overlap, the bigger
+ * group's is kept.
  */
 export const layoutGroupLabels = (
     drawing: { groups: readonly FarGroup[] },
@@ -439,7 +440,7 @@ export const layoutGroupLabels = (
         if (!pillClear(slot, group, drawing.groups)) continue;
         labels.push({ key: group.key, kind: 'pill', rect: slot, area, text, count, px: size });
     }
-    return level === 'overview' ? dropOverlaps(labels) : labels;
+    return dropOverlaps(labels);
 };
 
 /** The group whose title pill is under a world point, of the pills drawn last; a click there zooms to the group. */
