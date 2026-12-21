@@ -64,6 +64,32 @@ const mergeSmartRefreshes = (held: RefreshSmartCountsOptions | null, next: Refre
 const isBackgroundSmartRefreshed = (collection: Collection) =>
     !collection.isArchived && shouldAutoRefreshSmartCollectionSummary(collection);
 
+// Whether a smart refresh with these options counts the collection.
+const requestsSmartCount = (collection: Collection, options: RefreshSmartCountsOptions, allowedIds: ReadonlySet<string> | null) =>
+    !!collection.filters &&
+    (options.includeArchived || !collection.isArchived) &&
+    (!allowedIds || allowedIds.has(collection.id)) &&
+    (options.includePromptSearch || shouldAutoRefreshSmartCollectionSummary(collection));
+
+// Smart refreshes held during a repair, to be replayed merged when it ends. Each request recorded
+// its on-demand ids when it was made, so the merged replay, which counts more, records none.
+const heldSmartRefreshes = new WeakSet<RefreshSmartCountsOptions>();
+
+// Records the smart collections a request asks to count on demand, from the request itself: the
+// ids it names (a selected or edited collection) or, for the archived section, the archived
+// collections it counts. An authoritative sweep (the owner-cache repair) and a replayed held
+// refresh count everything once and record nothing, so an unopened prompt search stays uncounted.
+const recordOnDemandSmartIds = (collections: Collection[], options: RefreshSmartCountsOptions) => {
+    if (heldSmartRefreshes.has(options)) return;
+    if (!options.collectionIds && options.consistency === 'authoritative') return;
+    const allowedIds = options.collectionIds ? new Set(options.collectionIds) : null;
+    collections.forEach((collection) => {
+        if (requestsSmartCount(collection, options, allowedIds) && !isBackgroundSmartRefreshed(collection)) {
+            onDemandSmartIds.add(collection.id);
+        }
+    });
+};
+
 // The refresh that counts the on-demand smart collections again, or null when there are none.
 const onDemandSmartRefresh = (
     collections: Collection[],
@@ -693,6 +719,7 @@ export const useCollectionStore = create<CollectionState>()(
                 const shouldManagePending = includeThumbnails && options.markPending;
                 let runId = 0;
                 let smartCols: Collection[] = [];
+                if (!collectionsSnapshot) recordOnDemandSmartIds(get().collections, options);
 
                 try {
                     if (refreshGeneration !== initializationGeneration) {
@@ -719,18 +746,15 @@ export const useCollectionStore = create<CollectionState>()(
                         !isBrowserMockMode()
                     ) {
                         pendingSmartRefresh = mergeSmartRefreshes(pendingSmartRefresh, options);
+                        heldSmartRefreshes.add(pendingSmartRefresh);
                         return;
                     }
 
                     const currentCols = collectionsSnapshot ?? get().collections;
                     const allowedIds = options.collectionIds ? new Set(options.collectionIds) : null;
-                    const eligibleSmartCols = currentCols.filter(
-                        (c) =>
-                            !!c.filters &&
-                            (!!collectionsSnapshot || options.includeArchived || !c.isArchived) &&
-                            (!allowedIds || allowedIds.has(c.id)) &&
-                            (options.includePromptSearch || shouldAutoRefreshSmartCollectionSummary(c))
-                    );
+                    // A snapshot names its collections, archived or not.
+                    const countOptions = collectionsSnapshot ? { ...options, includeArchived: true } : options;
+                    const eligibleSmartCols = currentCols.filter((c) => requestsSmartCount(c, countOptions, allowedIds));
 
                     if (eligibleSmartCols.length === 0) return;
 
@@ -742,7 +766,6 @@ export const useCollectionStore = create<CollectionState>()(
                         if (activeRun?.includesPromptSearch && !includesPromptSearch) return false;
 
                         smartCountRunsByCollection.set(collection.id, { runId, includesPromptSearch });
-                        if (!isBackgroundSmartRefreshed(collection)) onDemandSmartIds.add(collection.id);
                         return true;
                     });
 
