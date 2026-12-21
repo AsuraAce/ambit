@@ -1049,6 +1049,18 @@ describe('ImageViewer first committed frame after a change', () => {
         expect(mockGetImageWithFullMetadata.mock.calls).toEqual([['next']]);
     });
 
+    // The Workflow tab waits for this state to end, so a load that brings nothing must end it too.
+    it.each([
+        ['fails', () => Promise.reject(new Error('read failed'))],
+        ['finds no record', () => Promise.resolve(null)],
+    ])('stops loading when the full read %s', async (_, read) => {
+        mockGetImageWithFullMetadata.mockImplementation(read);
+        renderWithCommitLog(baseProps(), () => null);
+        expect(captures.sidebar?.isLoading).toBe(true);
+
+        await waitFor(() => expect(captures.sidebar?.isLoading).toBe(false));
+    });
+
     it('opens during an owner switch without a loading frame', async () => {
         startOwnerSwitchForTest();
         const view = renderWithCommitLog(baseProps(), () => captures.sidebar?.isLoading);

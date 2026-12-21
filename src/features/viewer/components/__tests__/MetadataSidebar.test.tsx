@@ -188,6 +188,8 @@ describe('MetadataSidebar', () => {
         const workflow = setup('workflow', image({ hasWorkflowHint: true }));
         expect(screen.getByText('workflow-content')).toBeTruthy();
         expect(captures.workflow).toHaveBeenCalledWith(expect.objectContaining({ image: workflow.props.image }));
+        workflow.rerender(<MetadataSidebar {...workflow.props} isLoading />);
+        expect(captures.workflow).toHaveBeenLastCalledWith(expect.objectContaining({ isImageLoading: true }));
     });
 
     it('falls back to Metadata when navigation removes the active Workflow tab', () => {
