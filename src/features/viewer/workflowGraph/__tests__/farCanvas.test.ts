@@ -324,6 +324,40 @@ describe('layoutGroupLabels', () => {
         expect(labels.map((label) => label.key)).toEqual(['big']);
     });
 
+    // A nested group near its parent's top-left puts its pill where the parent's is. One title over another reads as
+    // neither, so the far level leaves the smaller group's out too, as the overview does.
+    describe('nested groups at far zoom', () => {
+        const parent = group('parent', 'Sampling', 0, 0, 3000, 2000);
+        const at = (nested: ReturnType<typeof group>, s: number) =>
+            layoutGroupLabels({ groups: [nested, parent] }, s, 'far', measure).map((label) => label.key);
+
+        it('leaves out a nested pill that would cover its parent’s, and keeps the parent’s in its place', () => {
+            const nested = group('nested', 'Loaders', 20, 10, 1200, 800);
+            expect(at(nested, 0.3)).toEqual(['parent']);
+            const alone = layoutGroupLabels({ groups: [parent] }, 0.3, 'far', measure);
+            expect(layoutGroupLabels({ groups: [nested, parent] }, 0.3, 'far', measure)).toEqual(alone);
+        });
+
+        it('keeps both pills where they do not touch', () => {
+            expect(at(group('nested', 'Loaders', 20, 600, 1200, 800), 0.3).sort()).toEqual(['nested', 'parent']);
+            expect(at(group('nested', 'Loaders', 1500, 10, 1200, 800), 0.3).sort()).toEqual(['nested', 'parent']);
+        });
+
+        // Zooming out only grows the pills, so a nested title goes once and does not come back: no flicker on the way.
+        it('drops a nested pill once while zooming out, and never brings it back', () => {
+            for (const x of [20, 150, 400, 700, 1000, 1400])
+                for (const y of [10, 60, 120])
+                    for (const w of [300, 700, 1200]) {
+                        const shown: boolean[] = [];
+                        for (let s = FAR_SCALE; s > OVERVIEW_SCALE; s *= 0.995)
+                            shown.push(at(group('nested', 'Loaders', x, y, w, 800), s).includes('nested'));
+                        const changes = shown.filter((now, index) => index > 0 && now !== shown[index - 1]).length;
+                        expect(changes, `${x},${y},${w}`).toBeLessThanOrEqual(1);
+                        if (changes === 1) expect(shown[0]).toBe(true);
+                    }
+        });
+    });
+
     // Zoomed out, a pill grows to hundreds of world units. Over the group above it would read as that group's title, so
     // a pill with no room above goes into its own group's corner, and is dropped only if it does not fit there either.
     describe('a group stacked under another', () => {
