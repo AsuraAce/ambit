@@ -245,10 +245,26 @@ describe('NoteMarkdown', () => {
             expect(container.textContent?.match(/x/g)).toHaveLength(3 * (20 + 9));
         });
 
+        // The parser counts its offsets without a leading byte order mark, so the source text was cut one short.
+        it('keeps the last character of a table in a note that starts with a byte order mark', () => {
+            const { container } = render(<NoteMarkdown text={`\uFEFF${table(30, 20, 'x')}\n\npost`} />);
+            expect(cells(container)).toBe(0);
+            expect([...container.querySelectorAll('p')].map((p) => p.textContent)).toEqual([table(30, 20, 'x'), 'post']);
+        });
+
         it('still renders a long real table', () => {
             const { container } = render(<NoteMarkdown text={table(4, 60, 'word')} />);
             expect(cells(container)).toBe(240);
         });
+    });
+
+    // Chinese and Japanese put no space after an address, so an address read up to the next space takes the markdown
+    // after it along and shows its marks.
+    it('reads the markdown right after a bare address', () => {
+        const { container } = render(<NoteMarkdown text="https://example.com/x，**重要**说明" />);
+        expect(container.querySelector('strong')?.textContent).toBe('重要');
+        expect(container.querySelector('p')?.textContent).toBe('https://example.com/x，重要说明');
+        expect(container.querySelector('a')).toBeNull();
     });
 
     // A tilde between two numbers is a range; two ranges in a paragraph must not strike out what is between them.

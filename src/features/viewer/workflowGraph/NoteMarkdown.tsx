@@ -35,12 +35,21 @@ export const NOTE_MARKDOWN_ELEMENTS = [
 ];
 
 /** The parser's names for the parts of GitHub's markdown a note leaves out, in the micromark-extension-gfm packages. */
-const GFM_LEFT_OUT = ['tasklistCheck', 'gfmFootnoteDefinition', 'gfmFootnoteCall', 'gfmPotentialFootnoteCall'];
+const GFM_LEFT_OUT = [
+    'wwwAutolink',
+    'protocolAutolink',
+    'emailAutolink',
+    'tasklistCheck',
+    'gfmFootnoteDefinition',
+    'gfmFootnoteCall',
+    'gfmPotentialFootnoteCall',
+];
 
 /**
  * Turns those parts off in the parser. The allow-list alone keeps their elements out, but it would also lose their
- * marks: `[x]` would vanish and `[^1]` would read as "1". The links GitHub's markdown makes of bare addresses are left
- * to the allow-list, which keeps their text.
+ * marks: `[x]` would vanish and `[^1]` would read as "1". Bare addresses need both. The parser would read an address
+ * up to the next space, and with it any markdown that follows without one, as in Chinese and Japanese. remark-gfm also
+ * makes links of addresses in a step after the parser; the allow-list removes those and keeps their text.
  */
 function leaveAsWritten(this: { data: () => object }) {
     const data = this.data() as { micromarkExtensions?: object[] };
@@ -102,7 +111,8 @@ const NoteMarkdownView: React.FC<{ text: string }> = ({ text }) => (
             skipHtml
             components={components}
         >
-            {text}
+            {/* The parser counts its offsets without a leading byte order mark, and boundTables slices the text by them. */}
+            {text.replace(/^\uFEFF/, '')}
         </ReactMarkdown>
     </div>
 );
