@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { FolderChange } from '../../bindings';
+import type { FolderChange, ParameterRanges } from '../../bindings';
 import { render, act, fireEvent, screen, waitFor } from '../../test/testUtils';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { LibraryProvider, useLibraryContext } from '../LibraryContext';
@@ -847,9 +847,26 @@ describe('Library Integration (Provider Stack)', () => {
             ipAdapters: [],
         });
         const keywordsFor = (label: string, count: number) => [{ text: `${label}-keyword`, value: count }];
+        const rangesFor = (label: string) => ({
+            status: 'ok' as const,
+            data: {
+                steps: null,
+                cfg: null,
+                denoisingStrength: null,
+                samplers: [`${label}-sampler`],
+                generationTypes: [`${label}-generation-type`],
+                controlNets: [`${label}-controlnet`],
+                ipAdapters: [`${label}-ip-adapter`],
+                guidanceSubtypes: {},
+            },
+        });
 
         type Handout = Pick<ReturnType<typeof useSearch>, 'facets' | 'stats' | 'validFacetNames' | 'privacyExposureBlocked'>;
+        type RangesHandout = Pick<ParameterRanges, 'samplers' | 'generationTypes' | 'controlNets' | 'ipAdapters'> | undefined;
         let handedOut: Handout[];
+        // Every parameter-range value the filter panel's Parameter and Guidance sections receive.
+        let rangesHandedOut: RangesHandout[];
+        let ranges: RangesHandout;
         let search: ReturnType<typeof useSearch> | undefined;
         let library: ReturnType<typeof useLibraryContext> | undefined;
         // 'previous' answers at once; 'next' holds every stats query until the test releases it.
@@ -866,7 +883,32 @@ describe('Library Integration (Provider Stack)', () => {
                 validFacetNames: search.validFacetNames,
                 privacyExposureBlocked: search.privacyExposureBlocked,
             });
+            const rangesData = useParameterRangesQuery(search.filters).data;
+            ranges = rangesData && {
+                samplers: rangesData.samplers,
+                generationTypes: rangesData.generationTypes,
+                controlNets: rangesData.controlNets,
+                ipAdapters: rangesData.ipAdapters,
+            };
+            rangesHandedOut.push(ranges);
             return null;
+        };
+
+        const showsRanges = (label: string) => {
+            expect(ranges?.samplers).toEqual([`${label}-sampler`]);
+            expect(ranges?.controlNets).toEqual([`${label}-controlnet`]);
+            expect(ranges?.ipAdapters).toEqual([`${label}-ip-adapter`]);
+        };
+
+        // The parameter-range fields that carry any previous-scope name.
+        const previousScopeRangeLeaks = (values: RangesHandout[]) => {
+            const leaked = new Set<string>();
+            for (const value of values) {
+                for (const [field, names] of Object.entries(value ?? {})) {
+                    if (names.some((name) => name.includes(PREVIOUS))) leaked.add(field);
+                }
+            }
+            return [...leaked];
         };
 
         const showsScope = (label: string) => {
@@ -897,6 +939,8 @@ describe('Library Integration (Provider Stack)', () => {
 
         beforeEach(() => {
             handedOut = [];
+            rangesHandedOut = [];
+            ranges = undefined;
             search = undefined;
             library = undefined;
             phase = 'previous';
@@ -910,6 +954,7 @@ describe('Library Integration (Provider Stack)', () => {
             );
             mocks.getValidFacetNames.mockImplementation(() => answer(validNamesFor(PREVIOUS), validNamesFor('next-scope')));
             mocks.getKeywordStats.mockImplementation(() => answer(keywordsFor(PREVIOUS, PREVIOUS_COUNT), keywordsFor('next-scope', 2)));
+            mocks.getParameterRanges.mockImplementation(() => answer(rangesFor(PREVIOUS), rangesFor('next-scope')));
             useLibraryStore.setState({ keywordStatsEnabled: true });
         });
 
@@ -920,6 +965,19 @@ describe('Library Integration (Provider Stack)', () => {
                 .mockResolvedValue({ totalImages: 0, totalGenerations: 0, avgSteps: 0, estSizeMB: '0', modelStats: [] });
             mocks.getValidFacetNames.mockReset().mockResolvedValue(null);
             mocks.getKeywordStats.mockReset().mockResolvedValue([]);
+            mocks.getParameterRanges.mockReset().mockResolvedValue({
+                status: 'ok',
+                data: {
+                    steps: null,
+                    cfg: null,
+                    denoisingStrength: null,
+                    samplers: [],
+                    generationTypes: [],
+                    controlNets: [],
+                    ipAdapters: [],
+                    guidanceSubtypes: {},
+                },
+            });
         });
 
         // Loads the previous scope's stats with a filter set, so valid names are fetched in both scopes.
@@ -938,7 +996,10 @@ describe('Library Integration (Provider Stack)', () => {
                 search?.setFilters((previous) => ({ ...previous, favoritesOnly: true }));
                 search?.setFacetDrilldownActive(true);
             });
-            await waitFor(() => showsScope(PREVIOUS));
+            await waitFor(() => {
+                showsScope(PREVIOUS);
+                showsRanges(PREVIOUS);
+            });
         };
 
         it.each([
@@ -971,15 +1032,43 @@ describe('Library Integration (Provider Stack)', () => {
             expect(previousScopeLeaks(handedOut.slice(changedAt))).toEqual([]);
         });
 
-        it('keeps the previous facets and stats through a filter change in the same scope', async () => {
+        it.each([
+            ['blur changes to hide', true, () => library?.setSettings({ maskingMode: 'hide' })],
+            ['a masked keyword is added', true, () => library?.setSettings({ maskedKeywords: ['nsfw', 'secret'] })],
+            ['privacy is turned on', false, () => library?.setPrivacyEnabled(true)],
+        ] as const)('never hands out the previous scope parameter names when %s', async (_change, privacyBefore, changeScope) => {
+            await loadPreviousScope(privacyBefore);
+            phase = 'next';
+            const changedAt = rangesHandedOut.length;
+            const rangeCallsBefore = mocks.getParameterRanges.mock.calls.length;
+
+            await act(async () => {
+                changeScope();
+            });
+            // The new scope's parameter ranges are requested and still pending.
+            await waitFor(() => expect(mocks.getParameterRanges.mock.calls.length).toBeGreaterThan(rangeCallsBefore));
+            await act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            });
+            expect(previousScopeRangeLeaks(rangesHandedOut.slice(changedAt))).toEqual([]);
+
+            await act(async () => releaseNext());
+            await waitFor(() => showsRanges('next-scope'));
+            expect(previousScopeRangeLeaks(rangesHandedOut.slice(changedAt))).toEqual([]);
+        });
+
+        it('keeps the previous facets, stats and parameter names through a filter change in the same scope', async () => {
             // Filter and search changes within one privacy scope keep their last results, so the panel does not flicker.
             await loadPreviousScope(true);
             phase = 'next';
             const changedAt = handedOut.length;
+            const rangesChangedAt = rangesHandedOut.length;
+            const rangeCallsBefore = mocks.getParameterRanges.mock.calls.length;
 
             await act(async () => {
-                search?.setFilters((previous) => ({ ...previous, samplers: ['Euler'] }));
+                search?.setFilters((previous) => ({ ...previous, samplers: ['Euler'], dateRange: 'month' }));
             });
+            await waitFor(() => expect(mocks.getParameterRanges.mock.calls.length).toBeGreaterThan(rangeCallsBefore));
             await act(async () => {
                 await new Promise((resolve) => setTimeout(resolve, 50));
             });
@@ -990,9 +1079,18 @@ describe('Library Integration (Provider Stack)', () => {
                 expect(value.stats.modelStats.map((model) => model.name)).toEqual([`${PREVIOUS}-model`]);
                 expect(value.validFacetNames?.loras).toEqual([`${PREVIOUS}-lora`]);
             }
+            const rangesWhileLoading = rangesHandedOut.slice(rangesChangedAt);
+            expect(rangesWhileLoading.length).toBeGreaterThan(0);
+            for (const value of rangesWhileLoading) {
+                expect(value?.samplers).toEqual([`${PREVIOUS}-sampler`]);
+                expect(value?.controlNets).toEqual([`${PREVIOUS}-controlnet`]);
+            }
 
             await act(async () => releaseNext());
-            await waitFor(() => showsScope('next-scope'));
+            await waitFor(() => {
+                showsScope('next-scope');
+                showsRanges('next-scope');
+            });
         });
     });
 
