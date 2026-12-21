@@ -217,6 +217,47 @@ describe('NoteMarkdown', () => {
         expect(container.querySelector('del')?.textContent).toBe('old');
     });
 
+    // A table's short rows are filled up to its header's width, so a small note can ask for a huge number of cells and
+    // freeze the view. The bound counts columns times rows, over every table in the note.
+    describe('a note whose tables would make too many cells', () => {
+        const cells = (container: HTMLElement) => container.querySelectorAll('th, td').length;
+        const table = (columns: number, rows: number, word: string) =>
+            [`|${word}`.repeat(columns), '|-'.repeat(columns), ...Array.from({ length: rows - 1 }, () => word)].join('\n');
+
+        it('shows a ragged table as text, with nothing lost', () => {
+            // 2,000 characters that would make about 110,000 cells.
+            const text = `**Before**\n\n${table(333, 330, 'a')}\n\nAfter`;
+            const { container } = render(<NoteMarkdown text={text} />);
+            expect(container.querySelector('table')).toBeNull();
+            expect(cells(container)).toBe(0);
+            expect(container.querySelector('strong')?.textContent).toBe('Before');
+            expect(container.textContent?.replace(/\s/g, '')).toBe(text.replace(/\s|\*/g, ''));
+        });
+
+        it('counts all the tables of a note together, nested ones too', () => {
+            const one = table(20, 10, 'x');
+            const alone = render(<NoteMarkdown text={one} />);
+            expect(cells(alone.container)).toBe(200);
+            alone.unmount();
+            const quoted = one.replace(/^/gm, '> ');
+            const { container } = render(<NoteMarkdown text={[one, quoted, one].join('\n\n')} />);
+            expect(cells(container)).toBe(0);
+            expect(container.textContent?.match(/x/g)).toHaveLength(3 * (20 + 9));
+        });
+
+        it('still renders a long real table', () => {
+            const { container } = render(<NoteMarkdown text={table(4, 60, 'word')} />);
+            expect(cells(container)).toBe(240);
+        });
+    });
+
+    // A tilde between two numbers is a range; two ranges in a paragraph must not strike out what is between them.
+    it('leaves single tildes as written', () => {
+        const { container } = render(<NoteMarkdown text="Strength 0.6~0.8, steps 20~30. ~~old~~ new" />);
+        expect(container.querySelector('p')?.textContent).toBe('Strength 0.6~0.8, steps 20~30. old new');
+        expect([...container.querySelectorAll('del')].map((struck) => struck.textContent)).toEqual(['old']);
+    });
+
     // A wide table must not run out of its note, in the node or the side panel, where the note is a grid item that
     // would grow with it. jsdom lays nothing out, so this guards the rules.
     it('keeps a wide table inside its note, scrolling there', () => {

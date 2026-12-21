@@ -35,26 +35,53 @@ export const NOTE_MARKDOWN_ELEMENTS = [
 ];
 
 /** The parser's names for the parts of GitHub's markdown a note leaves out, in the micromark-extension-gfm packages. */
-const GFM_LEFT_OUT = [
-    'wwwAutolink',
-    'protocolAutolink',
-    'emailAutolink',
-    'tasklistCheck',
-    'gfmFootnoteDefinition',
-    'gfmFootnoteCall',
-    'gfmPotentialFootnoteCall',
-];
+const GFM_LEFT_OUT = ['tasklistCheck', 'gfmFootnoteDefinition', 'gfmFootnoteCall', 'gfmPotentialFootnoteCall'];
 
 /**
  * Turns those parts off in the parser. The allow-list alone keeps their elements out, but it would also lose their
- * marks: `[x]` would vanish and `[^1]` would read as "1".
+ * marks: `[x]` would vanish and `[^1]` would read as "1". The links GitHub's markdown makes of bare addresses are left
+ * to the allow-list, which keeps their text.
  */
 function leaveAsWritten(this: { data: () => object }) {
     const data = this.data() as { micromarkExtensions?: object[] };
     (data.micromarkExtensions ??= []).push({ disable: { null: GFM_LEFT_OUT } });
 }
 
-const remarkPlugins: Options['remarkPlugins'] = [remarkGfm, leaveAsWritten];
+/** The most table cells a note renders, over all its tables. */
+const MAX_TABLE_CELLS = 500;
+
+/** The parts of a markdown tree node the bound reads. */
+interface MarkdownNode {
+    type: string;
+    children?: MarkdownNode[];
+    value?: string;
+    align?: unknown[];
+    position?: { start: { offset?: number }; end: { offset?: number } };
+}
+
+/**
+ * Turns a note's tables back into their source text when together they would make too many cells. The conversion to
+ * elements fills every short row up to the header's width, so 2,000 characters can ask for 110,000 cells and freeze
+ * the view. This runs before that, so it counts columns times rows, not the cells written.
+ */
+const boundTables = () => (tree: MarkdownNode, file: { value: unknown }) => {
+    const tables: MarkdownNode[] = [];
+    const collect = (node: MarkdownNode) => {
+        if (node.type === 'table') tables.push(node);
+        else node.children?.forEach(collect);
+    };
+    collect(tree);
+    const cells = tables.reduce((sum, { align, children }) => sum + (align?.length ?? 0) * (children?.length ?? 0), 0);
+    if (cells <= MAX_TABLE_CELLS) return;
+    const source = String(file.value);
+    for (const table of tables) {
+        table.type = 'paragraph';
+        table.children = [{ type: 'text', value: source.slice(table.position?.start.offset, table.position?.end.offset) }];
+    }
+};
+
+// A single tilde is text: notes write ranges as 0.6~0.8.
+const remarkPlugins: Options['remarkPlugins'] = [[remarkGfm, { singleTilde: false }], leaveAsWritten, boundTables];
 
 const components: Components = {
     // Headings stay small inside a node; the level shows in the weight only.
