@@ -753,6 +753,12 @@
     backdrop-filter: var(--wg-frost-blur);
 }
 
+/* Open search results and wire menus show over the floating image. A toolbar with nothing open stays under it, so an
+   image dragged there keeps its bar in reach. */
+.wg-tb:has(.wg-results, .wg-menu) {
+    z-index: 26;
+}
+
 .wg-tb.bottom-left {
     left: 14px;
     bottom: 14px;

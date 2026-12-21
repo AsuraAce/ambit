@@ -1689,6 +1689,40 @@ describe('WorkflowGraphView', () => {
             expect(imageButton().getAttribute('aria-pressed')).toBe('true');
         });
 
+        // The picture's first place is right under the search, where the results open. A toolbar rises over it only while
+        // its results or menu are open: one always on top would hide the picture's bar, the only handle that moves it,
+        // when the picture is dragged under the toolbar.
+        it('sits under open search results and wire menus, but over a toolbar with nothing open', () => {
+            const style = document.createElement('style');
+            style.textContent = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+            document.head.append(style);
+            try {
+                renderFloat();
+                const z = (selector: string) => Number(getComputedStyle(document.querySelector(selector)!).zIndex);
+                const picture = z('.wg-float');
+                expect(z('.wg-tb.top-left')).toBeLessThan(picture);
+                expect(z('.wg-tb.top-right')).toBeLessThan(picture);
+                expect(z('.wg-map')).toBeLessThan(picture);
+
+                fireEvent.change(screen.getByRole('combobox', { name: 'Find a node or value' }), { target: { value: 'decode' } });
+                expect(document.querySelector('.wg-tb.top-left .wg-results')).not.toBeNull();
+                expect(z('.wg-tb.top-left')).toBeGreaterThan(picture);
+                fireEvent.change(screen.getByRole('combobox', { name: 'Find a node or value' }), { target: { value: '' } });
+                expect(z('.wg-tb.top-left')).toBeLessThan(picture);
+
+                fireEvent.click(screen.getByRole('button', { name: 'Wires' }));
+                expect(z('.wg-tb.top-right')).toBeGreaterThan(picture);
+
+                // The side panel stays over all of them.
+                fireEvent.click(pic());
+                expect(z('.wg-panel')).toBeGreaterThan(picture);
+                const open = /\n\.wg-tb:has\([^{]*\{\s*z-index:\s*(\d+);/.exec(style.textContent)?.[1];
+                expect(z('.wg-panel')).toBeGreaterThan(Number(open));
+            } finally {
+                style.remove();
+            }
+        });
+
         it('offers no window, and a disabled Image button that I leaves alone, when the viewer has no picture', () => {
             renderFloat(savedAtRoot, null);
             expect(win()).toBeNull();
