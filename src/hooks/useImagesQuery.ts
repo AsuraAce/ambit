@@ -8,7 +8,8 @@ import { isBrowserMockMode } from '../services/runtime';
 import { searchBrowserMockImages } from '../services/browserMockData';
 import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
-import { getInvokeOwnerQueryScopeKey, previousQueryMatchesInvokeScope } from '../utils/invokeOwnerQueryScope';
+import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
+import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
 import { getImageCountsQueryKey } from '../utils/imageQueryCache';
 
 interface UseImagesQueryProps {
@@ -31,20 +32,8 @@ export type ImagesQueryKey = readonly [
     string,
 ];
 
-const hasMatchingPrivacyScope = (previousKey: readonly unknown[] | undefined, currentKey: ImagesQueryKey): boolean => {
-    if (!previousKey || previousKey.length < 8) return false;
-
-    const previousKeywords = previousKey[5];
-    if (!Array.isArray(previousKeywords)) return false;
-
-    return (
-        previousKey[3] === currentKey[3] &&
-        previousKey[4] === currentKey[4] &&
-        previousKeywords.length === currentKey[5].length &&
-        previousKeywords.every((keyword, index) => keyword === currentKey[5][index]) &&
-        previousQueryMatchesInvokeScope(previousKey, currentKey[7])
-    );
-};
+// Privacy enabled, masking mode and masked keywords start at index 3 of the images key.
+const IMAGES_KEY_PRIVACY_AT = 3;
 
 // Each collection, smart collection and the Library is its own view. A newly opened view must never
 // show the previous view's page or count, which would put images from outside it on screen (#479).
@@ -59,7 +48,7 @@ const isSameView = (previousKey: readonly unknown[] | undefined, currentKey: Ima
 };
 
 const canKeepPreviousResult = (previousKey: readonly unknown[] | undefined, currentKey: ImagesQueryKey): boolean =>
-    isSameView(previousKey, currentKey) && hasMatchingPrivacyScope(previousKey, currentKey);
+    isSameView(previousKey, currentKey) && hasMatchingPrivacyScope(previousKey, currentKey, IMAGES_KEY_PRIVACY_AT);
 
 export const useImagesQuery = ({
     filters,
