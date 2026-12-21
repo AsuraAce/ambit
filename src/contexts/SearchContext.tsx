@@ -25,13 +25,14 @@ import { useImagesQuery, type ImagesQueryKey } from '../hooks/useImagesQuery';
 import { useLibraryStatsQuery } from '../hooks/useLibraryStatsQuery';
 import { useLibraryScopeAvailability } from '../hooks/useLibraryScopeAvailability';
 import { useLibraryScopeCounts } from '../hooks/useLibraryScopeCounts';
+import { useHeldWhile } from '../hooks/useHeldWhile';
 import { buildSqlWhereClause } from '../utils/sqlHelpers';
 import { useQueryClient } from '@tanstack/react-query';
 import { commands } from '../bindings';
 import { unwrap } from '../utils/spectaUtils';
 import { isBrowserMockMode } from '../services/runtime';
 import { getEffectiveImageKind, normalizeImageKindFilter, normalizeMediaTypeFilter, shouldPrefetchResultPages } from '../utils/filterState';
-import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
+import { getPrivacyScopeMaskedKeywords } from '../utils/maskingUtils';
 import { useLibraryStore } from '../stores/libraryStore';
 import {
     hasSameImageOrder,
@@ -139,17 +140,6 @@ const EMPTY_STATS: LibraryStats = {
     keywordStats: [],
 };
 
-/**
- * Returns the last value seen while `hold` was false, for as long as `hold` is true. During a user owner
- * switch (#527) the gallery keeps the previous owner's counts and facets while the queries already
- * follow the target owner. `value` must keep its identity between renders while it does not change.
- */
-const useHeldWhile = <T,>(hold: boolean, value: T): T => {
-    const [held, setHeld] = useState(value);
-    if (!hold && !Object.is(held, value)) setHeld(value);
-    return hold ? held : value;
-};
-
 export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const { settings, setSettings, privacyEnabled, isLoaded: settingsLoaded } = useSettings();
     const { collections, smartCollections, refreshCollections, isLoaded: collectionsLoaded } = useCollections();
@@ -175,12 +165,8 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     } = useSearchStore();
 
     const privacyMaskKeywords = React.useMemo(
-        () =>
-            getEffectiveMaskedKeywords(settings)
-                .map((keyword) => keyword.trim().toLowerCase())
-                .filter(Boolean)
-                .sort(),
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- getEffectiveMaskedKeywords reads only promptMaskingEnabled and maskedKeywords, both listed
+        () => getPrivacyScopeMaskedKeywords(settings),
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- getPrivacyScopeMaskedKeywords reads only promptMaskingEnabled and maskedKeywords, both listed
         [settings.maskedKeywords, settings.promptMaskingEnabled]
     );
     const privacyMaskKey = privacyMaskKeywords.join('\u001f');
