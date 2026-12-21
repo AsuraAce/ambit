@@ -147,6 +147,16 @@ describe('NodePanel', () => {
             expect(cls).toMatch(declaration);
     });
 
+    // scrollbar-width makes the browser ignore the app's ::-webkit-scrollbar thumbs, so a rule that sets it alone falls
+    // back to the browser's own light scrollbar on the graph's dark surfaces.
+    it('gives every thin scrollbar in the graph the app’s dark thumb', () => {
+        const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+        const thin = [...graphCss.matchAll(/([^{}]+)\{([^}]*scrollbar-width:\s*thin;[^}]*)\}/g)];
+        expect(thin.some(([, selector]) => selector.trim().endsWith('.wg-pb'))).toBe(true);
+        for (const [, selector, body] of thin)
+            expect(body, selector.trim()).toMatch(/scrollbar-color:\s*var\(--scrollbar-thumb-dark\) transparent;/);
+    });
+
     // The owner's look on smoke-423: Open sat on a row of its own under the title, as Fold had. The header is one
     // row: the node's class, its mark, Open, Fold and Close; nothing goes under the title.
     it('puts Open and the mark on the header row, with nothing under the title', () => {

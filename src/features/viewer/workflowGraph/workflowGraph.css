@@ -1347,6 +1347,7 @@ button.wg-crumb:hover {
     overflow: auto;
     padding: 4px 14px 24px;
     scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb-dark) transparent;
 }
 
 .wg-ps {
