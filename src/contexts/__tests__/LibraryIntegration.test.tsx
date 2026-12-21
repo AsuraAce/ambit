@@ -816,6 +816,186 @@ describe('Library Integration (Provider Stack)', () => {
         }
     });
 
+    describe('library stats and facets across a privacy-scope change (#501)', () => {
+        // Names and counts that only the previous privacy scope's images produce. The new scope may
+        // hide those images, so none of these may reach the filter panel or Stats once it changes.
+        const PREVIOUS = 'previous-scope';
+        const PREVIOUS_COUNT = 7310;
+        const facetsFor = (label: string, count: number) => ({
+            checkpoints: [{ name: `${label}-checkpoint`, count }],
+            loras: [{ name: `${label}-lora`, count }],
+            embeddings: [],
+            hypernetworks: [],
+            controlNets: [],
+            ipAdapters: [],
+            tools: [`${label}-tool`],
+        });
+        const summaryFor = (label: string, count: number) => ({
+            totalImages: count,
+            totalGenerations: count,
+            avgSteps: 20,
+            estSizeMB: '1',
+            modelStats: [{ name: `${label}-model`, fullName: `${label}-model`, count }],
+        });
+        const validNamesFor = (label: string) => ({
+            checkpoints: [`${label}-checkpoint`],
+            loras: [`${label}-lora`],
+            embeddings: [],
+            hypernetworks: [],
+            tools: [`${label}-tool`],
+            controlNets: [],
+            ipAdapters: [],
+        });
+        const keywordsFor = (label: string, count: number) => [{ text: `${label}-keyword`, value: count }];
+
+        type Handout = Pick<ReturnType<typeof useSearch>, 'facets' | 'stats' | 'validFacetNames' | 'privacyExposureBlocked'>;
+        let handedOut: Handout[];
+        let search: ReturnType<typeof useSearch> | undefined;
+        let library: ReturnType<typeof useLibraryContext> | undefined;
+        // 'previous' answers at once; 'next' holds every stats query until the test releases it.
+        let phase: 'previous' | 'next';
+        let releaseNext: () => void;
+
+        // Records every stats value the provider hands out, which is what the filter panel and Stats draw.
+        const StatsRecorder = () => {
+            search = useSearch();
+            library = useLibraryContext();
+            handedOut.push({
+                facets: search.facets,
+                stats: search.stats,
+                validFacetNames: search.validFacetNames,
+                privacyExposureBlocked: search.privacyExposureBlocked,
+            });
+            return null;
+        };
+
+        const showsScope = (label: string) => {
+            expect(search?.privacyExposureBlocked).toBe(false);
+            expect(search?.facets.loras.map((lora) => lora.name)).toEqual([`${label}-lora`]);
+            expect(search?.stats.modelStats.map((model) => model.name)).toEqual([`${label}-model`]);
+            expect(search?.stats.keywordStats.map((keyword) => keyword.text)).toEqual([`${label}-keyword`]);
+            expect(search?.validFacetNames?.loras).toEqual([`${label}-lora`]);
+        };
+
+        // The handed-out fields that carry any previous-scope name or count.
+        const previousScopeLeaks = (values: Handout[]) => {
+            const leaked = new Set<string>();
+            for (const value of values) {
+                const fields = {
+                    facets: value.facets,
+                    statsSummary: { ...value.stats, keywordStats: [] },
+                    keywordStats: value.stats.keywordStats,
+                    validFacetNames: value.validFacetNames,
+                };
+                for (const [field, content] of Object.entries(fields)) {
+                    const serialized = JSON.stringify(content);
+                    if (serialized.includes(PREVIOUS) || serialized.includes(String(PREVIOUS_COUNT))) leaked.add(field);
+                }
+            }
+            return [...leaked];
+        };
+
+        beforeEach(() => {
+            handedOut = [];
+            search = undefined;
+            library = undefined;
+            phase = 'previous';
+            const next = createDeferred<void>();
+            releaseNext = () => next.resolve();
+            const answer = <T,>(previous: T, nextValue: T) =>
+                phase === 'previous' ? Promise.resolve(previous) : next.promise.then(() => nextValue);
+            mocks.getFacets.mockImplementation(() => answer(facetsFor(PREVIOUS, PREVIOUS_COUNT), facetsFor('next-scope', 2)));
+            mocks.getLibraryStatsSummary.mockImplementation(() =>
+                answer(summaryFor(PREVIOUS, PREVIOUS_COUNT), summaryFor('next-scope', 2))
+            );
+            mocks.getValidFacetNames.mockImplementation(() => answer(validNamesFor(PREVIOUS), validNamesFor('next-scope')));
+            mocks.getKeywordStats.mockImplementation(() => answer(keywordsFor(PREVIOUS, PREVIOUS_COUNT), keywordsFor('next-scope', 2)));
+            useLibraryStore.setState({ keywordStatsEnabled: true });
+        });
+
+        afterEach(() => {
+            mocks.getFacets.mockReset().mockResolvedValue({ models: [], loras: [], tools: [] });
+            mocks.getLibraryStatsSummary
+                .mockReset()
+                .mockResolvedValue({ totalImages: 0, totalGenerations: 0, avgSteps: 0, estSizeMB: '0', modelStats: [] });
+            mocks.getValidFacetNames.mockReset().mockResolvedValue(null);
+            mocks.getKeywordStats.mockReset().mockResolvedValue([]);
+        });
+
+        // Loads the previous scope's stats with a filter set, so valid names are fetched in both scopes.
+        const loadPreviousScope = async (privacyEnabled: boolean) => {
+            render(
+                <ToastProvider>
+                    <LibraryProvider>
+                        <StatsRecorder />
+                    </LibraryProvider>
+                </ToastProvider>
+            );
+            await waitFor(() => expect(library?.isLoaded).toBe(true));
+            await act(async () => {
+                library?.setPrivacyEnabled(privacyEnabled);
+                library?.setSettings({ maskingMode: 'blur', promptMaskingEnabled: true, maskedKeywords: ['nsfw'] });
+                search?.setFilters((previous) => ({ ...previous, favoritesOnly: true }));
+                search?.setFacetDrilldownActive(true);
+            });
+            await waitFor(() => showsScope(PREVIOUS));
+        };
+
+        it.each([
+            ['blur changes to hide', true, () => library?.setSettings({ maskingMode: 'hide' })],
+            ['a masked keyword is added', true, () => library?.setSettings({ maskedKeywords: ['nsfw', 'secret'] })],
+            ['privacy is turned on', false, () => library?.setPrivacyEnabled(true)],
+        ] as const)('never hands out the previous scope when %s', async (_change, privacyBefore, changeScope) => {
+            await loadPreviousScope(privacyBefore);
+            phase = 'next';
+            const changedAt = handedOut.length;
+            const facetCallsBefore = mocks.getFacets.mock.calls.length;
+
+            await act(async () => {
+                changeScope();
+            });
+            // The new scope's first images page syncs while every stats query is still pending.
+            await waitFor(() => expect(search?.privacyExposureBlocked).toBe(false));
+            await act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            });
+            expect(mocks.getFacets.mock.calls.length).toBeGreaterThan(facetCallsBefore);
+            expect(previousScopeLeaks(handedOut.slice(changedAt))).toEqual([]);
+            // Loading reads as empty, never as the previous scope's lists.
+            expect(search?.facets.loras).toEqual([]);
+            expect(search?.stats.modelStats).toEqual([]);
+            expect(search?.validFacetNames).toBeNull();
+
+            await act(async () => releaseNext());
+            await waitFor(() => showsScope('next-scope'));
+            expect(previousScopeLeaks(handedOut.slice(changedAt))).toEqual([]);
+        });
+
+        it('keeps the previous facets and stats through a filter change in the same scope', async () => {
+            // Filter and search changes within one privacy scope keep their last results, so the panel does not flicker.
+            await loadPreviousScope(true);
+            phase = 'next';
+            const changedAt = handedOut.length;
+
+            await act(async () => {
+                search?.setFilters((previous) => ({ ...previous, samplers: ['Euler'] }));
+            });
+            await act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            });
+            const whileLoading = handedOut.slice(changedAt);
+            expect(whileLoading.length).toBeGreaterThan(0);
+            for (const value of whileLoading) {
+                expect(value.facets.loras.map((lora) => lora.name)).toEqual([`${PREVIOUS}-lora`]);
+                expect(value.stats.modelStats.map((model) => model.name)).toEqual([`${PREVIOUS}-model`]);
+                expect(value.validFacetNames?.loras).toEqual([`${PREVIOUS}-lora`]);
+            }
+
+            await act(async () => releaseNext());
+            await waitFor(() => showsScope('next-scope'));
+        });
+    });
+
     it('does not compute maintenance counts during provider startup', async () => {
         let hook: any;
         renderStack((h) => (hook = h));
