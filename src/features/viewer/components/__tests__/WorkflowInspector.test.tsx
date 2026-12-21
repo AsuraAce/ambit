@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GeneratorTool, type AIImage, type VideoAsset } from '../../../../types';
+import { scanImageWorkflow } from '../../../../services/metadataParser';
 import { WorkflowInspector } from '../WorkflowInspector';
 
 const mockInspectComfyuiMetadataChunks = vi.hoisted(() => vi.fn());
@@ -277,13 +278,38 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         await waitFor(() => expect(document.activeElement).toBe(target));
         expect(target?.className).toContain('ring-2');
         expect(target?.querySelector('button')?.getAttribute('aria-expanded')).toBe('true');
-        expect(mockScrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+        expect(mockScrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
 
         fireEvent.click(target!.querySelector('button')!);
         expect(target?.querySelector('button')?.getAttribute('aria-expanded')).toBe('false');
         fireEvent.click(screen.getByLabelText('Open outgoing connected node SaveImage (9)'));
         await waitFor(() => expect(target?.querySelector('button')?.getAttribute('aria-expanded')).toBe('true'));
         expect(mockScrollIntoView).toHaveBeenCalledTimes(2);
+    });
+
+    // #545: scrolling to the collapsed card leaves a node near the end low in the panel, because it then grows downwards.
+    it('expands a followed node at the end of the list before scrolling its header to the top', async () => {
+        const expandedAtScroll: (string | null | undefined)[] = [];
+        mockScrollIntoView.mockImplementation(function (this: HTMLElement) {
+            expandedAtScroll.push(this.querySelector('button')?.getAttribute('aria-expanded'));
+        });
+        renderWithOpenParserDiagnostics();
+        await screen.findByText('API Prompt');
+
+        const cards = [...document.querySelectorAll<HTMLElement>('[data-workflow-node-id]')];
+        const last = cards[cards.length - 1];
+        expect(last.getAttribute('data-workflow-node-id')).toBe('9');
+        fireEvent.click(screen.getByTitle('KSampler').closest('button')!);
+        fireEvent.click(screen.getByLabelText('Open outgoing connected node SaveImage (9)'));
+
+        expect(expandedAtScroll).toEqual(['true']);
+        // Centring a card taller than the panel would push its header out of view.
+        expect(mockScrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'start' });
+
+        // Following it again after it was collapsed by hand expands it first too.
+        fireEvent.click(last.querySelector('button')!);
+        fireEvent.click(screen.getByLabelText('Open outgoing connected node SaveImage (9)'));
+        expect(expandedAtScroll).toEqual(['true', 'true']);
     });
 
     it('defaults to all nodes and filters to the parser-selected branch', async () => {
@@ -1175,10 +1201,173 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        expect(screen.getAllByText('SaveImage').length).toBeGreaterThan(0);
+        expect((await screen.findAllByText('SaveImage')).length).toBeGreaterThan(0);
         await waitFor(() => {
             expect(screen.getByText(/Diagnostics unavailable: parse failed/i)).toBeTruthy();
         });
+    });
+});
+
+// #630: the local fallback and the backend report can pick different sources, node lists and orders for one file.
+describe('WorkflowInspector display source', () => {
+    const workflowWith = (...ids: number[]) => JSON.stringify({ nodes: ids.map((id) => ({ id, type: `WorkflowNode${id}`, inputs: [] })) });
+    /** A workflow of three nodes and a prompt of two: the fallback picks the workflow, the backend the prompt. */
+    const imageWithBothChunks = (): AIImage => {
+        const image = makeImage();
+        const workflow = workflowWith(9, 10, 11);
+        return { ...image, metadata: { ...image.metadata, workflowJson: workflow }, originalChunks: { workflow, prompt: promptJson } };
+    };
+    /** Renders the inspector and records the source label and node ids after every commit that shows nodes. */
+    const renderRecording = (image: AIImage, isLoading?: boolean) => {
+        const shown: string[] = [];
+        const ui = (next: AIImage, nextLoading?: boolean) => (
+            <React.Profiler
+                id="workflow-inspector"
+                onRender={() => {
+                    const ids = [...document.querySelectorAll('[data-workflow-node-id]')].map((node) =>
+                        node.getAttribute('data-workflow-node-id')
+                    );
+                    const label = ['API Prompt', 'Expanded Workflow', 'Workflow'].find((text) => screen.queryByText(text));
+                    if (ids.length > 0 || label) shown.push(`${label}: ${ids.join(',')}`);
+                }}
+            >
+                <WorkflowInspector image={next} isImageLoading={nextLoading} />
+            </React.Profiler>
+        );
+        const view = render(ui(image, isLoading));
+        return { shown, show: (next: AIImage, nextLoading: boolean) => view.rerender(ui(next, nextLoading)) };
+    };
+    const deferGraph = () => {
+        let resolve!: (value: unknown) => void;
+        mockInspectComfyuiWorkflowGraph.mockReturnValue(new Promise((done) => (resolve = done)));
+        return (value: unknown) => act(async () => resolve(value));
+    };
+
+    beforeEach(() => {
+        mockSettings.devMode = false;
+        mockInspectComfyuiWorkflowGraph.mockReset();
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('shows one source and node list for a file with both chunks, from the first list to the last', async () => {
+        const answer = deferGraph();
+        const { shown } = renderRecording(imageWithBothChunks());
+
+        expect(screen.getByText('Reading the workflow…')).toBeTruthy();
+        // A count of 0 would claim the file has no nodes.
+        expect(screen.queryByText('0')).toBeNull();
+        await answer({ status: 'ok', data: workflowGraphReport });
+
+        expect(screen.queryByText('Reading the workflow…')).toBeNull();
+        expect([...new Set(shown)]).toEqual(['API Prompt: 3,9']);
+    });
+
+    it('shows the local list only once the backend has failed', async () => {
+        const answer = deferGraph();
+        const { shown } = renderRecording(imageWithBothChunks());
+        await answer({ status: 'error', error: 'normalizer unavailable' });
+
+        expect([...new Set(shown)]).toEqual(['Workflow: 9,10,11']);
+    });
+
+    it('stops waiting for a stuck backend, and a late answer does not replace the list', async () => {
+        vi.useFakeTimers();
+        const answer = deferGraph();
+        const { shown } = renderRecording(imageWithBothChunks());
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(screen.getByText('Workflow')).toBeTruthy();
+        await answer({ status: 'ok', data: workflowGraphReport });
+
+        expect([...new Set(shown)]).toEqual(['Workflow: 9,10,11']);
+    });
+
+    // Stepping to another image shows its gallery row, which has no chunks, until the full record is read.
+    describe('while the full record loads', () => {
+        const galleryRow = (): AIImage => {
+            const image = imageWithBothChunks();
+            return {
+                ...image,
+                metadata: { ...image.metadata, workflowJson: undefined, hasWorkflowHint: undefined },
+                originalChunks: undefined,
+            };
+        };
+        const flush = () => act(async () => void (await Promise.resolve()));
+
+        beforeEach(() => {
+            vi.mocked(scanImageWorkflow)
+                .mockReset()
+                .mockResolvedValue(workflowWith(9, 10, 11));
+            mockInspectComfyuiWorkflowGraph.mockResolvedValue({ status: 'ok', data: workflowGraphReport });
+        });
+
+        it('never shows the workflow found in the file before the source of the full record', async () => {
+            const view = renderRecording(galleryRow(), true);
+            await flush();
+            expect(screen.getByText('Reading the workflow…')).toBeTruthy();
+            expect(scanImageWorkflow).not.toHaveBeenCalled();
+
+            view.show(imageWithBothChunks(), false);
+            await screen.findByText('API Prompt');
+
+            expect([...new Set(view.shown)]).toEqual(['API Prompt: 3,9']);
+            expect(scanImageWorkflow).not.toHaveBeenCalled();
+        });
+
+        // A failed load and a file without chunks both end the same way: loading stops and no chunks arrived.
+        it('reads the file once loading ends without chunks', async () => {
+            const view = renderRecording(galleryRow(), true);
+            await flush();
+            view.show(galleryRow(), false);
+
+            expect(await screen.findByText('Workflow')).toBeTruthy();
+            expect(scanImageWorkflow).toHaveBeenCalledTimes(1);
+            expect([...new Set(view.shown)]).toEqual(['Workflow: 9,10,11']);
+        });
+
+        it('keeps the list of an image that already has its chunks', async () => {
+            const view = renderRecording(imageWithBothChunks(), false);
+            await screen.findByText('API Prompt');
+            view.show(imageWithBothChunks(), true);
+
+            expect(screen.queryByText('Reading the workflow…')).toBeNull();
+            expect(screen.getByText('API Prompt')).toBeTruthy();
+        });
+
+        it('does not claim that the file has no workflow', () => {
+            renderRecording(galleryRow(), true);
+            const graph = screen.getByRole('button', { name: 'Open the workflow graph' });
+            fireEvent.focus(graph);
+            expect(graph.getAttribute('aria-disabled')).toBe('true');
+            expect(screen.getByRole('tooltip').textContent).toBe('Reading the workflow…');
+        });
+    });
+
+    // The graph view counts every saved node, so the two numbers contradict each other unless the source is named.
+    it('says that an API prompt lists only the nodes that ran while the graph shows the whole workflow', async () => {
+        mockInspectComfyuiWorkflowGraph.mockResolvedValue({ status: 'ok', data: workflowGraphReport });
+        render(<WorkflowInspector image={imageWithBothChunks()} />);
+
+        const label = await screen.findByRole('button', { name: /^API Prompt/ });
+        fireEvent.focus(label);
+        const hint = screen.getByRole('tooltip').textContent;
+        expect(hint).toMatch(/only the nodes that ran/);
+        expect(hint).toMatch(/graph shows the whole saved workflow/);
+        expect(screen.getByText('2').getAttribute('title')).toBe(hint);
+    });
+
+    it('does not promise a saved workflow when the file holds only the API prompt', async () => {
+        mockInspectComfyuiWorkflowGraph.mockResolvedValue({ status: 'ok', data: workflowGraphReport });
+        const image = makeImage();
+        render(
+            <WorkflowInspector
+                image={{ ...image, metadata: { ...image.metadata, workflowJson: undefined }, originalChunks: { prompt: promptJson } }}
+            />
+        );
+
+        fireEvent.focus(await screen.findByRole('button', { name: /^API Prompt/ }));
+        const hint = screen.getByRole('tooltip').textContent;
+        expect(hint).toMatch(/only the nodes that ran/);
+        expect(hint).not.toMatch(/whole saved workflow/);
     });
 });
 

@@ -45,6 +45,8 @@ const WorkflowGraphView = React.lazy(() => import('../workflowGraph/WorkflowGrap
 
 interface WorkflowInspectorProps {
     image: AIImage;
+    /** The full record is still being read, so `image` may be the gallery row, which has no chunks. */
+    isImageLoading?: boolean;
     onWorkflowLoaded?: (workflowJson: string) => void;
 }
 
@@ -100,6 +102,12 @@ const getTraversalIssueTitle = (reason: string) => {
             return formatDiagnosticLabel(reason);
     }
 };
+
+/** What kind of error it was, for logs: messages here can name the file, its folder or quote the workflow. */
+const errorKind = (error: unknown) => (error instanceof Error ? error.name : typeof error);
+
+/** How long the panel waits for the backend's graph, which normally takes milliseconds, before it settles for the local one. */
+const BACKEND_GRAPH_WAIT_MS = 1000;
 
 const workflowNodeElementId = (nodeId: string | number) => `workflow-node-${String(nodeId)}`;
 
@@ -618,10 +626,13 @@ const WorkflowNode: React.FC<{
     const hasConnections = connections.incoming.length > 0 || connections.outgoing.length > 0;
     const hasContent = hasInputs || hasConnections;
 
-    React.useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- expands after the parent's scroll so the followed node's header stays centred
-        if (isFocused && focusRequestId !== null && hasContent) setIsExpanded(true);
-    }, [focusRequestId, hasContent, isFocused]);
+    // Expand during render, so the parent's scroll effect measures the card at its full height.
+    const expandRequestId = isFocused && hasContent ? focusRequestId : null;
+    const [handledExpandRequestId, setHandledExpandRequestId] = useState<number | null>(null);
+    if (handledExpandRequestId !== expandRequestId) {
+        setHandledExpandRequestId(expandRequestId);
+        if (expandRequestId !== null) setIsExpanded(true);
+    }
 
     const renderConnection = (edge: WorkflowDisplayEdge, direction: 'incoming' | 'outgoing') => {
         const connectedNodeId = direction === 'incoming' ? edge.sourceNodeId : edge.targetNodeId;
@@ -813,14 +824,15 @@ const WorkflowNodeSection: React.FC<{
     );
 };
 
-export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onWorkflowLoaded }) => {
+export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isImageLoading = false, onWorkflowLoaded }) => {
     const [searchQuery, setSearchQuery] = useState('');
     const [nodeMode, setNodeMode] = useState<'all' | 'selected'>('all');
     const [copied, setCopied] = useState(false);
     const [localWorkflow, setLocalWorkflow] = useState<string | undefined>(image.metadata.workflowJson);
+    // A null report means the backend failed or took too long for these chunks.
     const [backendWorkflowGraph, setBackendWorkflowGraph] = useState<{
         chunks: Record<string, string>;
-        report: ComfyWorkflowGraphReport;
+        report: ComfyWorkflowGraphReport | null;
     } | null>(null);
     const [focusedConnection, setFocusedConnection] = useState<{
         nodeId: string;
@@ -870,7 +882,13 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
             ),
         [backendWorkflowGraph, originalChunks]
     );
-    const workflowGraphSource = backendGraphSource ?? fallbackWorkflowGraphSource;
+    // The two can pick different sources and node lists for one file, so the fallback never stands in for a pending answer.
+    const hasChunks = Object.keys(originalChunks).length > 0;
+    // An image that already has its chunks keeps its list while the record is read again.
+    const isAwaitingChunks = isImageLoading && !hasChunks;
+    const isReadingGraph =
+        isAwaitingChunks || (image.metadata.tool === GeneratorTool.COMFYUI && hasChunks && backendWorkflowGraph?.chunks !== originalChunks);
+    const workflowGraphSource = isReadingGraph ? undefined : (backendGraphSource ?? fallbackWorkflowGraphSource);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- memos derived from this feed effects; a memoised value would change how often they run
     const workflowNodes = workflowGraphSource?.nodes ?? [];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- memos derived from this feed effects; a memoised value would change how often they run
@@ -964,20 +982,24 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
     React.useEffect(() => {
         if (image.metadata.tool !== GeneratorTool.COMFYUI || Object.keys(originalChunks).length === 0) return;
 
-        let cancelled = false;
+        // Settles once: a late answer must not replace the list the user already reads.
+        let settled = false;
+        const settle = (report: ComfyWorkflowGraphReport | null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            setBackendWorkflowGraph({ chunks: originalChunks, report });
+        };
+        const timer = setTimeout(() => settle(null), BACKEND_GRAPH_WAIT_MS);
 
         commands
             .inspectComfyuiWorkflowGraph(originalChunks)
-            .then((result) => {
-                if (cancelled) return;
-                setBackendWorkflowGraph(result.status === 'ok' ? { chunks: originalChunks, report: result.data } : null);
-            })
-            .catch(() => {
-                if (!cancelled) setBackendWorkflowGraph(null);
-            });
+            .then((result) => settle(result.status === 'ok' ? result.data : null))
+            .catch(() => settle(null));
 
         return () => {
-            cancelled = true;
+            settled = true;
+            clearTimeout(timer);
         };
     }, [image.metadata.tool, originalChunks]);
 
@@ -1033,7 +1055,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
     const graphUnavailableReason = !isComfyUi
         ? 'The graph view draws ComfyUI workflows only.'
         : !canvasChunks
-          ? 'No workflow was found in this file.'
+          ? isAwaitingChunks
+              ? 'Reading the workflow…'
+              : 'No workflow was found in this file.'
           : canvasReport === null || canvasReport?.source === 'none'
             ? 'This file has no ComfyUI graph that Ambit can draw.'
             : null;
@@ -1041,6 +1065,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
 
     // Lazy Load Workflow if missing
     React.useEffect(() => {
+        // The full record may bring the workflow; the attempt is not used up while it is read.
+        if (isAwaitingChunks) return;
         // Only attempt if:
         // 1. Data is missing
         // 2. We are not already loading
@@ -1056,16 +1082,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                 setIsLoading(true);
                 hasAttempted.current = image.id;
                 try {
-                    console.log('[Workflow] Lazy loading for:', image.filename);
                     const result = await scanImageWorkflow(image.id);
 
                     const isValidWorkflow = result && isWorkflowGraph(result);
-
-                    console.log(
-                        '[Workflow] Scan result:',
-                        isValidWorkflow ? 'Found VALID workflow' : 'No valid graph found',
-                        result?.substring(0, 100)
-                    );
 
                     if (isValidWorkflow) {
                         setLocalWorkflow(result);
@@ -1074,11 +1093,10 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                         onWorkflowLoaded?.(result);
                     } else {
                         // No workflow found - persist this so we hide the tab next time
-                        console.log('[Workflow] No workflow found (or invalid graph), setting hasWorkflowHint=false for:', image.id);
                         if (!refuseWriteDuringOwnerSwitch()) await updateImageWorkflowHint(image.id, false);
                     }
                 } catch (e) {
-                    console.error('[Workflow] Failed lazy loading', e);
+                    console.error('[Workflow] Failed lazy loading:', errorKind(e));
                 } finally {
                     setIsLoading(false);
                 }
@@ -1086,7 +1104,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
             void loadWorkflow(); // catches and logs its own failures
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on image.id and the workflow fields; a new image object or parent callback must not restart the load
-    }, [image.id, image.metadata.workflowJson, localWorkflow, isLoading, workflowJsonForActions]);
+    }, [image.id, image.metadata.workflowJson, isAwaitingChunks, localWorkflow, isLoading, workflowJsonForActions]);
 
     const handleCopy = () => {
         navigator.clipboard.writeText(workflowJsonForActions!).catch((error) => console.error('[Clipboard] Copy failed', error));
@@ -1111,10 +1129,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
             if (filePath) {
                 const { writeTextFile } = await import('@tauri-apps/plugin-fs');
                 await writeTextFile(filePath, wf);
-                console.log('[Workflow] Saved to', filePath);
             }
         } catch (e) {
-            console.error('Failed to download workflow', e);
+            console.error('[Workflow] Failed to download:', errorKind(e));
         }
     };
 
@@ -1145,7 +1162,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
         if (!element) return;
 
         element.focus({ preventScroll: true });
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // Not centred: an expanded card taller than the panel would have its header scrolled out of view.
+        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, [filteredNodes, focusedConnection, searchQuery]);
 
     const graphSourceLabel =
@@ -1156,6 +1174,12 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                   ? 'Expanded Workflow'
                   : 'Workflow'
             : null;
+    const graphSourceHint =
+        workflowGraphSource?.source === 'prompt'
+            ? `This list comes from the API prompt, which holds only the nodes that ran.${
+                  originalWorkflow ? ' The graph shows the whole saved workflow, so it can have more nodes.' : ''
+              }`
+            : `This list comes from the saved workflow${workflowGraphSource?.normalizedByBackend ? ', with its subgraphs expanded' : ''}.`;
 
     return (
         <div className="flex flex-col h-full overflow-hidden animate-in fade-in slide-in-from-right-4 duration-300">
@@ -1166,13 +1190,25 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                     icon={Workflow}
                     trailing={
                         <>
-                            <div className="shrink-0 rounded-full bg-gray-100 px-2 py-1 font-mono text-[10px] text-gray-400 dark:bg-white/5">
-                                {nodeMode === 'selected' ? `${modeNodes.length}/${workflowNodes.length}` : workflowNodes.length}
+                            <div
+                                title={graphSourceLabel ? graphSourceHint : undefined}
+                                className="shrink-0 rounded-full bg-gray-100 px-2 py-1 font-mono text-[10px] text-gray-400 dark:bg-white/5"
+                            >
+                                {isReadingGraph
+                                    ? '…'
+                                    : nodeMode === 'selected'
+                                      ? `${modeNodes.length}/${workflowNodes.length}`
+                                      : workflowNodes.length}
                             </div>
                             {graphSourceLabel && (
-                                <div className="rounded-full border border-sage-200 bg-sage-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-sage-600 dark:border-sage-800 dark:bg-sage-900/20 dark:text-sage-300">
+                                <TooltipButton
+                                    label={`${graphSourceLabel}: what this list shows`}
+                                    content={graphSourceHint}
+                                    persistOnClick
+                                    className="cursor-default rounded-full border border-sage-200 bg-sage-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-sage-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:border-sage-800 dark:bg-sage-900/20 dark:text-sage-300"
+                                >
                                     {graphSourceLabel}
-                                </div>
+                                </TooltipButton>
                             )}
                             <span ref={graphButtonRef} className="contents">
                                 <TooltipButton
@@ -1319,6 +1355,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                             />
                         ))}
                     </div>
+                ) : isReadingGraph ? (
+                    <p className="py-12 text-center text-xs text-gray-400">Reading the workflow…</p>
                 ) : (
                     <div className="py-12 text-center border border-dashed border-gray-200 dark:border-white/5 rounded-xl mt-2">
                         {workflowNodes.length === 0 ? (
