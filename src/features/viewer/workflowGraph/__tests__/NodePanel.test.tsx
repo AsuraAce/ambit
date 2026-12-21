@@ -207,4 +207,44 @@ describe('NoteMarkdown', () => {
         expect(container.textContent).not.toContain('# Guide');
         expect(container.innerHTML).not.toContain('example.com');
     });
+
+    // Notes list LoRA trigger words and settings as GitHub-style tables (#636).
+    it('renders a table and struck text', () => {
+        const { container } = render(<NoteMarkdown text={'| Word | Weight |\n| --- | ---: |\n| **glow** | 0.8 |\n\n~~old~~ new'} />);
+        expect([...container.querySelectorAll('thead th')].map((cell) => cell.textContent)).toEqual(['Word', 'Weight']);
+        expect([...container.querySelectorAll('tbody td')].map((cell) => cell.textContent)).toEqual(['glow', '0.8']);
+        expect(container.querySelector('td strong')?.textContent).toBe('glow');
+        expect(container.querySelector('del')?.textContent).toBe('old');
+    });
+
+    // A wide table must not run out of its note, in the node or the side panel, where the note is a grid item that
+    // would grow with it. jsdom lays nothing out, so this guards the rules.
+    it('keeps a wide table inside its note, scrolling there', () => {
+        const graphCss = readFileSync('src/features/viewer/workflowGraph/workflowGraph.css', 'utf8');
+        const rule = (selector: string) => new RegExp(`\\n${selector.replace(/\./g, '\\.')}\\s*\\{([^}]*)\\}`).exec(graphCss)?.[1];
+        expect(rule('.wg-md')).toMatch(/min-width:\s*0;/);
+        for (const declaration of [/display:\s*block;/, /max-width:\s*100%;/, /overflow-x:\s*auto;/])
+            expect(rule('.wg-md table')).toMatch(declaration);
+    });
+
+    // GitHub's markdown also makes links of bare addresses, checkboxes of task lists, and footnotes with links back.
+    // None of those may be made, and their text stays as the note's author wrote it.
+    it('leaves bare addresses, task lists and footnotes as written', () => {
+        const { container } = render(
+            <NoteMarkdown
+                text={
+                    'See https://example.com/a and www.example.com or me@example.com.[^1]\n\n[^1]: An aside here.\n\n- [x] done\n- [ ] open\n\n' +
+                    '| Link | Picture |\n| --- | --- |\n| https://example.com/b [model](https://example.com/c) | ![pic](https://example.com/p.png) <img src="https://example.com/q.png"> |'
+                }
+            />
+        );
+        expect(container.querySelector('td')).not.toBeNull();
+        expect(container.querySelector('a, img, input, sup, section')).toBeNull();
+        expect(container.querySelector('[href], [src]')).toBeNull();
+        expect(container.querySelector('p')?.textContent).toBe('See https://example.com/a and www.example.com or me@example.com.[^1]');
+        expect(container.textContent).toContain('[^1]: An aside here.');
+        expect([...container.querySelectorAll('li')].map((item) => item.textContent?.trim())).toEqual(['[x] done', '[ ] open']);
+        expect(container.querySelector('td')?.textContent).toBe('https://example.com/b model');
+        expect(container.innerHTML).not.toMatch(/example\.com\/[cpq]/);
+    });
 });
