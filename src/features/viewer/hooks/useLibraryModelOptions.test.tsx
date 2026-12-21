@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultAppSettings } from '../../../constants/defaultSettings';
+import type { InvokeSyncScope } from '../../../services/invoke/syncScope';
+import { useInvokeOwnerScopeStore } from '../../../stores/invokeOwnerScopeStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import type { AppSettings } from '../../../types';
 import { useLibraryModelOptions } from './useLibraryModelOptions';
@@ -162,6 +164,18 @@ describe('useLibraryModelOptions privacy scope (#649)', () => {
         expect(leakedSinceChange()).toEqual([]);
     });
 
+    it('offers nothing once the privacy scope is withheld, even with names already loaded', async () => {
+        setPrivacyScope(privacyScope(true, 'hide'));
+        const { result, rerender } = renderModelOptions();
+        await waitFor(() => expect(result.current).toEqual(['Castle Model', 'Shared Model']));
+
+        // The loaded names were read under rules that may no longer hold: the mask index is being rebuilt.
+        mocks.searchContext = { privacyExposureBlocked: true };
+        rerender();
+
+        expect(result.current).toEqual([]);
+    });
+
     it('offers nothing and reads nothing while the privacy scope is withheld', async () => {
         setPrivacyScope(privacyScope(true, 'hide', ['castle']));
         mocks.searchContext = { privacyExposureBlocked: true };
@@ -186,5 +200,91 @@ describe('useLibraryModelOptions privacy scope (#649)', () => {
         const { result } = renderModelOptions();
 
         await waitFor(() => expect(result.current).toEqual(ALL_NAMES));
+    });
+});
+
+// With an InvokeAI library the gallery shows one owner's images. Another owner's checkpoint names are not
+// visible to this owner, so they are never suggested; during a switch the screen still shows the previous owner.
+describe('useLibraryModelOptions owner scope (#649)', () => {
+    const INVOKE_ROOT = 'C:/synthetic/invokeai';
+    const ownerScope = (ownerId: string): InvokeSyncScope => ({
+        mode: 'owner',
+        ownerId,
+        dbPath: `${INVOKE_ROOT}/databases/invokeai.db`,
+        imagesRoot: `${INVOKE_ROOT}/outputs/images`,
+    });
+    const admitOwner = (ownerId: string) =>
+        useInvokeOwnerScopeStore.getState().setOwnerScopeState({ status: 'ready', rootPath: INVOKE_ROOT, scope: ownerScope(ownerId) });
+
+    // The backend scope follows the admitted owner, so a read sees only that owner's images.
+    let backendOwner = 'alice';
+    const NAMES_BY_OWNER: Record<string, string[]> = { alice: ['Alice Model', 'Shared Model'], bob: ['Bob Model', 'Shared Model'] };
+    const readOwnerLibrary = () => ({ checkpoints: NAMES_BY_OWNER[backendOwner].map((name) => ({ name, count: 1 })) });
+
+    // Every read after this call stays pending until the returned function is called.
+    const holdReads = () => {
+        const pending: (() => void)[] = [];
+        mocks.getFacets.mockImplementation(
+            () =>
+                new Promise((resolve) => {
+                    const owner = backendOwner;
+                    pending.push(() => resolve({ checkpoints: NAMES_BY_OWNER[owner].map((name) => ({ name, count: 1 })) }));
+                })
+        );
+        return () => pending.forEach((release) => release());
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.searchContext = { privacyExposureBlocked: false };
+        setPrivacyScope({ settings: createDefaultAppSettings({ invokeAiPath: INVOKE_ROOT }), privacyEnabled: false });
+        useInvokeOwnerScopeStore.getState().resetOwnerScopeState();
+        backendOwner = 'alice';
+        admitOwner('alice');
+        mocks.getFacets.mockImplementation(async () => readOwnerLibrary());
+    });
+
+    it("never hands out the previous owner's names after the owner changes", async () => {
+        const { result, rerender, handedOut } = renderModelOptions();
+        await waitFor(() => expect(result.current).toEqual(['Alice Model', 'Shared Model']));
+
+        const releaseReads = holdReads();
+        const firstAfterChange = handedOut.length;
+        backendOwner = 'bob';
+        await act(async () => admitOwner('bob'));
+        rerender();
+        await act(async () => undefined);
+        expect(handedOut.slice(firstAfterChange).flat()).not.toContain('Alice Model');
+
+        await act(async () => releaseReads());
+        await waitFor(() => expect(result.current).toEqual(['Bob Model', 'Shared Model']));
+        expect(handedOut.slice(firstAfterChange).flat()).not.toContain('Alice Model');
+    });
+
+    it("keeps the shown owner's names through a switch and never offers the target owner's early", async () => {
+        const { result, rerender, handedOut } = renderModelOptions();
+        await waitFor(() => expect(result.current).toEqual(['Alice Model', 'Shared Model']));
+
+        // A user switch: the gallery keeps showing alice while bob is prepared and admitted behind it.
+        const operationId = Symbol('owner-switch');
+        const firstInSwitch = handedOut.length;
+        backendOwner = 'bob';
+        await act(async () => {
+            useInvokeOwnerScopeStore
+                .getState()
+                .retainOwnerScope({ operationId, rootPath: INVOKE_ROOT, scope: ownerScope('alice'), label: 'alice', targetLabel: 'bob' });
+            admitOwner('bob');
+        });
+        rerender();
+        await waitFor(() => expect(mocks.getFacets).toHaveBeenCalledTimes(2));
+        await act(async () => undefined);
+
+        const handedOutInSwitch = handedOut.slice(firstInSwitch);
+        expect(handedOutInSwitch.flat()).not.toContain('Bob Model');
+        expect(handedOutInSwitch.every((options) => options.includes('Alice Model'))).toBe(true);
+
+        // The swap: the gallery now shows bob.
+        await act(async () => useInvokeOwnerScopeStore.getState().releaseRetainedOwnerScope(operationId));
+        await waitFor(() => expect(result.current).toEqual(['Bob Model', 'Shared Model']));
     });
 });
