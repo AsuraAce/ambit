@@ -45,6 +45,8 @@ const WorkflowGraphView = React.lazy(() => import('../workflowGraph/WorkflowGrap
 
 interface WorkflowInspectorProps {
     image: AIImage;
+    /** The full record is still being read, so `image` may be the gallery row, which has no chunks. */
+    isImageLoading?: boolean;
     onWorkflowLoaded?: (workflowJson: string) => void;
 }
 
@@ -822,7 +824,7 @@ const WorkflowNodeSection: React.FC<{
     );
 };
 
-export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onWorkflowLoaded }) => {
+export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isImageLoading = false, onWorkflowLoaded }) => {
     const [searchQuery, setSearchQuery] = useState('');
     const [nodeMode, setNodeMode] = useState<'all' | 'selected'>('all');
     const [copied, setCopied] = useState(false);
@@ -881,10 +883,11 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
         [backendWorkflowGraph, originalChunks]
     );
     // The two can pick different sources and node lists for one file, so the fallback never stands in for a pending answer.
+    const hasChunks = Object.keys(originalChunks).length > 0;
+    // An image that already has its chunks keeps its list while the record is read again.
+    const isAwaitingChunks = isImageLoading && !hasChunks;
     const isReadingGraph =
-        image.metadata.tool === GeneratorTool.COMFYUI &&
-        Object.keys(originalChunks).length > 0 &&
-        backendWorkflowGraph?.chunks !== originalChunks;
+        isAwaitingChunks || (image.metadata.tool === GeneratorTool.COMFYUI && hasChunks && backendWorkflowGraph?.chunks !== originalChunks);
     const workflowGraphSource = isReadingGraph ? undefined : (backendGraphSource ?? fallbackWorkflowGraphSource);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- memos derived from this feed effects; a memoised value would change how often they run
     const workflowNodes = workflowGraphSource?.nodes ?? [];
@@ -1052,7 +1055,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
     const graphUnavailableReason = !isComfyUi
         ? 'The graph view draws ComfyUI workflows only.'
         : !canvasChunks
-          ? 'No workflow was found in this file.'
+          ? isAwaitingChunks
+              ? 'Reading the workflow…'
+              : 'No workflow was found in this file.'
           : canvasReport === null || canvasReport?.source === 'none'
             ? 'This file has no ComfyUI graph that Ambit can draw.'
             : null;
@@ -1060,6 +1065,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
 
     // Lazy Load Workflow if missing
     React.useEffect(() => {
+        // The full record may bring the workflow; the attempt is not used up while it is read.
+        if (isAwaitingChunks) return;
         // Only attempt if:
         // 1. Data is missing
         // 2. We are not already loading
@@ -1097,7 +1104,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
             void loadWorkflow(); // catches and logs its own failures
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on image.id and the workflow fields; a new image object or parent callback must not restart the load
-    }, [image.id, image.metadata.workflowJson, localWorkflow, isLoading, workflowJsonForActions]);
+    }, [image.id, image.metadata.workflowJson, isAwaitingChunks, localWorkflow, isLoading, workflowJsonForActions]);
 
     const handleCopy = () => {
         navigator.clipboard.writeText(workflowJsonForActions!).catch((error) => console.error('[Clipboard] Copy failed', error));
