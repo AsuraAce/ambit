@@ -296,6 +296,23 @@ const appendSearchQueryConditions = (query: string, conditions: string[], params
     }
 };
 
+/**
+ * The condition that keeps privacy-hidden images out of a read, or null when they stay in. Gallery rows and every
+ * count of them use this one condition, so a count never includes an image the gallery hides.
+ */
+export const privacyHiddenPredicate = (privacyEnabled: boolean, maskingMode: AppSettings['maskingMode']): string | null =>
+    privacyEnabled && maskingMode === 'hide' ? 'privacy_hidden = 0' : null;
+
+/** The privacy settings a collection count is read under; the gallery rows use the same two. */
+export interface CollectionCountPrivacy {
+    privacyEnabled: boolean;
+    maskingMode: AppSettings['maskingMode'];
+}
+
+/** Whether counts read under this scope leave privacy-hidden images out. */
+export const countsHidePrivateImages = (privacy: CollectionCountPrivacy): boolean =>
+    privacyHiddenPredicate(privacy.privacyEnabled, privacy.maskingMode) !== null;
+
 export const buildSqlWhereClause = (
     filters: FilterState,
     privacyEnabled: boolean,
@@ -335,8 +352,9 @@ export const buildSqlWhereClause = (
     }
 
     // 1. Privacy Logic
-    if (privacyEnabled && maskingMode === 'hide') {
-        conditions.push('privacy_hidden = 0');
+    const privacyPredicate = privacyHiddenPredicate(privacyEnabled, maskingMode);
+    if (privacyPredicate) {
+        conditions.push(privacyPredicate);
     }
 
     // 2. Collection ID (Hybrid Logic)

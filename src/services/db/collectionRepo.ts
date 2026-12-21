@@ -16,7 +16,7 @@ import { dbMutex } from './connection';
 import { isBrowserMockMode } from '../runtime';
 import { timeDbCall } from '../../utils/dbTiming';
 import { measureStartupPhase } from '../../utils/startupDiagnostics';
-import { buildSqlWhereClause } from '../../utils/sqlHelpers';
+import { buildSqlWhereClause, countsHidePrivateImages, privacyHiddenPredicate, type CollectionCountPrivacy } from '../../utils/sqlHelpers';
 import { unwrap } from '../../utils/spectaUtils';
 import { assertMutationMatched } from './mutationGuard';
 import {
@@ -149,10 +149,18 @@ interface DynamicCountCacheUpdate {
 
 const dynamicCountCacheWriteTails = new Map<string, Promise<void>>();
 
+/** Counts every image, hidden or not: what the smart count cache holds. */
+const UNFILTERED_COUNT_PRIVACY: CollectionCountPrivacy = { privacyEnabled: false, maskingMode: 'blur' };
+
 interface CollectionStatsOptions {
     includeThumbnails?: boolean;
     includeCounts?: boolean;
     readCounts?: () => Promise<Map<string, number>>;
+    /**
+     * The scope the counts must follow. When it hides private images, the cached smart count (an unfiltered
+     * count) is not returned; the smart summary read supplies the count instead.
+     */
+    privacy?: CollectionCountPrivacy;
 }
 
 export interface ScopedCollectionRow {
@@ -168,6 +176,8 @@ interface SmartCollectionSummaryOptions {
      * while the one pass is reading; its cover is then not written to the cache.
      */
     isCurrent?: (collectionId: string) => boolean;
+    /** The scope the counts follow. Covers are chosen as before, from every match. */
+    privacy?: CollectionCountPrivacy;
 }
 
 /** One smart collection's WHERE condition, with the parameters it binds once. */
@@ -218,8 +228,11 @@ interface SmartSummaryRow {
  */
 const buildSmartSummaryChunkQuery = (
     chunk: SmartSummaryQuery[],
-    includeThumbnails: boolean
+    includeThumbnails: boolean,
+    privacy: CollectionCountPrivacy
 ): { sql: string; params: Array<string | number> } => {
+    const countPrivacy = privacyHiddenPredicate(privacy.privacyEnabled, privacy.maskingMode);
+    const countCondition = countPrivacy ? ` AND ${countPrivacy}` : '';
     const flags = chunk
         .map((query, k) => `CASE WHEN (${query.where.replace(/^\s*WHERE\s+/i, '')}) THEN 1 ELSE 0 END AS c${k}`)
         .join(',\n    ');
@@ -228,7 +241,7 @@ const buildSmartSummaryChunkQuery = (
     const reads = chunk
         .map((_, k) => {
             const selects = [
-                `SELECT ${k} AS k, 'count' AS kind, COUNT(*) AS n, NULL AS thumbnail_path, NULL AS privacy_hidden FROM hits WHERE c${k} = 1`,
+                `SELECT ${k} AS k, 'count' AS kind, COUNT(*) AS n, NULL AS thumbnail_path, NULL AS privacy_hidden FROM hits WHERE c${k} = 1${countCondition}`,
             ];
             if (includeThumbnails) {
                 selects.push(
@@ -1238,18 +1251,29 @@ export const moveImagesBetweenCollections = async (
     );
 };
 
-export const getOrdinaryCollectionCounts = async (): Promise<Map<string, number>> => {
-    const startedAt = nowMs();
-    const counts = await measureStartupPhase('collection-counts', () =>
-        selectReadonly<{ collection_id: string; count: number }[]>(
-            `SELECT ci.collection_id, COUNT(*) as count
+// The Rust migration tests read both count queries straight from this file
+// (production_collection_stats_query and production_hidden_collection_stats_query) to pin
+// their index plans, so each stays one plain template with no interpolation, the
+// unfiltered one first.
+const ORDINARY_COLLECTION_COUNTS_SQL = `SELECT ci.collection_id, COUNT(*) as count
          FROM scoped_collections c
          JOIN collection_images ci ON ci.collection_id = c.id
          JOIN scoped_images i ON i.id = ci.image_id
          WHERE i.invoke_scope_hidden = 0
-         GROUP BY ci.collection_id`
-        )
-    );
+         GROUP BY ci.collection_id`;
+
+/** The same count in privacy hide mode: the unfiltered query with the rows' privacy predicate added (#573). */
+const ORDINARY_COLLECTION_COUNTS_HIDDEN_SQL = `SELECT ci.collection_id, COUNT(*) as count
+         FROM scoped_collections c
+         JOIN collection_images ci ON ci.collection_id = c.id
+         JOIN scoped_images i ON i.id = ci.image_id
+         WHERE i.invoke_scope_hidden = 0 AND i.privacy_hidden = 0
+         GROUP BY ci.collection_id`;
+
+export const getOrdinaryCollectionCounts = async (privacy: CollectionCountPrivacy): Promise<Map<string, number>> => {
+    const startedAt = nowMs();
+    const sql = countsHidePrivateImages(privacy) ? ORDINARY_COLLECTION_COUNTS_HIDDEN_SQL : ORDINARY_COLLECTION_COUNTS_SQL;
+    const counts = await measureStartupPhase('collection-counts', () => selectReadonly<{ collection_id: string; count: number }[]>(sql));
     logStartupDuration('ordinary collection counts', startedAt);
     return new Map(counts.map((c) => [c.collection_id, c.count]));
 };
@@ -1263,7 +1287,13 @@ export const getAllCollectionsWithStats = async (options: CollectionStatsOptions
     const startedAt = nowMs();
     const db = await getDb();
     const collections = await readScopedCollectionRows(db);
-    const countMap = options.includeCounts === false ? undefined : await (options.readCounts ?? getOrdinaryCollectionCounts)();
+    const privacy = options.privacy ?? UNFILTERED_COUNT_PRIVACY;
+    // The cached smart count includes hidden images, so hide mode never shows it (#573).
+    const showCachedSmartCounts = !countsHidePrivateImages(privacy);
+    const countMap =
+        options.includeCounts === false
+            ? undefined
+            : await (options.readCounts ? options.readCounts() : getOrdinaryCollectionCounts(privacy));
 
     let mappedCollections: Collection[] = collections.map((c) => {
         const filters = parsePersistedCollectionFilters(c.filter_state);
@@ -1275,7 +1305,13 @@ export const getAllCollectionsWithStats = async (options: CollectionStatsOptions
             isPinned: !!c.is_pinned,
             createdAt: c.created_at,
             updatedAt: c.updated_at || c.created_at, // Fallback to created_at if updated_at is null
-            count: filters ? (c.dynamic_count ?? undefined) : countMap ? (countMap.get(c.id) ?? 0) : undefined,
+            count: filters
+                ? showCachedSmartCounts
+                    ? (c.dynamic_count ?? undefined)
+                    : undefined
+                : countMap
+                  ? (countMap.get(c.id) ?? 0)
+                  : undefined,
             ...(!filters ? { countState: countMap ? ('ready' as const) : ('pending' as const) } : {}),
             imageIds: [],
             customThumbnail: c.custom_thumbnail,
@@ -1434,7 +1470,7 @@ export const getSmartCollectionSummaries = async (
         // Nothing is recorded until a chunk's read has succeeded, so a chunk that fails leaves no
         // partial result behind.
         const readChunk = async (chunk: SmartSummaryQuery[]) => {
-            const { sql, params } = buildSmartSummaryChunkQuery(chunk, includeThumbnails);
+            const { sql, params } = buildSmartSummaryChunkQuery(chunk, includeThumbnails, options.privacy ?? UNFILTERED_COUNT_PRIVACY);
             const rows = await timeDbCall('smartCollectionSummaries.onePass', `${chunk.length} collections`, () =>
                 selectReadonly<SmartSummaryRow[]>(sql, params)
             );

@@ -15,7 +15,9 @@ import {
     getSmartCollectionSummaries,
     migrateLegacyCollections,
 } from '../services/db/collectionRepo';
+import { countsHidePrivateImages, type CollectionCountPrivacy } from '../utils/sqlHelpers';
 import { useLibraryStore } from './libraryStore';
+import { useSettingsStore } from './settingsStore';
 import { startupDiagnostics } from '../utils/startupDiagnostics';
 import { getCollectionCount } from '../utils/collectionCount';
 import { isBrowserMockMode } from '../services/runtime';
@@ -30,6 +32,9 @@ let pendingInitialHydrationGeneration: number | null = null;
 let collectionRefreshRunId = 0;
 let smartCountRunId = 0;
 const smartCountRunsByCollection = new Map<string, { runId: number; includesPromptSearch: boolean }>();
+// Smart collections outside the background refresh (archived, or an unpinned prompt search) that
+// were counted on demand. Hide-mode rows carry no smart count, so these are counted again after them.
+const onDemandSmartIds = new Set<string>();
 let thumbnailRefreshRunId = 0;
 type CountTicket = { generation: number; revision: number };
 let ordinaryCountRead: { ticket: CountTicket; promise: Promise<Map<string, number>> } | null = null;
@@ -54,6 +59,47 @@ const mergeSmartRefreshes = (held: RefreshSmartCountsOptions | null, next: Refre
         includePromptSearch: held.includePromptSearch || next.includePromptSearch,
         markPending: held.markPending || next.markPending,
     };
+};
+
+const isBackgroundSmartRefreshed = (collection: Collection) =>
+    !collection.isArchived && shouldAutoRefreshSmartCollectionSummary(collection);
+
+// Whether a smart refresh with these options counts the collection.
+const requestsSmartCount = (collection: Collection, options: RefreshSmartCountsOptions, allowedIds: ReadonlySet<string> | null) =>
+    !!collection.filters &&
+    (options.includeArchived || !collection.isArchived) &&
+    (!allowedIds || allowedIds.has(collection.id)) &&
+    (options.includePromptSearch || shouldAutoRefreshSmartCollectionSummary(collection));
+
+// Smart refreshes held during a repair, to be replayed merged when it ends. Each request recorded
+// its on-demand ids when it was made, so the merged replay, which counts more, records none.
+const heldSmartRefreshes = new WeakSet<RefreshSmartCountsOptions>();
+
+// Records the smart collections a request asks to count on demand, from the request itself: the
+// ids it names (a selected or edited collection) or, for the archived section, the archived
+// collections it counts. An authoritative sweep (the owner-cache repair) and a replayed held
+// refresh count everything once and record nothing, so an unopened prompt search stays uncounted.
+const recordOnDemandSmartIds = (collections: Collection[], options: RefreshSmartCountsOptions) => {
+    if (heldSmartRefreshes.has(options)) return;
+    if (!options.collectionIds && options.consistency === 'authoritative') return;
+    const allowedIds = options.collectionIds ? new Set(options.collectionIds) : null;
+    collections.forEach((collection) => {
+        if (requestsSmartCount(collection, options, allowedIds) && !isBackgroundSmartRefreshed(collection)) {
+            onDemandSmartIds.add(collection.id);
+        }
+    });
+};
+
+// The refresh that counts the on-demand smart collections again, or null when there are none.
+const onDemandSmartRefresh = (
+    collections: Collection[],
+    options: Pick<RefreshSmartCountsOptions, 'includeThumbnails' | 'delayMs'>
+): RefreshSmartCountsOptions | null => {
+    const collectionIds = collections
+        .filter((collection) => !!collection.filters && onDemandSmartIds.has(collection.id))
+        .map((collection) => collection.id);
+    if (collectionIds.length === 0) return null;
+    return { ...options, collectionIds, includeArchived: true, includePromptSearch: true, markPending: true };
 };
 
 // Keeps each ordinary collection's last count, marked stale, while its next read is held.
@@ -87,6 +133,12 @@ const retainLastThumbnails = (cols: Collection[], previous: Collection[]): Colle
     });
 };
 
+// Counts follow the gallery rows' privacy scope: in hide mode they leave hidden images out (#573).
+const readCountPrivacy = (): CollectionCountPrivacy => {
+    const { privacyEnabled, settings } = useSettingsStore.getState();
+    return { privacyEnabled, maskingMode: settings.maskingMode };
+};
+
 const isCurrentCountTicket = (ticket: CountTicket) =>
     ticket.generation === initializationGeneration && ticket.revision === collectionRefreshRunId;
 
@@ -105,7 +157,7 @@ const readOrdinaryCounts = async (ticket: CountTicket): Promise<Map<string, numb
         }
     }
     if (!isCurrentCountTicket(ticket)) throw new Error(COLLECTION_REFRESH_SUPERSEDED_ERROR);
-    const read = { ticket, promise: getOrdinaryCollectionCounts() };
+    const read = { ticket, promise: getOrdinaryCollectionCounts(readCountPrivacy()) };
     ordinaryCountRead = read;
     try {
         return await read.promise;
@@ -267,6 +319,8 @@ interface CollectionState {
     getInitializationGeneration: () => number;
     setOrdinaryCountsReady: (ready: boolean) => void;
     invalidateRetainedThumbnails: () => void;
+    invalidatePrivacyScopedCounts: (hidBefore?: boolean) => void;
+    refreshPrivacyScopedCounts: () => void;
     refreshPendingOrdinaryCounts: () => Promise<void>;
     retryOrdinaryCounts: () => void;
     initialize: (options?: CollectionInitializationOptions) => Promise<boolean>;
@@ -341,6 +395,49 @@ export const useCollectionStore = create<CollectionState>()(
 
             invalidateRetainedThumbnails: () => {
                 thumbnailPrivacyEpoch += 1;
+            },
+
+            // Called when what hide mode leaves out may have changed. `hidBefore` says whether counts
+            // hid private images before the change; it defaults to now, as for a mask change. Blur
+            // mode counts every image, so a change with blur on both sides leaves counts alone.
+            // Otherwise every read already running (rows, ordinary counts, smart counts) counted under
+            // the old scope, so none of them publishes: a refresh in flight starts again, or the
+            // caller's next refresh replaces it. The superseded smart reads give up their pending
+            // badges. In hide mode no count read under the old scope stays on screen meanwhile.
+            invalidatePrivacyScopedCounts: (hidBefore) => {
+                const hidesNow = countsHidePrivateImages(readCountPrivacy());
+                if (!hidesNow && !(hidBefore ?? hidesNow)) return;
+                invalidateCollectionRefreshes();
+                pendingOrdinaryCounts = null;
+                const supersededSmartIds = [...smartCountRunsByCollection.keys()];
+                smartCountRunId += 1;
+                smartCountRunsByCollection.clear();
+                set((state) => {
+                    const smartSummaryPendingIds = { ...state.smartSummaryPendingIds };
+                    supersededSmartIds.forEach((id) => delete smartSummaryPendingIds[id]);
+                    if (!hidesNow) return { smartSummaryPendingIds };
+                    return {
+                        smartSummaryPendingIds,
+                        collections: state.collections.map((collection) =>
+                            collection.filters
+                                ? { ...collection, count: undefined }
+                                : { ...collection, count: undefined, countState: 'pending' }
+                        ),
+                    };
+                });
+            },
+
+            // Reads the hide-mode counts again without touching rows or thumbnails, so a caller can
+            // count right after the privacy mask index changed, before its thumbnail caches are rebuilt.
+            refreshPrivacyScopedCounts: () => {
+                if (!get().isLoaded || !countsHidePrivateImages(readCountPrivacy())) return;
+                if (get().collections.some((collection) => !collection.filters)) {
+                    pendingOrdinaryCounts = { generation: initializationGeneration, revision: collectionRefreshRunId };
+                    void get().refreshPendingOrdinaryCounts();
+                }
+                void get().refreshSmartCounts({ includeArchived: false, includeThumbnails: false });
+                const onDemand = onDemandSmartRefresh(get().collections, { includeThumbnails: false });
+                if (onDemand) void get().refreshSmartCounts(onDemand);
             },
 
             refreshPendingOrdinaryCounts: async () => {
@@ -421,6 +518,7 @@ export const useCollectionStore = create<CollectionState>()(
                             try {
                                 cols = await getAllCollectionsWithStats({
                                     includeThumbnails: options.includeThumbnails,
+                                    privacy: readCountPrivacy(),
                                     ...(deferCounts
                                         ? { includeCounts: false }
                                         : {
@@ -471,6 +569,10 @@ export const useCollectionStore = create<CollectionState>()(
                             // Lazily fetch visible smart counts in the background.
                             if (options.scheduleSmartRefresh !== false) {
                                 void get().refreshSmartCounts({ includeArchived: false, delayMs: 500, markPending: true });
+                                const onDemand = countsHidePrivateImages(readCountPrivacy())
+                                    ? onDemandSmartRefresh(get().collections, { delayMs: 500 })
+                                    : null;
+                                if (onDemand) void get().refreshSmartCounts(onDemand);
                             }
                             return;
                         }
@@ -617,6 +719,7 @@ export const useCollectionStore = create<CollectionState>()(
                 const shouldManagePending = includeThumbnails && options.markPending;
                 let runId = 0;
                 let smartCols: Collection[] = [];
+                if (!collectionsSnapshot) recordOnDemandSmartIds(get().collections, options);
 
                 try {
                     if (refreshGeneration !== initializationGeneration) {
@@ -643,18 +746,15 @@ export const useCollectionStore = create<CollectionState>()(
                         !isBrowserMockMode()
                     ) {
                         pendingSmartRefresh = mergeSmartRefreshes(pendingSmartRefresh, options);
+                        heldSmartRefreshes.add(pendingSmartRefresh);
                         return;
                     }
 
                     const currentCols = collectionsSnapshot ?? get().collections;
                     const allowedIds = options.collectionIds ? new Set(options.collectionIds) : null;
-                    const eligibleSmartCols = currentCols.filter(
-                        (c) =>
-                            !!c.filters &&
-                            (!!collectionsSnapshot || options.includeArchived || !c.isArchived) &&
-                            (!allowedIds || allowedIds.has(c.id)) &&
-                            (options.includePromptSearch || shouldAutoRefreshSmartCollectionSummary(c))
-                    );
+                    // A snapshot names its collections, archived or not.
+                    const countOptions = collectionsSnapshot ? { ...options, includeArchived: true } : options;
+                    const eligibleSmartCols = currentCols.filter((c) => requestsSmartCount(c, countOptions, allowedIds));
 
                     if (eligibleSmartCols.length === 0) return;
 
@@ -706,12 +806,16 @@ export const useCollectionStore = create<CollectionState>()(
                     // still applies each result on its own, with the same supersede checks.
                     throwIfInvokeAborted(options.signal);
                     const dueCols = smartCols.filter((collection) => isRunCurrent(collection.id));
+                    const privacy = readCountPrivacy();
+                    // The cache holds the unfiltered count, so a hide-mode count is never written to it.
+                    const cacheCounts = !countsHidePrivateImages(privacy);
                     const summaries =
                         dueCols.length > 0
                             ? await getSmartCollectionSummaries(dueCols, {
                                   includeThumbnails,
                                   signal: options.signal,
                                   isCurrent: isRunCurrent,
+                                  privacy,
                               })
                             : {};
 
@@ -725,9 +829,9 @@ export const useCollectionStore = create<CollectionState>()(
 
                         if (summary) {
                             const countUpdatedAt = smartCol.updatedAt ?? smartCol.createdAt;
-                            if (options.signal) {
+                            if (cacheCounts && options.signal) {
                                 await cacheSmartCollectionCount(smartCol.id, summary.count, countUpdatedAt, options.signal);
-                            } else {
+                            } else if (cacheCounts) {
                                 await cacheSmartCollectionCount(smartCol.id, summary.count, countUpdatedAt);
                             }
                             throwIfInvokeAborted(options.signal);
@@ -846,6 +950,7 @@ export const useCollectionStore = create<CollectionState>()(
                 thumbnailRefreshRunId += 1;
                 smartCountRunId += 1;
                 smartCountRunsByCollection.clear();
+                onDemandSmartIds.clear();
                 initializationGeneration += 1;
                 set({
                     initializationError: false,
@@ -962,3 +1067,16 @@ export const useCollectionStore = create<CollectionState>()(
         { name: 'CollectionStore' }
     )
 );
+
+// Turning hide mode on or off changes which images the counts include, so they are read again.
+// Going back to blur brings the cached smart counts back with the refreshed rows. Settings that
+// are not loaded yet decide nothing; the load itself is a change and is handled here.
+const hidesPrivateImages = (state: ReturnType<typeof useSettingsStore.getState>) =>
+    countsHidePrivateImages({ privacyEnabled: state.privacyEnabled, maskingMode: state.settings.maskingMode });
+
+useSettingsStore.subscribe((state, previous) => {
+    if (!state.isLoaded || hidesPrivateImages(state) === hidesPrivateImages(previous)) return;
+    const collections = useCollectionStore.getState();
+    collections.invalidatePrivacyScopedCounts(hidesPrivateImages(previous));
+    if (collections.isLoaded) void collections.refreshCollections();
+});

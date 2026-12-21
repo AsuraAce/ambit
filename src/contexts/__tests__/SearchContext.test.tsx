@@ -51,6 +51,8 @@ const mocks = vi.hoisted(() => ({
     shouldPrefetchResultPages: vi.fn(),
     refreshSmartCounts: vi.fn(),
     invalidateRetainedThumbnails: vi.fn(),
+    invalidatePrivacyScopedCounts: vi.fn(),
+    refreshPrivacyScopedCounts: vi.fn(),
     collectionsFailed: { current: false },
 }));
 
@@ -114,7 +116,13 @@ vi.mock('../../stores/collectionStore', () => ({
     useCollectionStore: Object.assign(
         (selector: (state: { refreshSmartCounts: typeof mocks.refreshSmartCounts; initializationError: boolean }) => unknown) =>
             selector({ refreshSmartCounts: mocks.refreshSmartCounts, initializationError: mocks.collectionsFailed.current }),
-        { getState: () => ({ invalidateRetainedThumbnails: mocks.invalidateRetainedThumbnails }) }
+        {
+            getState: () => ({
+                invalidateRetainedThumbnails: mocks.invalidateRetainedThumbnails,
+                invalidatePrivacyScopedCounts: mocks.invalidatePrivacyScopedCounts,
+                refreshPrivacyScopedCounts: mocks.refreshPrivacyScopedCounts,
+            }),
+        }
     ),
 }));
 vi.mock('../../utils/imageQueryCache', async (importOriginal) => ({
@@ -1749,6 +1757,12 @@ describe('SearchProvider', () => {
 
         await waitFor(() => expect(mocks.rebuildThumbnailFacetCache).toHaveBeenCalledOnce());
         expect(useSettingsStore.getState().privacyMaskIndexStatus).toBe('pending');
+        // Counts are dropped and read again under the new mask before the slow thumbnail rebuild ends (#573).
+        expect(mocks.invalidatePrivacyScopedCounts).toHaveBeenCalledOnce();
+        expect(mocks.refreshPrivacyScopedCounts).toHaveBeenCalledOnce();
+        expect(mocks.invalidatePrivacyScopedCounts.mock.invocationCallOrder[0]).toBeLessThan(
+            mocks.refreshPrivacyScopedCounts.mock.invocationCallOrder[0]
+        );
         await act(async () => resolveRebuild?.());
         await waitFor(() => expect(useSettingsStore.getState().privacyMaskIndexStatus).toBe('ready'));
         expect(mocks.refreshPrivacyMaskIndex).toHaveBeenCalledWith(['face']);
