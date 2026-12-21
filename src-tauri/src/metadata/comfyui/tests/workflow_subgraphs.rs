@@ -1102,3 +1102,86 @@ fn large_subgraph_output_link_list_is_scanned_once() {
     // Unoptimised test builds included; a scan per link takes far longer.
     assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
 }
+
+#[test]
+fn subgraph_instances_and_definitions_keep_their_own_output_slots() {
+    let definition = |id: &str, outputs: Value| {
+        json!({
+            "id": id,
+            "inputNode": { "id": -10 },
+            "outputNode": { "id": -20 },
+            "inputs": [],
+            "outputs": outputs,
+            "nodes": [{ "id": 1, "type": "A" }],
+            "links": [boundary_link(json!(5), 0)]
+        })
+    };
+    // Both definitions use link id 5, for different outputs.
+    let workflow = json!({
+        "nodes": [
+            { "id": 10, "type": "second" },
+            { "id": 11, "type": "second" },
+            { "id": 12, "type": "first" },
+            { "id": 100, "type": "PreviewImage" },
+            { "id": 101, "type": "PreviewImage" },
+            { "id": 102, "type": "PreviewImage" }
+        ],
+        "links": [
+            [1, 10, 1, 100, 0, "IMAGE"],
+            [2, 11, 1, 101, 0, "IMAGE"],
+            [3, 12, 0, 102, 0, "IMAGE"]
+        ],
+        "definitions": { "subgraphs": [
+            definition("second", json!([{ "linkIds": [] }, { "linkIds": [5] }])),
+            definition("first", json!([{ "linkIds": [5] }, { "linkIds": [] }]))
+        ] }
+    });
+
+    let mut wires = normalize_workflow(&workflow)
+        .expect("workflow normalizes")
+        .edges
+        .into_iter()
+        .map(|edge| (edge.source_id, edge.target_id))
+        .collect::<Vec<_>>();
+    wires.sort();
+
+    assert_eq!(
+        wires,
+        [("10:1", "100"), ("11:1", "101"), ("12:1", "102")]
+            .map(|(source, target)| (source.to_string(), target.to_string()))
+    );
+}
+
+// The slots are read once per definition, however many instances it has. More
+// links than the edge budget allows, so no instance expands.
+#[test]
+fn subgraph_output_slots_are_read_once_for_many_instances() {
+    let link_ids = (0..60_000).collect::<Vec<_>>();
+    let links = (0..60_000)
+        .map(|_| boundary_link(json!(0), 0))
+        .collect::<Vec<_>>();
+    let nodes = (1..=200)
+        .map(|id| json!({ "id": id, "type": "wide" }))
+        .collect::<Vec<_>>();
+    let workflow = json!({
+        "nodes": nodes,
+        "definitions": { "subgraphs": [{
+            "id": "wide",
+            "inputNode": { "id": -10 },
+            "outputNode": { "id": -20 },
+            "outputs": [{ "linkIds": link_ids }],
+            "nodes": [],
+            "links": links
+        }] }
+    });
+
+    let started = Instant::now();
+    let normalized = normalize_workflow(&workflow).expect("workflow normalizes");
+    let elapsed = started.elapsed();
+    eprintln!("normalizing took {elapsed:?}");
+
+    assert_eq!(normalized.nodes.len(), 200);
+    assert!(normalized.edges.is_empty());
+    // Unoptimised test builds included; reading per instance takes far longer.
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+}

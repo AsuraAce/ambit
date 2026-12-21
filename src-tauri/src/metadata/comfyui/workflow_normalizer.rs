@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use super::graph::compare_node_ids;
@@ -289,7 +290,7 @@ impl<'a> BorrowedId<'a> {
     }
 }
 
-/// The first output slot listing each link id that a container's output
+/// The first output slot listing each link id that a definition's output
 /// boundary links ask about. Only those ids are kept, so the map grows with the
 /// saved links and not with the length of `linkIds`.
 struct OutputSlots<'a>(HashMap<OutputLinkKey<'a>, Option<usize>>);
@@ -331,6 +332,19 @@ impl<'a> OutputSlots<'a> {
             .filter_map(|key| self.0.get(&key).copied().flatten())
             .min()
     }
+}
+
+/// A subgraph definition, with its output slots read once for all instances.
+struct Definition<'a> {
+    value: &'a Value,
+    output_slots: OnceCell<OutputSlots<'a>>,
+}
+
+/// What `flatten_container` needs when the container is a subgraph definition.
+struct Boundary<'d, 'a> {
+    input_id: String,
+    output_id: String,
+    output_slots: &'d OnceCell<OutputSlots<'a>>,
 }
 
 struct BorrowedWorkflowEdge<'a> {
@@ -430,7 +444,13 @@ fn normalize_workflow_with_limits(
         .map(|subgraphs| {
             subgraphs
                 .iter()
-                .filter_map(|definition| value_id(definition.get("id")?).map(|id| (id, definition)))
+                .filter_map(|value| {
+                    let definition = Definition {
+                        value,
+                        output_slots: OnceCell::new(),
+                    };
+                    value_id(value.get("id")?).map(|id| (id, definition))
+                })
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
@@ -445,11 +465,11 @@ fn normalize_workflow_with_limits(
     })
 }
 
-fn flatten_container(
-    container: &Value,
-    definitions: &HashMap<String, &Value>,
+fn flatten_container<'a>(
+    container: &'a Value,
+    definitions: &HashMap<String, Definition<'a>>,
     prefix: &str,
-    boundary_ids: Option<(String, String)>,
+    boundary: Option<Boundary<'_, 'a>>,
     stack: &mut Vec<String>,
     depth: usize,
     budget: &mut ExpansionBudget,
@@ -475,20 +495,25 @@ fn flatten_container(
         nodes.insert(namespaced_id, node);
     }
 
-    let (input_id, output_id) = boundary_ids
-        .map(|(input, output)| (Some(input), Some(output)))
-        .unwrap_or((None, None));
+    let (input_id, output_id, output_slots) = boundary
+        .map(|boundary| {
+            (
+                Some(boundary.input_id),
+                Some(boundary.output_id),
+                Some(boundary.output_slots),
+            )
+        })
+        .unwrap_or_default();
     let mut edges = Vec::new();
     if let Some(raw_edges) = container.get("links").and_then(Value::as_array) {
-        // Built at the first link that needs it; most containers have none.
-        let mut output_slots = None;
         for raw_edge in raw_edges {
             let Some(raw_edge) = parse_borrowed_edge(raw_edge).or_else(|| {
                 let output_id = output_id.as_deref()?;
                 let link_id = output_boundary_link_id(raw_edge, output_id)?;
                 let outputs = container.get("outputs")?;
-                let output_slot = output_slots
-                    .get_or_insert_with(|| OutputSlots::new(raw_edges, output_id, outputs))
+                // Built at the first link that needs it; most definitions have none.
+                let output_slot = output_slots?
+                    .get_or_init(|| OutputSlots::new(raw_edges, output_id, outputs))
                     .get(link_id)?;
                 parse_borrowed_output_boundary_edge(raw_edge, link_id, output_slot)
             }) else {
@@ -577,7 +602,11 @@ fn flatten_container(
             block_instance_inputs(&mut edges, &instance_id);
             continue;
         }
-        let Some(definition) = definitions.get(definition_id) else {
+        let Some(Definition {
+            value: definition,
+            output_slots,
+        }) = definitions.get(definition_id)
+        else {
             block_instance_inputs(&mut edges, &instance_id);
             continue;
         };
@@ -603,7 +632,11 @@ fn flatten_container(
             definition,
             definitions,
             &instance_id,
-            Some((definition_input_id, definition_output_id)),
+            Some(Boundary {
+                input_id: definition_input_id,
+                output_id: definition_output_id,
+                output_slots,
+            }),
             stack,
             depth + 1,
             budget,
