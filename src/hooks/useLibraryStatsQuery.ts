@@ -24,7 +24,13 @@ import {
 import { useDebouncedSideQueryFilters } from './useDebouncedSideQueryFilters';
 import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
-import { getInvokeOwnerQueryScopeKey, previousQueryMatchesInvokeScope } from '../utils/invokeOwnerQueryScope';
+import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
+import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
+
+// Privacy enabled, masking mode and masked keywords start at these indexes of each stats key.
+const FACETS_KEY_PRIVACY_AT = 5;
+const STATS_SUMMARY_KEY_PRIVACY_AT = 4;
+const VALID_NAMES_KEY_PRIVACY_AT = 4;
 
 interface UseLibraryStatsQueryProps {
     filters: FilterState;
@@ -121,10 +127,12 @@ export const useLibraryStatsQuery = ({
     const invokeOwnerScopeKey = useInvokeOwnerScopeStore((state) =>
         getInvokeOwnerQueryScopeKey(settings.invokeAiPath, state.ownerScopeState)
     );
-    const retainWithinOwnerScope = <T>(
-        previousData: T | undefined,
-        previousQuery: { queryKey: readonly unknown[] } | undefined
-    ): T | undefined => (previousQueryMatchesInvokeScope(previousQuery?.queryKey, invokeOwnerScopeKey) ? previousData : undefined);
+    // Filter and search changes keep the last result, so the panel does not flicker. A privacy or owner-scope
+    // change reads as loading instead: the old names and counts may come from images the new rules hide.
+    const retainWithinPrivacyScope =
+        (currentKey: readonly unknown[], privacyAt: number) =>
+        <T>(previousData: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined): T | undefined =>
+            hasMatchingPrivacyScope(previousQuery?.queryKey, currentKey, privacyAt) ? previousData : undefined;
 
     // Stable reference: track the active collection scope that affects generated SQL.
     const activeCollectionId = sideQueryFilters.collectionId;
@@ -223,19 +231,20 @@ export const useLibraryStatsQuery = ({
         useBrowserMocks,
     ]);
 
+    const facetsQueryKey = [
+        'libraryStats',
+        'facets',
+        facetCacheVersion,
+        assetScope,
+        sideQueryFilters,
+        privacyEnabled,
+        settings.maskingMode,
+        effectiveMaskedKeywords,
+        smartFilterHash,
+        invokeOwnerScopeKey,
+    ] as const;
     const facetsQuery = useQuery({
-        queryKey: [
-            'libraryStats',
-            'facets',
-            facetCacheVersion,
-            assetScope,
-            sideQueryFilters,
-            privacyEnabled,
-            settings.maskingMode,
-            effectiveMaskedKeywords,
-            smartFilterHash,
-            invokeOwnerScopeKey,
-        ],
+        queryKey: facetsQueryKey,
         queryFn: async () => {
             if (useBrowserMocks) {
                 return getBrowserMockFacets(sideQueryFilters);
@@ -248,25 +257,26 @@ export const useLibraryStatsQuery = ({
                 scopedCountOverrides,
             });
         },
-        placeholderData: retainWithinOwnerScope,
+        placeholderData: retainWithinPrivacyScope(facetsQueryKey, FACETS_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded && !isOwnerCacheRepairing,
     });
     // A held facet scan with nothing to show yet reads as loading, never as empty lists.
     const isFacetsHeld = isOwnerCacheRepairing && facetsQuery.data === undefined;
 
+    const statsSummaryQueryKey = [
+        'libraryStats',
+        'summary',
+        facetCacheVersion,
+        sideQueryFilters,
+        privacyEnabled,
+        settings.maskingMode,
+        effectiveMaskedKeywords,
+        smartFilterHash,
+        invokeOwnerScopeKey,
+    ] as const;
     const statsSummaryQuery = useQuery({
-        queryKey: [
-            'libraryStats',
-            'summary',
-            facetCacheVersion,
-            sideQueryFilters,
-            privacyEnabled,
-            settings.maskingMode,
-            effectiveMaskedKeywords,
-            smartFilterHash,
-            invokeOwnerScopeKey,
-        ],
+        queryKey: statsSummaryQueryKey,
         queryFn: async () => {
             if (useBrowserMocks) {
                 return getBrowserMockStatsSummary(sideQueryFilters);
@@ -275,7 +285,7 @@ export const useLibraryStatsQuery = ({
             const { where, params, collectionId, loraName } = queryInput!;
             return getLibraryStatsSummary(where, params, collectionId, loraName);
         },
-        placeholderData: retainWithinOwnerScope,
+        placeholderData: retainWithinPrivacyScope(statsSummaryQueryKey, STATS_SUMMARY_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded && !isOwnerCacheRepairing,
     });
@@ -310,19 +320,20 @@ export const useLibraryStatsQuery = ({
         };
     }, [keywordStatsEnabled, keywordStatsQueryKey, queryClient]);
 
+    const validNamesQueryKey = [
+        'libraryStats',
+        'validNames',
+        facetCacheVersion,
+        sideQueryFilters,
+        privacyEnabled,
+        settings.maskingMode,
+        effectiveMaskedKeywords,
+        smartFilterHash,
+        validFacetsEnabled,
+        invokeOwnerScopeKey,
+    ] as const;
     const validNamesQuery = useQuery({
-        queryKey: [
-            'libraryStats',
-            'validNames',
-            facetCacheVersion,
-            sideQueryFilters,
-            privacyEnabled,
-            settings.maskingMode,
-            effectiveMaskedKeywords,
-            smartFilterHash,
-            validFacetsEnabled,
-            invokeOwnerScopeKey,
-        ],
+        queryKey: validNamesQueryKey,
         queryFn: async () => {
             if (useBrowserMocks) {
                 return fetchValidFacets ? getBrowserMockValidFacetNames(sideQueryFilters) : null;
@@ -367,7 +378,7 @@ export const useLibraryStatsQuery = ({
 
             return finalValidNames;
         },
-        placeholderData: retainWithinOwnerScope,
+        placeholderData: retainWithinPrivacyScope(validNamesQueryKey, VALID_NAMES_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded,
     });
@@ -392,7 +403,7 @@ export const useLibraryStatsQuery = ({
                 keywordStats: await getKeywordStats(where, params, collectionId, loraName, signal),
             };
         },
-        placeholderData: retainWithinOwnerScope,
+        // No placeholder: keyword stats show only a result whose semantic key, privacy scope included, is current.
         staleTime: 1000 * 60 * 5,
         enabled:
             keywordStatsEnabled &&
