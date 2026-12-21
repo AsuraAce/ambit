@@ -101,6 +101,9 @@ const getTraversalIssueTitle = (reason: string) => {
     }
 };
 
+/** What kind of error it was, for logs: messages here can name the file, its folder or quote the workflow. */
+const errorKind = (error: unknown) => (error instanceof Error ? error.name : typeof error);
+
 const workflowNodeElementId = (nodeId: string | number) => `workflow-node-${String(nodeId)}`;
 
 const WorkflowOutputAnchors: React.FC<{
@@ -1056,16 +1059,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                 setIsLoading(true);
                 hasAttempted.current = image.id;
                 try {
-                    console.log('[Workflow] Lazy loading for:', image.filename);
                     const result = await scanImageWorkflow(image.id);
 
                     const isValidWorkflow = result && isWorkflowGraph(result);
-
-                    console.log(
-                        '[Workflow] Scan result:',
-                        isValidWorkflow ? 'Found VALID workflow' : 'No valid graph found',
-                        result?.substring(0, 100)
-                    );
 
                     if (isValidWorkflow) {
                         setLocalWorkflow(result);
@@ -1074,11 +1070,10 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
                         onWorkflowLoaded?.(result);
                     } else {
                         // No workflow found - persist this so we hide the tab next time
-                        console.log('[Workflow] No workflow found (or invalid graph), setting hasWorkflowHint=false for:', image.id);
                         if (!refuseWriteDuringOwnerSwitch()) await updateImageWorkflowHint(image.id, false);
                     }
                 } catch (e) {
-                    console.error('[Workflow] Failed lazy loading', e);
+                    console.error('[Workflow] Failed lazy loading:', errorKind(e));
                 } finally {
                     setIsLoading(false);
                 }
@@ -1111,10 +1106,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, onW
             if (filePath) {
                 const { writeTextFile } = await import('@tauri-apps/plugin-fs');
                 await writeTextFile(filePath, wf);
-                console.log('[Workflow] Saved to', filePath);
             }
         } catch (e) {
-            console.error('Failed to download workflow', e);
+            console.error('[Workflow] Failed to download:', errorKind(e));
         }
     };
 
