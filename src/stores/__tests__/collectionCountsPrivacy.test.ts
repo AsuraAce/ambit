@@ -77,6 +77,8 @@ describe('collection counts follow the privacy scope', () => {
         vi.clearAllMocks();
         setPrivacy(BLUR);
         useCollectionStore.setState(useCollectionStore.getInitialState(), true);
+        // Also drops reads still running from the previous test and the collections it counted on demand.
+        useCollectionStore.getState().invalidateInitialization();
         repo.getAllCollectionsWithStats.mockResolvedValue([]);
         repo.getOrdinaryCollectionCounts.mockResolvedValue(new Map());
         repo.getSmartCollectionSummaries.mockResolvedValue({ smart: { count: 3, thumbnailSourceKind: 'dynamic' } });
@@ -230,5 +232,103 @@ describe('collection counts follow the privacy scope', () => {
         useCollectionStore.getState().invalidatePrivacyScopedCounts();
 
         expect(useCollectionStore.getState().collections.map((row) => row.count)).toEqual([5, 16]);
+    });
+
+    it('lets a blur-mode ordinary count read finish when the privacy mask changes', async () => {
+        useCollectionStore.setState({ collections: [ordinary(3)], isLoaded: true, hasOpenedGallery: true, ordinaryCountsReady: true });
+        const read = deferred<Map<string, number>>();
+        repo.getOrdinaryCollectionCounts.mockReturnValueOnce(read.promise);
+        repo.getAllCollectionsWithStats.mockImplementation(async (options: { readCounts?: () => Promise<Map<string, number>> }) => {
+            const counts = await options.readCounts?.();
+            return [ordinary(counts?.get('ordinary') ?? 0)];
+        });
+
+        const running = useCollectionStore.getState().refreshCollections(false, { scheduleSmartRefresh: false });
+        await waitFor(() => expect(repo.getOrdinaryCollectionCounts).toHaveBeenCalledTimes(1));
+        // Blur mode counts masked images too, so the mask change does not touch this count.
+        useCollectionStore.getState().invalidatePrivacyScopedCounts();
+        read.resolve(new Map([['ordinary', 4]]));
+        await running;
+
+        expect(useCollectionStore.getState().collections[0]).toMatchObject({ count: 4, countState: 'ready' });
+    });
+
+    describe('smart collections counted only on demand (archived, or unpinned prompt search)', () => {
+        const archived = (count?: number): Collection => ({ ...smart(count), isArchived: true });
+        // What CollectionList asks for when the owner selects a smart collection.
+        const selectionRefresh = { collectionIds: ['smart'], includeArchived: true, includePromptSearch: true, markPending: true };
+        const settled = { timeout: 3000 };
+
+        beforeEach(() => {
+            useCollectionStore.setState({ isLoaded: true, hasOpenedGallery: true, ordinaryCountsReady: true });
+            // Hide-mode rows never carry the cached, unfiltered smart count.
+            repo.getAllCollectionsWithStats.mockImplementation(async (options: { privacy?: typeof HIDE }) =>
+                options.privacy?.maskingMode === 'hide' ? [archived()] : [archived(5)]
+            );
+        });
+
+        it('counts the selected collection again under hide mode when hide turns on while its read is running', async () => {
+            const blurRead = deferred<Record<string, { count: number; thumbnailSourceKind: 'dynamic' }>>();
+            repo.getSmartCollectionSummaries.mockReturnValueOnce(blurRead.promise);
+            useCollectionStore.setState({ collections: [archived(5)] });
+
+            const running = useCollectionStore.getState().refreshSmartCounts(selectionRefresh);
+            await waitFor(() => expect(repo.getSmartCollectionSummaries).toHaveBeenCalledTimes(1));
+            setPrivacy(HIDE);
+            blurRead.resolve({ smart: { count: 5, thumbnailSourceKind: 'dynamic' } });
+            await running;
+
+            await waitFor(() => expect(useCollectionStore.getState().collections[0].count).toBe(3), settled);
+            expect(useCollectionStore.getState().smartSummaryPendingIds).toEqual({});
+            expect(repo.getSmartCollectionSummaries).toHaveBeenLastCalledWith(
+                [expect.objectContaining({ id: 'smart' })],
+                expect.objectContaining({ privacy: HIDE })
+            );
+        });
+
+        it('counts the selected collection again when the privacy mask changes while its read is running', async () => {
+            setPrivacy(HIDE);
+            const oldMaskRead = deferred<Record<string, { count: number; thumbnailSourceKind: 'dynamic' }>>();
+            repo.getSmartCollectionSummaries.mockReturnValueOnce(oldMaskRead.promise);
+            useCollectionStore.setState({ collections: [archived()] });
+
+            const running = useCollectionStore.getState().refreshSmartCounts(selectionRefresh);
+            await waitFor(() => expect(repo.getSmartCollectionSummaries).toHaveBeenCalledTimes(1));
+            useCollectionStore.getState().invalidatePrivacyScopedCounts();
+            useCollectionStore.getState().refreshPrivacyScopedCounts();
+            oldMaskRead.resolve({ smart: { count: 4, thumbnailSourceKind: 'dynamic' } });
+            await running;
+
+            await waitFor(() => expect(useCollectionStore.getState().collections[0].count).toBe(3), settled);
+            expect(useCollectionStore.getState().smartSummaryPendingIds).toEqual({});
+            expect(repo.getSmartCollectionSummaries).toHaveBeenCalledTimes(2);
+        });
+
+        it('keeps counting an opened collection when hide-mode rows are read again', async () => {
+            setPrivacy(HIDE);
+            useCollectionStore.setState({ collections: [archived()] });
+            await useCollectionStore.getState().refreshSmartCounts(selectionRefresh);
+            // Turning hide on also refreshed the rows; its recount may be the read that publishes.
+            await waitFor(() => expect(useCollectionStore.getState().collections[0].count).toBe(3), settled);
+            repo.getSmartCollectionSummaries.mockResolvedValue({ smart: { count: 2, thumbnailSourceKind: 'dynamic' } });
+
+            // An import or a repair reads the rows again; hide-mode rows carry no smart count.
+            await useCollectionStore.getState().refreshCollections();
+
+            await waitFor(() => expect(useCollectionStore.getState().collections[0].count).toBe(2), settled);
+        });
+
+        it('leaves an unopened unpinned prompt-search collection uncounted in hide mode', async () => {
+            setPrivacy(HIDE);
+            const promptSearch: Collection = { ...smart(), filters: createDefaultFilters({ searchQuery: 'portrait' }) };
+            repo.getAllCollectionsWithStats.mockResolvedValue([promptSearch]);
+            useCollectionStore.setState({ collections: [promptSearch] });
+
+            await useCollectionStore.getState().refreshCollections();
+            await new Promise((resolve) => setTimeout(resolve, 700));
+
+            expect(repo.getSmartCollectionSummaries).not.toHaveBeenCalled();
+            expect(useCollectionStore.getState().collections[0].count).toBeUndefined();
+        });
     });
 });
