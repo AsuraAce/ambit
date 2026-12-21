@@ -12,7 +12,8 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { isKnownInvokeImageAsset } from '../utils/invokeImageSource';
 import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import { isInvokeOwnerScopeAdmitted, useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
-import { getInvokeOwnerQueryScopeKey, previousQueryMatchesInvokeScope } from '../utils/invokeOwnerQueryScope';
+import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
+import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
 
 const EMPTY_PARAMETER_RANGES: ParameterRanges = {
     steps: null,
@@ -50,27 +51,28 @@ export function useParameterRangesQuery(filters: FilterState) {
     const searchQueryKey = sideQueryFilters.searchQuery.trim();
     const effectiveMaskedKeywords = getEffectiveMaskedKeywords(settings);
 
+    // Refetch when filters or context changes (exclude sampler/genType to reduce rerenders)
+    const queryKey = [
+        'parameterRanges',
+        sideQueryFilters.collectionId,
+        searchQueryKey,
+        sideQueryFilters.dateRange,
+        sideQueryFilters.dateFrom,
+        sideQueryFilters.dateTo,
+        sideQueryFilters.models,
+        sideQueryFilters.tools,
+        sideQueryFilters.loras,
+        sideQueryFilters.showInvokeImageAssets,
+        facetCacheVersion,
+        // Intentionally EXCLUDE samplers and generationTypes from query key
+        // so selecting them doesn't cause a refetch (Disjunctive)
+        privacyEnabled,
+        settings.maskingMode,
+        effectiveMaskedKeywords,
+        invokeOwnerScopeKey,
+    ] as const;
     const query = useQuery<ParameterRanges>({
-        // Refetch when filters or context changes (exclude sampler/genType to reduce rerenders)
-        queryKey: [
-            'parameterRanges',
-            sideQueryFilters.collectionId,
-            searchQueryKey,
-            sideQueryFilters.dateRange,
-            sideQueryFilters.dateFrom,
-            sideQueryFilters.dateTo,
-            sideQueryFilters.models,
-            sideQueryFilters.tools,
-            sideQueryFilters.loras,
-            sideQueryFilters.showInvokeImageAssets,
-            facetCacheVersion,
-            // Intentionally EXCLUDE samplers and generationTypes from query key
-            // so selecting them doesn't cause a refetch (Disjunctive)
-            settings.maskingMode,
-            effectiveMaskedKeywords,
-            privacyEnabled,
-            invokeOwnerScopeKey,
-        ],
+        queryKey,
         queryFn: async () => {
             if (browserMockMode) {
                 const images = getBrowserMockImages().filter(
@@ -113,8 +115,10 @@ export function useParameterRangesQuery(filters: FilterState) {
         enabled: invokeQueriesAdmitted && !privacyBlocked,
         staleTime: 5 * 60 * 1000, // 5 minutes
         gcTime: 30 * 60 * 1000, // 30 minutes cache
+        // Filter changes keep the last names; a privacy or owner-scope change reads as loading, because the
+        // old sampler, ControlNet and IP-Adapter names may come from images the new rules hide.
         placeholderData: (previousData, previousQuery) =>
-            previousQueryMatchesInvokeScope(previousQuery?.queryKey, invokeOwnerScopeKey) ? previousData : undefined,
+            hasMatchingPrivacyScope(previousQuery?.queryKey, queryKey, 11) ? previousData : undefined,
     });
 
     return privacyBlocked || !invokeQueriesAdmitted ? { ...query, data: EMPTY_PARAMETER_RANGES } : query;
