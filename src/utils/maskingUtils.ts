@@ -5,6 +5,13 @@ const EMPTY_MASKED_KEYWORDS: string[] = [];
 export const getEffectiveMaskedKeywords = (settings: Pick<AppSettings, 'promptMaskingEnabled' | 'maskedKeywords'>): string[] =>
     settings.promptMaskingEnabled === false ? EMPTY_MASKED_KEYWORDS : settings.maskedKeywords;
 
+/** The effective masked keywords in the form privacy query scopes compare: trimmed, lowercased, sorted, no blanks. */
+export const getPrivacyScopeMaskedKeywords = (settings: Pick<AppSettings, 'promptMaskingEnabled' | 'maskedKeywords'>): string[] =>
+    getEffectiveMaskedKeywords(settings)
+        .map((keyword) => keyword.trim().toLowerCase())
+        .filter(Boolean)
+        .sort();
+
 /**
  * Determines if an image should be masked (blurred/hidden) based on:
  * 1. Global Privacy Switch
