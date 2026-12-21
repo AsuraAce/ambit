@@ -1,8 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
+import { useSearch } from '../../../contexts/SearchContext';
 import { getBrowserMockFacets } from '../../../services/browserMockData';
 import { getFacets } from '../../../services/db/searchRepo';
 import { isBrowserMockMode } from '../../../services/runtime';
+import { useInvokeOwnerScopeStore } from '../../../stores/invokeOwnerScopeStore';
 import { useLibraryStore } from '../../../stores/libraryStore';
+import { useSettingsStore } from '../../../stores/settingsStore';
+import { createDefaultFilters } from '../../../utils/filterState';
+import { getInvokeOwnerQueryScopeKey } from '../../../utils/invokeOwnerQueryScope';
+import { getEffectiveMaskedKeywords } from '../../../utils/maskingUtils';
+import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
+
+const NO_MODEL_OPTIONS: string[] = [];
 
 const normalizeModelOptions = (values: readonly string[]): string[] => {
     const unique = new Map<string, string>();
@@ -16,19 +25,50 @@ const normalizeModelOptions = (values: readonly string[]): string[] => {
 
     return Array.from(unique.values()).sort((left, right) => left.localeCompare(right));
 };
+
+/**
+ * Checkpoint names the model editor suggests: every name the library's visible images use, plus local model files.
+ * In privacy hide mode a name used only by hidden images is not suggested (#649). The key holds the privacy scope and
+ * the owner scope and the query keeps no placeholder, so a scope change never hands out the previous scope's names.
+ */
 export const useLibraryModelOptions = (): string[] => {
+    const settings = useSettingsStore((state) => state.settings);
+    const privacyEnabled = useSettingsStore((state) => state.privacyEnabled);
+    // Withheld while the privacy mask index or owner scope is not ready for the current rules, as the filter panel is.
+    const { privacyExposureBlocked } = useSearch();
     const facetCacheVersion = useLibraryStore((state) => state.facetCacheVersion);
+    const effectiveMaskedKeywords = getEffectiveMaskedKeywords(settings);
+    const invokeOwnerScopeKey = useInvokeOwnerScopeStore((state) =>
+        getInvokeOwnerQueryScopeKey(settings.invokeAiPath, state.ownerScopeState)
+    );
     const useBrowserMocks = isBrowserMockMode();
     const query = useQuery({
-        queryKey: ['viewer', 'model-options', facetCacheVersion, useBrowserMocks],
+        queryKey: [
+            'viewer',
+            'model-options',
+            facetCacheVersion,
+            useBrowserMocks,
+            privacyEnabled,
+            settings.maskingMode,
+            effectiveMaskedKeywords,
+            invokeOwnerScopeKey,
+        ],
         queryFn: async () => {
-            const checkpoints = useBrowserMocks
-                ? getBrowserMockFacets().checkpoints
-                : (await getFacets('', [], ['checkpoints'], { assetScope: 'all' })).checkpoints;
+            if (useBrowserMocks) return normalizeModelOptions(getBrowserMockFacets().checkpoints.map((item) => item.name));
+
+            // The library's default view: with no privacy filter this is the facet cache's own scope.
+            const { where, params } = buildSqlWhereClause(
+                createDefaultFilters(),
+                privacyEnabled,
+                settings.maskingMode,
+                effectiveMaskedKeywords
+            );
+            const { checkpoints } = await getFacets(where, params, ['checkpoints'], { assetScope: 'all' });
             return normalizeModelOptions(checkpoints.map((item) => item.name));
         },
+        enabled: !privacyExposureBlocked,
         staleTime: 1000 * 60 * 5,
     });
 
-    return query.data ?? [];
+    return privacyExposureBlocked ? NO_MODEL_OPTIONS : (query.data ?? NO_MODEL_OPTIONS);
 };
