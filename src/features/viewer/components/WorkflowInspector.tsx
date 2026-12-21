@@ -1028,6 +1028,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
         return { src, fallbackSrc: video ? undefined : image.thumbnailUrl || undefined, width: image.width, height: image.height };
     }, [image]);
     const graphButtonRef = React.useRef<HTMLButtonElement>(null);
+    const undrawableRef = React.useRef<HTMLParagraphElement>(null);
     const graphWasOpen = React.useRef(false);
 
     // The canvas is read once the user rests on an item, for the small picture, or at once when the graph is opened. Not
@@ -1062,7 +1063,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
             graphWasOpen.current = true;
         } else if (graphWasOpen.current) {
             graphWasOpen.current = false;
-            graphButtonRef.current?.focus();
+            // A clicked picture that turns out undrawable is gone: the line that says so takes the focus, and is read out.
+            (graphButtonRef.current ?? undrawableRef.current)?.focus();
         }
     }, [graphOpen]);
 
@@ -1188,9 +1190,13 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                   originalWorkflow ? ' The graph shows the whole saved workflow, so it can have more nodes.' : ''
               }`
             : `This list comes from the saved workflow${workflowGraphSource?.normalizedByBackend ? ', with its subgraphs expanded' : ''}.`;
-    // A count never stands without what it counts (#630). With subgraphs the two counts cover different levels, so only one shows.
+    // A count never stands without what it counts (#630). With subgraphs the two counts cover different levels, and a
+    // capped report holds only part of the nodes, so then only one shows.
     const listsWhatRan = isComfyUi && workflowGraphSource?.source === 'prompt';
-    const savedCount = canvasReport?.source === 'workflow' && canvasReport.subgraphs.length === 0 ? canvasReport.root.nodes.length : null;
+    const savedCount =
+        canvasReport?.source === 'workflow' && canvasReport.subgraphs.length === 0 && !canvasReport.truncated
+            ? canvasReport.root.nodes.length
+            : null;
     const nodeWord = workflowNodes.length === 1 ? 'node' : 'nodes';
     const countText =
         filteredNodes.length !== workflowNodes.length
@@ -1223,7 +1229,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                     />
                 )}
                 {isComfyUi && canvasChunks && graphUndrawable && (
-                    <p className="text-[11px] text-gray-500 dark:text-zinc-400">This file has no ComfyUI graph that Ambit can draw.</p>
+                    <p ref={undrawableRef} tabIndex={-1} className="text-[11px] text-gray-500 outline-none dark:text-zinc-400">
+                        This file has no ComfyUI graph that Ambit can draw.
+                    </p>
                 )}
 
                 {(workflowNodes.length > 0 || workflowJsonForActions) && (

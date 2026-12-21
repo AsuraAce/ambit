@@ -1344,7 +1344,7 @@ describe('WorkflowInspector display source', () => {
 
         it('does not claim that the file has no workflow', () => {
             renderRecording(galleryRow(), true);
-            const graph = screen.getByRole('button', { name: 'Open the workflow graph' });
+            const graph = screen.getByRole('button', { name: 'Open graph' });
             expect(graph.getAttribute('aria-disabled')).toBe('true');
             expect(graph.textContent).toBe('Reading the workflow…');
         });

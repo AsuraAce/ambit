@@ -13,13 +13,25 @@ const NONE: ReadonlySet<string> = new Set();
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
+interface DrawingProps {
+    report: WorkflowCanvasReport;
+    makeWorker: () => Worker;
+    /** Called when Ambit could not lay the workflow out, so there is nothing to draw. */
+    onFailed: (report: WorkflowCanvasReport) => void;
+}
+
 /** The whole top level drawn once on a canvas: a workflow can hold thousands of nodes, too many for elements. */
-const Drawing: React.FC<{ report: WorkflowCanvasReport; makeWorker: () => Worker }> = ({ report, makeWorker }) => {
+const Drawing: React.FC<DrawingProps> = ({ report, makeWorker, onFailed }) => {
     const canvasRef = React.useRef<HTMLCanvasElement>(null);
-    const model = React.useMemo(() => buildGraphModel(report.root), [report]);
+    // Without the groups' members: this runs unasked on any file the user rests on, and the picture has no use for them.
+    const model = React.useMemo(() => buildGraphModel(report.root, undefined, false), [report]);
     const saved = React.useMemo(() => (hasSavedPositions(model) ? savedPositions(model) : null), [model]);
     const tidy = useTidyPositions(model, saved === null && model.nodes.length > 0, makeWorker);
     const positions = saved ?? tidy.positions;
+    const failed = tidy.status === 'failed';
+    React.useEffect(() => {
+        if (failed) onFailed(report);
+    }, [failed, onFailed, report]);
 
     React.useLayoutEffect(() => {
         const canvas = canvasRef.current;
@@ -113,12 +125,13 @@ export const WorkflowPicture: React.FC<WorkflowPictureProps> = ({
     buttonRef,
     makeLayoutWorker = createLayoutWorker,
 }) => {
+    const [failedReport, setFailedReport] = React.useState<WorkflowCanvasReport | null>(null);
     const details = !report
         ? 'Reading the workflow…'
         : [
               plural(report.root.nodes.length, 'node'),
               report.root.groups.length > 0 ? plural(report.root.groups.length, 'group') : null,
-              report.hasSavedLayout ? null : 'laid out by Ambit',
+              failedReport === report ? 'no picture' : report.hasSavedLayout ? null : 'laid out by Ambit',
               report.truncated ? 'partly shown' : null,
           ]
               .filter(Boolean)
@@ -127,9 +140,13 @@ export const WorkflowPicture: React.FC<WorkflowPictureProps> = ({
         <button
             ref={buttonRef}
             type="button"
-            aria-label="Open the workflow graph"
+            aria-label="Open graph"
             aria-describedby="workflow-picture-details"
             aria-disabled={canOpen ? undefined : true}
+            // The image viewer closes on Space, also from a focused button.
+            onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+            }}
             onClick={() => canOpen && onOpen()}
             className={`group relative block h-[148px] w-full overflow-hidden rounded-xl border border-gray-300 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:border-white/10 ${
                 canOpen ? 'hover:border-sage-500/70 dark:hover:border-sage-500/70' : 'cursor-default'
@@ -137,7 +154,7 @@ export const WorkflowPicture: React.FC<WorkflowPictureProps> = ({
             style={{ background: 'var(--graph-canvas)' }}
         >
             <span className="absolute inset-x-3 bottom-8 top-2.5 transition-transform duration-500 ease-out group-hover:scale-[1.05] motion-reduce:transition-none motion-reduce:group-hover:scale-100">
-                {report && <Drawing report={report} makeWorker={makeLayoutWorker} />}
+                {report && <Drawing report={report} makeWorker={makeLayoutWorker} onFailed={setFailedReport} />}
             </span>
             <span className="absolute inset-x-0 bottom-0 flex h-8 items-center justify-between gap-3 px-3 text-[11px] text-zinc-400">
                 <span id="workflow-picture-details" className="truncate tabular-nums">

@@ -65,7 +65,7 @@ const makeImage = (overrides: Partial<AIImage> = {}): AIImage => ({
 });
 
 const drawable = report(level([canvasNode('1', { title: 'Sampler node' })]));
-const graphButton = () => screen.getByRole('button', { name: 'Open the workflow graph' });
+const graphButton = () => screen.getByRole('button', { name: 'Open graph' });
 const graphDialog = () => screen.queryByRole('dialog', { name: 'Workflow graph' });
 
 beforeEach(() => {
@@ -104,18 +104,55 @@ describe('WorkflowInspector graph picture', () => {
         mockInspectWorkflowCanvas.mockResolvedValue({ status: 'ok', data: saved });
         mockInspectWorkflowGraph.mockResolvedValue({ status: 'ok', data: ranReport });
         render(<WorkflowInspector image={makeImage({ originalChunks: { workflow: workflowJson, prompt: promptJson } })} />);
-        expect(await screen.findByRole('button', { name: /^API Prompt, 1 node ran · 3 in the workflow:/ })).toBeTruthy();
+        // Longer than the default wait: the canvas is read only after the rest on the image.
+        const both = { name: /^API Prompt, 1 node ran · 3 in the workflow:/ };
+        expect(await screen.findByRole('button', both, { timeout: 5000 })).toBeTruthy();
     });
 
-    // A subgraph's inner nodes are in the list but not on the graph's top level, so "40 ran · 12 in the workflow" would mislead.
-    it('leaves the saved count out for a workflow with subgraphs', async () => {
-        const saved = report(level([canvasNode('1'), canvasNode('2')]), {
-            subgraphs: [{ id: 'sub', name: 'Sub', level: level([canvasNode('3')]) }],
+    it('names one count when everything saved also ran', async () => {
+        mockInspectWorkflowGraph.mockResolvedValue({ status: 'ok', data: ranReport });
+        render(<WorkflowInspector image={makeImage({ originalChunks: { workflow: workflowJson, prompt: promptJson } })} />);
+        await waitFor(() => expect(graphButton().textContent).toContain('1 node'), { timeout: 5000 });
+        expect(screen.getByRole('button', { name: /^API Prompt, 1 node ran:/ })).toBeTruthy();
+    });
+
+    it('says that the list is an API prompt when the file saved no workflow', async () => {
+        mockInspectWorkflowGraph.mockResolvedValue({ status: 'ok', data: ranReport });
+        const image = makeImage({
+            metadata: metadataFor(GeneratorTool.COMFYUI, { hasWorkflowHint: true }),
+            originalChunks: { prompt: promptJson },
         });
+        render(<WorkflowInspector image={image} />);
+        expect(await screen.findByRole('button', { name: /^API Prompt, 1 node ran · API prompt:/ })).toBeTruthy();
+    });
+
+    // One image's chunks can be replaced in place by the full record: a slow answer for the old ones must not win.
+    it('ignores a canvas that arrives after the chunks it was read from were replaced', async () => {
+        let answerOld: (value: unknown) => void = () => {};
+        mockInspectWorkflowCanvas.mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)));
+        const view = render(<WorkflowInspector image={makeImage()} />);
+        await waitFor(() => expect(mockInspectWorkflowCanvas).toHaveBeenCalledTimes(1), { timeout: 5000 });
+
+        const fuller = JSON.stringify({ nodes: [{ id: 2, type: 'KSampler' }] });
+        view.rerender(<WorkflowInspector image={makeImage({ originalChunks: { workflow: fuller } })} />);
+        await waitFor(() => expect(graphButton().textContent).toContain('1 node'), { timeout: 5000 });
+        await act(async () => {
+            answerOld({ status: 'ok', data: report(level([canvasNode('1'), canvasNode('2'), canvasNode('3')])) });
+        });
+        expect(graphButton().textContent).toContain('1 node');
+    });
+
+    // A subgraph's inner nodes are in the list but not on the graph's top level, and a capped report holds only part of
+    // the nodes: "40 ran · 12 in the workflow" would mislead.
+    it.each([
+        ['with subgraphs', { subgraphs: [{ id: 'sub', name: 'Sub', level: level([canvasNode('3')]) }] }],
+        ['too large to read whole', { truncated: true }],
+    ])('leaves the saved count out for a workflow %s', async (_, extra) => {
+        const saved = report(level([canvasNode('1'), canvasNode('2')]), extra);
         mockInspectWorkflowCanvas.mockResolvedValue({ status: 'ok', data: saved });
         mockInspectWorkflowGraph.mockResolvedValue({ status: 'ok', data: ranReport });
         render(<WorkflowInspector image={makeImage({ originalChunks: { workflow: workflowJson, prompt: promptJson } })} />);
-        await waitFor(() => expect(graphButton().textContent).toContain('2 nodes'));
+        await waitFor(() => expect(graphButton().textContent).toContain('2 nodes'), { timeout: 5000 });
         expect(screen.getByRole('button', { name: /^API Prompt, 1 node ran:/ })).toBeTruthy();
     });
 
@@ -186,16 +223,19 @@ describe('WorkflowInspector graph picture', () => {
         vi.useFakeTimers();
         render(<WorkflowInspector image={image} />);
         await act(async () => vi.advanceTimersByTimeAsync(1000));
-        expect(screen.queryByRole('button', { name: 'Open the workflow graph' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Open graph' })).toBeNull();
         expect(mockInspectWorkflowCanvas).not.toHaveBeenCalled();
     });
 
     it('replaces the picture with a reason when the backend finds nothing it can draw', async () => {
         mockInspectWorkflowCanvas.mockResolvedValue({ status: 'ok', data: report(level([]), { source: 'none' }) });
         render(<WorkflowInspector image={makeImage()} />);
+        graphButton().focus();
         fireEvent.click(graphButton());
-        expect(await screen.findByText(/no ComfyUI graph that Ambit can draw/)).toBeTruthy();
-        expect(screen.queryByRole('button', { name: 'Open the workflow graph' })).toBeNull();
+        // The focused picture is gone: the reason takes the focus, so the keyboard keeps its place and it is read out.
+        const reason = await screen.findByText(/no ComfyUI graph that Ambit can draw/);
+        expect(document.activeElement).toBe(reason);
+        expect(screen.queryByRole('button', { name: 'Open graph' })).toBeNull();
         expect(graphDialog()).toBeNull();
         expect(useWorkflowGraphStore.getState().open).toBe(false);
     });
