@@ -138,7 +138,9 @@ export const MetadataSidebar: React.FC<MetadataSidebarProps> = ({
                 />
             ) : null}
 
-            {isGenerated && effectiveActiveTab === 'workflow' ? <WorkflowInspector key={image.id} image={image} /> : null}
+            {isGenerated && effectiveActiveTab === 'workflow' ? (
+                <WorkflowInspector key={image.id} image={image} isImageLoading={isLoading} />
+            ) : null}
         </ViewerSidebarShell>
     );
 };

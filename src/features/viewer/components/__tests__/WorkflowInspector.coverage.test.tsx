@@ -228,10 +228,9 @@ describe('WorkflowInspector', () => {
         expect(workflowMocks.scanImageWorkflow).not.toHaveBeenCalled();
         first.unmount();
 
-        const failure = new Error('scan failed');
-        workflowMocks.scanImageWorkflow.mockRejectedValueOnce(failure);
+        workflowMocks.scanImageWorkflow.mockRejectedValueOnce(new Error('scan failed'));
         render(<WorkflowInspector image={createImage({ id: 'failure.png' })} />);
-        await waitFor(() => expect(console.error).toHaveBeenCalledWith('[Workflow] Failed lazy loading', failure));
+        await waitFor(() => expect(console.error).toHaveBeenCalledWith('[Workflow] Failed lazy loading:', 'Error'));
         expect(screen.getByText(/No workflow data was found/i)).toBeTruthy();
     });
 
@@ -273,7 +272,50 @@ describe('WorkflowInspector', () => {
         expect(writeTextFile).toHaveBeenCalledTimes(1);
 
         fireEvent.click(download);
-        await waitFor(() => expect(console.error).toHaveBeenCalledWith('Failed to download workflow', expect.any(Error)));
+        await waitFor(() => expect(console.error).toHaveBeenCalledWith('[Workflow] Failed to download:', 'Error'));
+    });
+
+    // The console reaches dev tools and any log forwarding, so nothing from the file or its location may be written to it.
+    it('logs no file name, path or workflow text while loading and downloading', async () => {
+        const methods = ['log', 'info', 'warn', 'error', 'debug'] as const;
+        const spies = methods.map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+        const logged = () =>
+            spies
+                .flatMap((spy) => spy.mock.calls.flat())
+                .map((value) => (value instanceof Error ? `${value.message} ${value.stack}` : (JSON.stringify(value) ?? String(value))))
+                .join('\n');
+        const secrets = /synthetic-name|synthetic-folder|SYNTHETIC PROMPT/;
+        const path = 'C:/synthetic-folder/synthetic-name.png';
+        const image = createImage({ id: path, filename: 'synthetic-name.png' });
+        const workflow = JSON.stringify({ nodes: [{ id: 1, type: 'Prompt', inputs: { text: 'SYNTHETIC PROMPT' } }] });
+
+        // A workflow is found, and saving it to disk works and then fails with the path in the error.
+        workflowMocks.scanImageWorkflow.mockResolvedValueOnce(workflow);
+        const found = render(<WorkflowInspector image={image} />);
+        const download = await screen.findByRole('button', { name: 'Download workflow JSON' });
+        vi.mocked(save).mockResolvedValue('C:/synthetic-folder/synthetic-name_workflow.json');
+        vi.mocked(writeTextFile)
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce('failed to open file at path: C:/synthetic-folder/synthetic-name_workflow.json');
+        fireEvent.click(download);
+        await waitFor(() => expect(writeTextFile).toHaveBeenCalledTimes(1));
+        fireEvent.click(download);
+        await waitFor(() => expect(console.error).toHaveBeenCalledTimes(1));
+        found.unmount();
+
+        // No workflow is found.
+        workflowMocks.scanImageWorkflow.mockResolvedValueOnce('{"text":"SYNTHETIC PROMPT"}');
+        const missing = render(<WorkflowInspector image={image} />);
+        await waitFor(() => expect(workflowMocks.updateImageWorkflowHint).toHaveBeenCalledTimes(1));
+        missing.unmount();
+
+        // Caching the workflow fails; the database error names the file.
+        workflowMocks.scanImageWorkflow.mockResolvedValueOnce(workflow);
+        workflowMocks.updateImageWorkflow.mockRejectedValueOnce(new Error(`the asset was not found: ${path}`));
+        render(<WorkflowInspector image={image} />);
+        await waitFor(() => expect(console.error).toHaveBeenCalledTimes(2));
+
+        expect(logged()).not.toMatch(secrets);
     });
 
     it('normalizes alternate node fields, generated ids, widget arrays, and every priority tier', () => {

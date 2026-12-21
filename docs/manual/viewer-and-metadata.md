@@ -116,7 +116,7 @@ Use Workflow to inspect workflow JSON as a node graph when Ambit can parse one.
 The Workflow tab can:
 
 - lazy-load workflow data from file headers if the catalog does not already have it
-- show Full Node Graph with a node count
+- show the nodes with a count and, for ComfyUI files, a label naming the source: **API Prompt** lists only the nodes that ran, while the graph shows the whole saved workflow, so the two counts can differ
 - search nodes by title or type
 - expand nodes to inspect simple input values
 - Copy workflow JSON
