@@ -15,6 +15,9 @@ import { isInvokeOwnerScopeAdmitted, useInvokeOwnerScopeStore } from '../stores/
 import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
 import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
 
+// Privacy enabled, masking mode and masked keywords start at index 11 of the parameter-ranges key.
+const PARAMETER_RANGES_KEY_PRIVACY_AT = 11;
+
 const EMPTY_PARAMETER_RANGES: ParameterRanges = {
     steps: null,
     cfg: null,
@@ -118,7 +121,7 @@ export function useParameterRangesQuery(filters: FilterState) {
         // Filter changes keep the last names; a privacy or owner-scope change reads as loading, because the
         // old sampler, ControlNet and IP-Adapter names may come from images the new rules hide.
         placeholderData: (previousData, previousQuery) =>
-            hasMatchingPrivacyScope(previousQuery?.queryKey, queryKey, 11) ? previousData : undefined,
+            hasMatchingPrivacyScope(previousQuery?.queryKey, queryKey, PARAMETER_RANGES_KEY_PRIVACY_AT) ? previousData : undefined,
     });
 
     return privacyBlocked || !invokeQueriesAdmitted ? { ...query, data: EMPTY_PARAMETER_RANGES } : query;

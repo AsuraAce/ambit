@@ -27,6 +27,11 @@ import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
 import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
 
+// Privacy enabled, masking mode and masked keywords start at these indexes of each stats key.
+const FACETS_KEY_PRIVACY_AT = 5;
+const STATS_SUMMARY_KEY_PRIVACY_AT = 4;
+const VALID_NAMES_KEY_PRIVACY_AT = 4;
+
 interface UseLibraryStatsQueryProps {
     filters: FilterState;
     settings: AppSettings;
@@ -252,7 +257,7 @@ export const useLibraryStatsQuery = ({
                 scopedCountOverrides,
             });
         },
-        placeholderData: retainWithinPrivacyScope(facetsQueryKey, 5),
+        placeholderData: retainWithinPrivacyScope(facetsQueryKey, FACETS_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded && !isOwnerCacheRepairing,
     });
@@ -280,7 +285,7 @@ export const useLibraryStatsQuery = ({
             const { where, params, collectionId, loraName } = queryInput!;
             return getLibraryStatsSummary(where, params, collectionId, loraName);
         },
-        placeholderData: retainWithinPrivacyScope(statsSummaryQueryKey, 4),
+        placeholderData: retainWithinPrivacyScope(statsSummaryQueryKey, STATS_SUMMARY_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded && !isOwnerCacheRepairing,
     });
@@ -373,7 +378,7 @@ export const useLibraryStatsQuery = ({
 
             return finalValidNames;
         },
-        placeholderData: retainWithinPrivacyScope(validNamesQueryKey, 4),
+        placeholderData: retainWithinPrivacyScope(validNamesQueryKey, VALID_NAMES_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded,
     });
