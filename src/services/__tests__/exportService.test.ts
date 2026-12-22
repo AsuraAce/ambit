@@ -1,18 +1,19 @@
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { join } from '@tauri-apps/api/path';
-import { writeFile } from '@tauri-apps/plugin-fs';
+import { exists, writeFile } from '@tauri-apps/plugin-fs';
 import { GeneratorTool, type AIImage, type VideoAsset } from '../../types';
 import { exportImagesToZip } from '../exportService';
 import { readLibraryFile } from '../assetScope';
 
 // #415: originals come from Rust, which reads only granted files; the webview has
 // no fs-plugin access to library folders.
-vi.mock('@tauri-apps/plugin-fs', () => ({ writeFile: vi.fn() }));
+vi.mock('@tauri-apps/plugin-fs', () => ({ exists: vi.fn(), writeFile: vi.fn() }));
 vi.mock('../assetScope', () => ({ readLibraryFile: vi.fn() }));
 vi.mock('@tauri-apps/api/path', () => ({ join: vi.fn() }));
 
 const mockedReadFile = vi.mocked(readLibraryFile);
+const mockedExists = vi.mocked(exists);
 const mockedWriteFile = vi.mocked(writeFile);
 const mockedJoin = vi.mocked(join);
 
@@ -51,6 +52,7 @@ describe('exportImagesToZip', () => {
         vi.clearAllMocks();
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
         mockedJoin.mockImplementation(async (...parts) => parts.join('/'));
+        mockedExists.mockResolvedValue(false);
         mockedWriteFile.mockResolvedValue(undefined);
     });
 
@@ -73,6 +75,33 @@ describe('exportImagesToZip', () => {
                 notes: 'keeper',
             },
         ]);
+    });
+
+    // #628: a second export with the same name silently replaced the first zip.
+    it('keeps every earlier zip when exports share a name and folder', async () => {
+        const disk = new Map<string, unknown>();
+        mockedExists.mockImplementation(async (path) => disk.has(String(path)));
+        mockedWriteFile.mockImplementation(async (path, data) => {
+            disk.set(String(path), data);
+        });
+        mockedReadFile.mockResolvedValue(new Uint8Array([1]));
+
+        const names = [
+            await exportImagesToZip([image()], 'C:/exports', 'library'),
+            await exportImagesToZip([image()], 'C:/exports', 'library.zip'),
+            await exportImagesToZip([image()], 'C:/exports', 'library'),
+        ];
+
+        expect([...disk.keys()]).toEqual(['C:/exports/library.zip', 'C:/exports/library-2.zip', 'C:/exports/library-3.zip']);
+        expect(names).toEqual(['library.zip', 'library-2.zip', 'library-3.zip']);
+    });
+
+    it('refuses to replace a file that appears after the name was checked', async () => {
+        mockedReadFile.mockResolvedValue(new Uint8Array([1]));
+
+        await exportImagesToZip([image()], 'C:/exports', 'library');
+
+        expect(mockedWriteFile).toHaveBeenCalledWith('C:/exports/library.zip', expect.any(Uint8Array), { createNew: true });
     });
 
     it('archives original video bytes alongside images', async () => {

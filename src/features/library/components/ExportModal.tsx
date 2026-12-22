@@ -11,8 +11,15 @@ interface ExportModalProps {
     isExporting: boolean;
 }
 
+const defaultFilename = (): string => {
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `ambit_export_${now.getFullYear()}-${month}-${day}`;
+};
+
 export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose, count, onConfirm, isExporting }) => {
-    const [filename, setFilename] = useState(`ambit_export_${new Date().toISOString().slice(0, 10)}`);
+    const [filename, setFilename] = useState(defaultFilename);
     const [folder, setFolder] = useState<string | null>(null);
     const closeButtonRef = React.useRef<HTMLButtonElement>(null);
 
