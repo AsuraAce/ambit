@@ -220,8 +220,16 @@ const insideGroup = (node: GraphNode, group: GraphGroup): boolean => {
     return cx >= group.x && cx < group.x + group.w && cy >= group.y && cy < group.y + group.h;
 };
 
-/** `subgraphs` maps a subgraph definition's id to its name and size, for the instances' titles and open rows. */
-export const buildGraphModel = (level: WorkflowCanvasLevel, subgraphs: ReadonlyMap<string, SubgraphInfo> = new Map()): GraphModel => {
+/**
+ * `subgraphs` maps a subgraph definition's id to its name and size, for the instances' titles and open rows.
+ * `withMembers` false leaves every group's members empty: finding them costs groups × nodes, which a crafted file can
+ * push past a second.
+ */
+export const buildGraphModel = (
+    level: WorkflowCanvasLevel,
+    subgraphs: ReadonlyMap<string, SubgraphInfo> = new Map(),
+    withMembers = true
+): GraphModel => {
     const nodes: GraphNode[] = [];
     const byId = new Map<string, GraphNode>();
     for (const raw of level.nodes) {
@@ -256,7 +264,7 @@ export const buildGraphModel = (level: WorkflowCanvasLevel, subgraphs: ReadonlyM
             color: group.color,
             members: [],
         };
-        result.members = nodes.filter((node) => insideGroup(node, result)).map((node) => node.id);
+        if (withMembers) result.members = nodes.filter((node) => insideGroup(node, result)).map((node) => node.id);
         return result;
     });
 

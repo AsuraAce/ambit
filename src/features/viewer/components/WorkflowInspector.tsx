@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
     Box,
-    Network,
+    Filter,
     Workflow,
     Search,
     ChevronDown,
@@ -24,7 +24,7 @@ import { readModelName } from '../../../utils/formatUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
-import { MetadataSectionHeader } from './metadata/MetadataSectionHeader';
+import { WorkflowPicture } from '../workflowGraph/WorkflowPicture';
 import { buildComfySupportBundle, buildDiagnosticsClipboardPayload } from './comfySupportBundle';
 import {
     isWorkflowGraph,
@@ -109,9 +109,17 @@ const errorKind = (error: unknown) => (error instanceof Error ? error.name : typ
 /** How long the panel waits for the backend's graph, which normally takes milliseconds, before it settles for the local one. */
 const BACKEND_GRAPH_WAIT_MS = 1000;
 
+/** How long an item stays on show before its small picture is read, so stepping through images reads none. */
+const PICTURE_REST_MS = 250;
+
+const COUNT_LINE = 'text-[11px] tabular-nums text-gray-500 dark:text-zinc-400';
+const QUIET_ACTION =
+    'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100';
+
 const workflowNodeElementId = (nodeId: string | number) => `workflow-node-${String(nodeId)}`;
 
-const WorkflowOutputAnchors: React.FC<{
+/** Exported for the design lab (`src/lab/workflowHeader`), like WorkflowNodeSection. */
+export const WorkflowOutputAnchors: React.FC<{
     selectedOutputNodeIds: string[];
     rootSamplerNodeIds: string[];
     outputAmbiguous: boolean;
@@ -761,7 +769,7 @@ const WorkflowNode: React.FC<{
     );
 };
 
-const WorkflowNodeSection: React.FC<{
+export const WorkflowNodeSection: React.FC<{
     path: string[];
     nodes: ReturnType<typeof groupWorkflowNodes>[number]['nodes'];
     connectionIndex: Map<string, WorkflowNodeConnections>;
@@ -1019,12 +1027,19 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
         if (!src) return null;
         return { src, fallbackSrc: video ? undefined : image.thumbnailUrl || undefined, width: image.width, height: image.height };
     }, [image]);
-    const graphButtonRef = React.useRef<HTMLSpanElement>(null);
+    const graphButtonRef = React.useRef<HTMLButtonElement>(null);
+    const undrawableRef = React.useRef<HTMLParagraphElement>(null);
     const graphWasOpen = React.useRef(false);
 
-    // The canvas is read when the graph is opened, not for every item shown: a large workflow takes hundreds of
-    // milliseconds to read and carries each node's saved JSON, which only the open graph uses.
-    const canvasWanted = graphOpen && isComfyUi && canvasChunks !== null && canvasReport === undefined;
+    // The canvas is read once the user rests on an item, for the small picture, or at once when the graph is opened. Not
+    // for every item stepped past: a large workflow takes hundreds of milliseconds to read.
+    const [restedChunks, setRestedChunks] = useState<Record<string, string> | null>(null);
+    React.useEffect(() => {
+        if (!isComfyUi || !canvasChunks) return;
+        const timer = setTimeout(() => setRestedChunks(canvasChunks), PICTURE_REST_MS);
+        return () => clearTimeout(timer);
+    }, [canvasChunks, isComfyUi]);
+    const canvasWanted = (graphOpen || restedChunks === canvasChunks) && isComfyUi && canvasChunks !== null && canvasReport === undefined;
     React.useEffect(() => {
         if (!canvasWanted || !canvasChunks) return;
         let cancelled = false;
@@ -1048,20 +1063,15 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
             graphWasOpen.current = true;
         } else if (graphWasOpen.current) {
             graphWasOpen.current = false;
-            graphButtonRef.current?.querySelector('button')?.focus();
+            // A clicked picture that turns out undrawable is gone: the line that says so takes the focus, and is read out.
+            (graphButtonRef.current ?? undrawableRef.current)?.focus();
         }
     }, [graphOpen]);
 
-    const graphUnavailableReason = !isComfyUi
-        ? 'The graph view draws ComfyUI workflows only.'
-        : !canvasChunks
-          ? isAwaitingChunks
-              ? 'Reading the workflow…'
-              : 'No workflow was found in this file.'
-          : canvasReport === null || canvasReport?.source === 'none'
-            ? 'This file has no ComfyUI graph that Ambit can draw.'
-            : null;
-    const graphButtonHint = graphUnavailableReason ?? (canvasWanted ? 'Reading the workflow…' : 'See the whole workflow as a node graph');
+    const graphUndrawable = canvasReport === null || canvasReport?.source === 'none';
+    const canOpenGraph = isComfyUi && canvasChunks !== null && !graphUndrawable;
+    // The picture's frame holds its place while the workflow is still being looked for.
+    const showPicture = canOpenGraph || (isComfyUi && !canvasChunks && (isAwaitingChunks || isLoading));
 
     // Lazy Load Workflow if missing
     React.useEffect(() => {
@@ -1180,138 +1190,119 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                   originalWorkflow ? ' The graph shows the whole saved workflow, so it can have more nodes.' : ''
               }`
             : `This list comes from the saved workflow${workflowGraphSource?.normalizedByBackend ? ', with its subgraphs expanded' : ''}.`;
+    // A count never stands without what it counts (#630). With subgraphs the two counts cover different levels, and a
+    // capped report holds only part of the nodes, so then only one shows.
+    const listsWhatRan = isComfyUi && workflowGraphSource?.source === 'prompt';
+    const savedCount =
+        canvasReport?.source === 'workflow' && canvasReport.subgraphs.length === 0 && !canvasReport.truncated
+            ? canvasReport.root.nodes.length
+            : null;
+    const nodeWord = workflowNodes.length === 1 ? 'node' : 'nodes';
+    const countText =
+        filteredNodes.length !== workflowNodes.length
+            ? `${filteredNodes.length} of ${workflowNodes.length} ${nodeWord}`
+            : [
+                  `${workflowNodes.length} ${nodeWord}${listsWhatRan ? ' ran' : ''}`,
+                  listsWhatRan && !originalWorkflow ? 'API prompt' : null,
+                  listsWhatRan && savedCount !== null && savedCount !== workflowNodes.length ? `${savedCount} in the workflow` : null,
+              ]
+                  .filter(Boolean)
+                  .join(' · ');
+    const countHead = /^\d+(?: nodes?)?/.exec(countText)?.[0] ?? '';
+    const countLine = (
+        <>
+            <b className="font-semibold text-gray-800 dark:text-zinc-100">{countHead}</b>
+            {countText.slice(countHead.length)}
+        </>
+    );
 
     return (
         <div className="flex flex-col h-full overflow-hidden animate-in fade-in slide-in-from-right-4 duration-300">
             {/* Header & Search */}
-            <div className="p-6 pb-2 shrink-0 space-y-4">
-                <MetadataSectionHeader
-                    title="Node Graph"
-                    icon={Workflow}
-                    trailing={
-                        <>
-                            <div
-                                title={graphSourceLabel ? graphSourceHint : undefined}
-                                className="shrink-0 rounded-full bg-gray-100 px-2 py-1 font-mono text-[10px] text-gray-400 dark:bg-white/5"
-                            >
-                                {isReadingGraph
-                                    ? '…'
-                                    : nodeMode === 'selected'
-                                      ? `${modeNodes.length}/${workflowNodes.length}`
-                                      : workflowNodes.length}
-                            </div>
-                            {graphSourceLabel && (
-                                <TooltipButton
-                                    label={`${graphSourceLabel}: what this list shows`}
-                                    content={graphSourceHint}
-                                    persistOnClick
-                                    className="cursor-default rounded-full border border-sage-200 bg-sage-50 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-sage-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:border-sage-800 dark:bg-sage-900/20 dark:text-sage-300"
-                                >
-                                    {graphSourceLabel}
-                                </TooltipButton>
-                            )}
-                            <span ref={graphButtonRef} className="contents">
-                                <TooltipButton
-                                    onClick={() => {
-                                        if (!graphUnavailableReason) setGraphOpen(true);
-                                    }}
-                                    label="Open the workflow graph"
-                                    content={graphButtonHint}
-                                    aria-disabled={graphUnavailableReason ? true : undefined}
-                                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 ${
-                                        graphUnavailableReason
-                                            ? 'cursor-not-allowed border-gray-200 text-gray-300 dark:border-white/10 dark:text-gray-600'
-                                            : 'border-sage-200 bg-sage-50 text-sage-600 hover:bg-sage-100 dark:border-sage-800 dark:bg-sage-900/20 dark:text-sage-300 dark:hover:bg-sage-900/40'
-                                    }`}
-                                >
-                                    <Network aria-hidden="true" className="h-4 w-4" />
-                                    Graph
-                                </TooltipButton>
-                            </span>
-                            {workflowJsonForActions ? (
-                                <div className="flex shrink-0 items-center gap-1">
-                                    <TooltipButton
-                                        onClick={handleCopy}
-                                        label={copied ? 'Copied workflow JSON' : 'Copy workflow JSON'}
-                                        content={copied ? 'Copied workflow JSON' : 'Copy workflow JSON'}
-                                        title="Copy to clipboard"
-                                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-sage-200 bg-sage-50 text-sage-600 transition-colors hover:bg-sage-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:border-sage-800 dark:bg-sage-900/20 dark:text-sage-300 dark:hover:bg-sage-900/40"
-                                    >
-                                        {copied ? (
-                                            <Check aria-hidden="true" className="h-4 w-4" />
-                                        ) : (
-                                            <Copy aria-hidden="true" className="h-4 w-4" />
-                                        )}
-                                    </TooltipButton>
-                                    <TooltipButton
-                                        onClick={handleDownload}
-                                        label="Download workflow JSON"
-                                        content="Download workflow JSON"
-                                        title="Download JSON file"
-                                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-zinc-50 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:border-zinc-800 dark:bg-zinc-900/20 dark:text-zinc-400 dark:hover:bg-zinc-900/40"
-                                    >
-                                        <Download aria-hidden="true" className="h-4 w-4" />
-                                    </TooltipButton>
-                                    <span role="status" aria-live="polite" className="sr-only">
-                                        {copied ? 'Copied workflow JSON' : ''}
-                                    </span>
-                                </div>
-                            ) : null}
-                        </>
-                    }
-                />
-
-                {image.metadata.tool === GeneratorTool.COMFYUI && workflowNodes.length > 0 && (
-                    <div
-                        role="group"
-                        aria-label="Workflow node view"
-                        className="grid grid-cols-2 rounded-md border border-gray-200 bg-gray-100 p-0.5 dark:border-white/10 dark:bg-black/20"
-                    >
-                        <button
-                            type="button"
-                            aria-pressed={nodeMode === 'all'}
-                            onClick={() => setNodeMode('all')}
-                            className={`min-h-8 rounded px-3 text-[10px] font-bold uppercase tracking-wide transition-colors ${
-                                nodeMode === 'all'
-                                    ? 'bg-white text-gray-800 shadow-sm dark:bg-zinc-700 dark:text-gray-100'
-                                    : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
-                            }`}
-                        >
-                            All Nodes
-                        </button>
-                        <button
-                            type="button"
-                            aria-pressed={nodeMode === 'selected'}
-                            disabled={!selectedBranchAvailable}
-                            title={
-                                selectedBranchAvailable
-                                    ? 'Show the parser-selected saved-output dependency branch.'
-                                    : selectedBranchUnavailableTitle
-                            }
-                            onClick={() => setNodeMode('selected')}
-                            className={`min-h-8 rounded px-3 text-[10px] font-bold uppercase tracking-wide transition-colors ${
-                                nodeMode === 'selected'
-                                    ? 'bg-sage-600 text-white shadow-sm dark:bg-sage-500 dark:text-zinc-950'
-                                    : selectedBranchAvailable
-                                      ? 'text-gray-500 hover:text-sage-600 dark:text-gray-400 dark:hover:text-sage-300'
-                                      : 'cursor-not-allowed text-gray-300 dark:text-gray-600'
-                            }`}
-                        >
-                            Selected Branch
-                        </button>
-                    </div>
+            <div className="px-6 pb-3 pt-5 shrink-0 space-y-3">
+                {showPicture && (
+                    <WorkflowPicture
+                        report={canvasReport ?? null}
+                        canOpen={canOpenGraph}
+                        onOpen={() => setGraphOpen(true)}
+                        buttonRef={graphButtonRef}
+                    />
+                )}
+                {isComfyUi && canvasChunks && graphUndrawable && (
+                    <p ref={undrawableRef} tabIndex={-1} className="text-[11px] text-gray-500 outline-none dark:text-zinc-400">
+                        This file has no ComfyUI graph that Ambit can draw.
+                    </p>
                 )}
 
-                {workflowNodes.length > 0 && (
-                    <div className="relative group">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 group-focus-within:text-sage-500 transition-colors" />
-                        <input
-                            type="text"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search nodes (e.g. 'ControlNet', 'Seed')..."
-                            className="w-full bg-white dark:bg-zinc-800 border border-gray-200 dark:border-white/10 rounded-xl py-2 pl-9 pr-3 text-xs focus:border-sage-500 focus:ring-1 focus:ring-sage-500/20 outline-none transition-all text-gray-700 dark:text-gray-200"
-                        />
+                {(workflowNodes.length > 0 || workflowJsonForActions) && (
+                    <div className="flex items-center justify-end gap-1">
+                        {workflowNodes.length > 0 && (
+                            <div className="flex min-w-0 flex-1 items-center rounded-lg border border-gray-200 bg-white pr-1 transition-colors focus-within:border-sage-500 dark:border-white/10 dark:bg-zinc-900">
+                                <Search aria-hidden="true" className="ml-3 h-3.5 w-3.5 shrink-0 text-gray-400" />
+                                <input
+                                    type="text"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder="Search nodes"
+                                    aria-label="Search nodes"
+                                    className="h-9 min-w-0 flex-1 bg-transparent px-2.5 text-xs text-gray-700 outline-none dark:text-gray-200"
+                                />
+                                {isComfyUi && (
+                                    <TooltipButton
+                                        label="Selected branch only"
+                                        content={
+                                            !selectedBranchAvailable
+                                                ? selectedBranchUnavailableTitle
+                                                : nodeMode === 'selected'
+                                                  ? 'Showing only the nodes that made this image. Click for all nodes.'
+                                                  : 'Show only the nodes that made this image (selected branch).'
+                                        }
+                                        aria-pressed={nodeMode === 'selected'}
+                                        aria-disabled={selectedBranchAvailable ? undefined : true}
+                                        onClick={() => {
+                                            if (selectedBranchAvailable) setNodeMode(nodeMode === 'selected' ? 'all' : 'selected');
+                                        }}
+                                        className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 ${
+                                            nodeMode === 'selected'
+                                                ? 'bg-sage-100 text-sage-600 dark:bg-sage-900/50 dark:text-sage-300'
+                                                : selectedBranchAvailable
+                                                  ? 'text-gray-500 hover:bg-gray-100 dark:text-zinc-400 dark:hover:bg-white/10'
+                                                  : 'cursor-not-allowed text-gray-300 dark:text-zinc-600'
+                                        }`}
+                                    >
+                                        <Filter aria-hidden="true" className="h-3.5 w-3.5" />
+                                        Branch
+                                    </TooltipButton>
+                                )}
+                            </div>
+                        )}
+                        {workflowJsonForActions ? (
+                            <div className="flex shrink-0 items-center">
+                                <TooltipButton
+                                    onClick={handleCopy}
+                                    label={copied ? 'Copied workflow JSON' : 'Copy workflow JSON'}
+                                    content={copied ? 'Copied workflow JSON' : 'Copy workflow JSON'}
+                                    className={QUIET_ACTION}
+                                >
+                                    {copied ? (
+                                        <Check aria-hidden="true" className="h-4 w-4 text-sage-500" />
+                                    ) : (
+                                        <Copy aria-hidden="true" className="h-4 w-4" />
+                                    )}
+                                </TooltipButton>
+                                <TooltipButton
+                                    onClick={handleDownload}
+                                    label="Download workflow JSON"
+                                    content="Download workflow JSON"
+                                    className={QUIET_ACTION}
+                                >
+                                    <Download aria-hidden="true" className="h-4 w-4" />
+                                </TooltipButton>
+                                <span role="status" aria-live="polite" className="sr-only">
+                                    {copied ? 'Copied workflow JSON' : ''}
+                                </span>
+                            </div>
+                        ) : null}
                     </div>
                 )}
 
@@ -1322,6 +1313,20 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                     nodeById={nodeById}
                     onFocusNode={handleFollowConnection}
                 />
+
+                {workflowNodes.length > 0 &&
+                    (graphSourceLabel ? (
+                        <TooltipButton
+                            label={`${graphSourceLabel}, ${countText}: what this list shows`}
+                            content={graphSourceHint}
+                            persistOnClick
+                            className={`block max-w-full cursor-default truncate rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 ${COUNT_LINE}`}
+                        >
+                            {countLine}
+                        </TooltipButton>
+                    ) : (
+                        <p className={COUNT_LINE}>{countLine}</p>
+                    ))}
             </div>
 
             {/* Node List */}
@@ -1356,7 +1361,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                         ))}
                     </div>
                 ) : isReadingGraph ? (
-                    <p className="py-12 text-center text-xs text-gray-400">Reading the workflow…</p>
+                    <p role="status" className="py-12 text-center text-xs text-gray-400">
+                        Reading the node list…
+                    </p>
                 ) : (
                     <div className="py-12 text-center border border-dashed border-gray-200 dark:border-white/5 rounded-xl mt-2">
                         {workflowNodes.length === 0 ? (
@@ -1391,7 +1398,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                 )}
             </div>
             {/* The graph is portalled out of the sidebar but owned here, so the viewer's privacy gate unmounts it. */}
-            {graphOpen && canvasReport && !graphUnavailableReason
+            {graphOpen && canvasReport && canOpenGraph
                 ? createPortal(
                       <React.Suspense fallback={null}>
                           <WorkflowGraphView

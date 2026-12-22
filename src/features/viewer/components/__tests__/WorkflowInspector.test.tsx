@@ -163,6 +163,12 @@ const makeImage = (tool: GeneratorTool = GeneratorTool.COMFYUI): AIImage => ({
         prompt: promptJson,
     },
 });
+/** The count line under the search, named after the source of the list: "API Prompt, 2 nodes ran: what this list shows". */
+const sourceName = (source: string) => ({ name: new RegExp(`^${source}, `) });
+const findSource = (source: string) => screen.findByRole('button', sourceName(source));
+const getSource = (source: string) => screen.getByRole('button', sourceName(source));
+const branchToggle = () => screen.getByRole('button', { name: 'Selected branch only' });
+
 const openParserDiagnostics = () => {
     fireEvent.click(screen.getByRole('button', { name: 'Parser Diagnostics' }));
 };
@@ -213,7 +219,6 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         expect(toggle.getAttribute('aria-expanded')).toBe('false');
         expect(toggle.closest('.overflow-y-auto')).toBeTruthy();
         expect(mockInspectComfyuiMetadataChunks).not.toHaveBeenCalled();
-        expect(screen.getByRole('heading', { name: 'Node Graph' }).className).toContain('whitespace-nowrap');
 
         openParserDiagnostics();
 
@@ -223,7 +228,7 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         expect(screen.getAllByText(/Sampler Traversal/i).length).toBeGreaterThan(0);
         expect(mockInspectComfyuiMetadataChunks).toHaveBeenCalledWith({ workflow: workflowJson, prompt: promptJson });
         expect(mockInspectComfyuiWorkflowGraph).toHaveBeenCalledWith({ workflow: workflowJson, prompt: promptJson });
-        expect(await screen.findByText('API Prompt')).toBeTruthy();
+        expect(await findSource('API Prompt')).toBeTruthy();
     });
 
     it('groups and searches backend-expanded workflow-only subgraph nodes', async () => {
@@ -248,12 +253,12 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        expect(await screen.findByText('Expanded Workflow')).toBeTruthy();
+        expect(await findSource('Expanded Workflow')).toBeTruthy();
         expect(screen.getByText('Subgraph 30')).toBeTruthy();
         expect(screen.getByText('Subgraph 30 / 7')).toBeTruthy();
         expect(screen.getByTitle('Krea Positive Prompt')).toBeTruthy();
 
-        fireEvent.change(screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')..."), {
+        fireEvent.change(screen.getByLabelText('Search nodes'), {
             target: { value: '30:19' },
         });
         expect(screen.getByTitle('Krea Positive Prompt')).toBeTruthy();
@@ -263,8 +268,8 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
     it('follows normalized connections across the filtered node list', async () => {
         renderWithOpenParserDiagnostics();
 
-        expect(await screen.findByText('API Prompt')).toBeTruthy();
-        const search = screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')...") as HTMLInputElement;
+        expect(await findSource('API Prompt')).toBeTruthy();
+        const search = screen.getByLabelText('Search nodes') as HTMLInputElement;
         fireEvent.change(search, { target: { value: 'KSampler' } });
 
         const samplerHeader = screen.getByTitle('KSampler').closest('button');
@@ -294,7 +299,7 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
             expandedAtScroll.push(this.querySelector('button')?.getAttribute('aria-expanded'));
         });
         renderWithOpenParserDiagnostics();
-        await screen.findByText('API Prompt');
+        await findSource('API Prompt');
 
         const cards = [...document.querySelectorAll<HTMLElement>('[data-workflow-node-id]')];
         const last = cards[cards.length - 1];
@@ -333,24 +338,23 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        const allNodes = await screen.findByRole('button', { name: 'All Nodes' });
-        await waitFor(() => expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(false));
-        const selectedBranch = screen.getByRole('button', { name: 'Selected Branch' });
-        expect(allNodes.getAttribute('aria-pressed')).toBe('true');
+        await waitFor(() => expect(branchToggle().getAttribute('aria-disabled')).toBeNull());
+        const selectedBranch = branchToggle();
+        expect(selectedBranch.getAttribute('aria-pressed')).toBe('false');
         expect(screen.getByTitle('Disconnected Loader')).toBeTruthy();
 
         fireEvent.click(selectedBranch);
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Selected Branch' }).getAttribute('aria-pressed')).toBe('true'));
+        await waitFor(() => expect(branchToggle().getAttribute('aria-pressed')).toBe('true'));
         expect(screen.queryByTitle('Disconnected Loader')).toBeNull();
-        expect(screen.getByText('2/3')).toBeTruthy();
+        expect(screen.getByRole('button', { name: /^API Prompt, 2 of 3 nodes:/ })).toBeTruthy();
 
-        fireEvent.change(screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')..."), {
+        fireEvent.change(screen.getByLabelText('Search nodes'), {
             target: { value: 'Disconnected' },
         });
         expect(screen.getByText('No matching nodes found.')).toBeTruthy();
 
-        fireEvent.change(screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')..."), {
+        fireEvent.change(screen.getByLabelText('Search nodes'), {
             target: { value: 'KSampler' },
         });
         expect(screen.getByTitle('KSampler')).toBeTruthy();
@@ -388,13 +392,12 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        await waitFor(() => expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(false));
-        fireEvent.click(screen.getByRole('button', { name: 'Selected Branch' }));
+        await waitFor(() => expect(branchToggle().getAttribute('aria-disabled')).toBeNull());
+        fireEvent.click(branchToggle());
         fireEvent.click(screen.getByTitle('KSampler').closest('button')!);
         fireEvent.click(screen.getByLabelText('Open outgoing connected node External Dependency (12)'));
 
-        const allNodes = screen.getByRole('button', { name: 'All Nodes' });
-        await waitFor(() => expect(allNodes.getAttribute('aria-pressed')).toBe('true'));
+        await waitFor(() => expect(branchToggle().getAttribute('aria-pressed')).toBe('false'));
         const externalNode = document.querySelector<HTMLElement>('[data-workflow-node-id="12"]');
         await waitFor(() => expect(document.activeElement).toBe(externalNode));
         expect(externalNode?.className).toContain('ring-2');
@@ -411,7 +414,7 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         expect(outputAnchor.parentElement?.className).toContain('grid-cols-1');
         expect(outputAnchor.parentElement?.className).toContain('sm:grid-cols-2');
 
-        const search = screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')...") as HTMLInputElement;
+        const search = screen.getByLabelText('Search nodes') as HTMLInputElement;
         fireEvent.change(search, { target: { value: 'KSampler' } });
         fireEvent.click(outputAnchor);
 
@@ -457,17 +460,17 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        await waitFor(() => expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(false));
+        await waitFor(() => expect(branchToggle().getAttribute('aria-disabled')).toBeNull());
         expect(await screen.findByTitle('Jump to source node 3: KSampler')).toBeTruthy();
         expect(screen.getByTitle('Jump to source node 12: Disconnected Loader')).toBeTruthy();
         expect(screen.getByTitle('Source node 404 is not available in the normalized workflow graph.')).toBeTruthy();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Selected Branch' }));
-        const search = screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')...") as HTMLInputElement;
+        fireEvent.click(branchToggle());
+        const search = screen.getByLabelText('Search nodes') as HTMLInputElement;
         fireEvent.change(search, { target: { value: 'KSampler' } });
         fireEvent.click(screen.getByTitle('Jump to source node 12: Disconnected Loader'));
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'All Nodes' }).getAttribute('aria-pressed')).toBe('true'));
+        await waitFor(() => expect(branchToggle().getAttribute('aria-pressed')).toBe('false'));
         expect(search.value).toBe('');
         const loader = document.querySelector<HTMLElement>('[data-workflow-node-id="12"]');
         await waitFor(() => expect(document.activeElement).toBe(loader));
@@ -499,8 +502,12 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         expect(await screen.findByText(/Multiple root samplers were found/)).toBeTruthy();
         expect(screen.getAllByText('Root Candidate')).toHaveLength(4);
         expect(screen.queryByText('Root Sampler')).toBeNull();
-        expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(true);
-        expect(screen.getByTitle('Unavailable because selected outputs resolve to different root samplers.')).toBeTruthy();
+        expect(branchToggle().getAttribute('aria-disabled')).toBe('true');
+        fireEvent.focus(branchToggle());
+        expect(screen.getByRole('tooltip').textContent).toBe('Unavailable because selected outputs resolve to different root samplers.');
+        // It looks unavailable, so pressing it must not empty the list.
+        fireEvent.click(branchToggle());
+        expect(branchToggle().getAttribute('aria-pressed')).toBe('false');
     });
 
     it('keeps samplerless selected outputs visible without fabricating a root', async () => {
@@ -520,7 +527,7 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         expect(await screen.findByText('No sampler root was found for the selected output.')).toBeTruthy();
         expect(screen.getByLabelText('Open selected output node SaveImage (9)')).toBeTruthy();
         expect(screen.queryByText('Root Sampler')).toBeNull();
-        expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(true);
+        expect(branchToggle().getAttribute('aria-disabled')).toBe('true');
     });
 
     it('falls back to the local graph when backend inspection fails', async () => {
@@ -534,16 +541,16 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
         await waitFor(() => expect(mockInspectComfyuiWorkflowGraph).toHaveBeenCalledTimes(1));
         expect(screen.getByTitle('KSampler')).toBeTruthy();
         expect(screen.getByTitle('SaveImage')).toBeTruthy();
-        expect(screen.getByText('API Prompt')).toBeTruthy();
+        expect(getSource('API Prompt')).toBeTruthy();
         expect(screen.queryByLabelText('Parser-selected workflow anchors')).toBeNull();
-        expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(true);
+        expect(branchToggle().getAttribute('aria-disabled')).toBe('true');
     });
 
     it('keeps copy pointed at the preserved workflow after displaying the API prompt', async () => {
         renderWithOpenParserDiagnostics();
 
-        expect(await screen.findByText('API Prompt')).toBeTruthy();
-        fireEvent.click(screen.getByTitle('Copy to clipboard'));
+        expect(await findSource('API Prompt')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Copy workflow JSON' }));
 
         expect(mockClipboardWriteText).toHaveBeenCalledWith(workflowJson);
         expect(mockClipboardWriteText).not.toHaveBeenCalledWith(promptJson);
@@ -867,9 +874,9 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        await waitFor(() => expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(false));
-        fireEvent.click(screen.getByRole('button', { name: 'Selected Branch' }));
-        const search = screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')...") as HTMLInputElement;
+        await waitFor(() => expect(branchToggle().getAttribute('aria-disabled')).toBeNull());
+        fireEvent.click(branchToggle());
+        const search = screen.getByLabelText('Search nodes') as HTMLInputElement;
         fireEvent.change(search, { target: { value: 'KSampler' } });
         fireEvent.click(
             await screen.findByRole('button', {
@@ -877,7 +884,7 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
             })
         );
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'All Nodes' }).getAttribute('aria-pressed')).toBe('true'));
+        await waitFor(() => expect(branchToggle().getAttribute('aria-pressed')).toBe('false'));
         expect(search.value).toBe('');
         const sourceNode = document.querySelector<HTMLElement>('[data-workflow-node-id="12"]');
         await waitFor(() => expect(document.activeElement).toBe(sourceNode));
@@ -987,9 +994,9 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
 
         renderWithOpenParserDiagnostics();
 
-        await waitFor(() => expect((screen.getByRole('button', { name: 'Selected Branch' }) as HTMLButtonElement).disabled).toBe(false));
-        fireEvent.click(screen.getByRole('button', { name: 'Selected Branch' }));
-        const search = screen.getByPlaceholderText("Search nodes (e.g. 'ControlNet', 'Seed')...") as HTMLInputElement;
+        await waitFor(() => expect(branchToggle().getAttribute('aria-disabled')).toBeNull());
+        fireEvent.click(branchToggle());
+        const search = screen.getByLabelText('Search nodes') as HTMLInputElement;
         fireEvent.change(search, { target: { value: 'KSampler' } });
         fireEvent.click(
             await screen.findByRole('button', {
@@ -997,7 +1004,7 @@ describe('WorkflowInspector ComfyUI parser diagnostics', () => {
             })
         );
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'All Nodes' }).getAttribute('aria-pressed')).toBe('true'));
+        await waitFor(() => expect(branchToggle().getAttribute('aria-pressed')).toBe('false'));
         expect(search.value).toBe('');
         const blockerNode = document.querySelector<HTMLElement>('[data-workflow-node-id="12"]');
         await waitFor(() => expect(document.activeElement).toBe(blockerNode));
@@ -1227,7 +1234,9 @@ describe('WorkflowInspector display source', () => {
                     const ids = [...document.querySelectorAll('[data-workflow-node-id]')].map((node) =>
                         node.getAttribute('data-workflow-node-id')
                     );
-                    const label = ['API Prompt', 'Expanded Workflow', 'Workflow'].find((text) => screen.queryByText(text));
+                    const label = ['API Prompt', 'Expanded Workflow', 'Workflow'].find((text) =>
+                        screen.queryByRole('button', sourceName(text))
+                    );
                     if (ids.length > 0 || label) shown.push(`${label}: ${ids.join(',')}`);
                 }}
             >
@@ -1253,12 +1262,12 @@ describe('WorkflowInspector display source', () => {
         const answer = deferGraph();
         const { shown } = renderRecording(imageWithBothChunks());
 
-        expect(screen.getByText('Reading the workflow…')).toBeTruthy();
+        expect(screen.getByText('Reading the node list…')).toBeTruthy();
         // A count of 0 would claim the file has no nodes.
-        expect(screen.queryByText('0')).toBeNull();
+        expect(screen.queryByText(/^\d+ nodes?/)).toBeNull();
         await answer({ status: 'ok', data: workflowGraphReport });
 
-        expect(screen.queryByText('Reading the workflow…')).toBeNull();
+        expect(screen.queryByText('Reading the node list…')).toBeNull();
         expect([...new Set(shown)]).toEqual(['API Prompt: 3,9']);
     });
 
@@ -1275,7 +1284,7 @@ describe('WorkflowInspector display source', () => {
         const answer = deferGraph();
         const { shown } = renderRecording(imageWithBothChunks());
         await act(async () => vi.advanceTimersByTimeAsync(1000));
-        expect(screen.getByText('Workflow')).toBeTruthy();
+        expect(getSource('Workflow')).toBeTruthy();
         await answer({ status: 'ok', data: workflowGraphReport });
 
         expect([...new Set(shown)]).toEqual(['Workflow: 9,10,11']);
@@ -1303,11 +1312,11 @@ describe('WorkflowInspector display source', () => {
         it('never shows the workflow found in the file before the source of the full record', async () => {
             const view = renderRecording(galleryRow(), true);
             await flush();
-            expect(screen.getByText('Reading the workflow…')).toBeTruthy();
+            expect(screen.getByText('Reading the node list…')).toBeTruthy();
             expect(scanImageWorkflow).not.toHaveBeenCalled();
 
             view.show(imageWithBothChunks(), false);
-            await screen.findByText('API Prompt');
+            await findSource('API Prompt');
 
             expect([...new Set(view.shown)]).toEqual(['API Prompt: 3,9']);
             expect(scanImageWorkflow).not.toHaveBeenCalled();
@@ -1319,26 +1328,25 @@ describe('WorkflowInspector display source', () => {
             await flush();
             view.show(galleryRow(), false);
 
-            expect(await screen.findByText('Workflow')).toBeTruthy();
+            expect(await findSource('Workflow')).toBeTruthy();
             expect(scanImageWorkflow).toHaveBeenCalledTimes(1);
             expect([...new Set(view.shown)]).toEqual(['Workflow: 9,10,11']);
         });
 
         it('keeps the list of an image that already has its chunks', async () => {
             const view = renderRecording(imageWithBothChunks(), false);
-            await screen.findByText('API Prompt');
+            await findSource('API Prompt');
             view.show(imageWithBothChunks(), true);
 
-            expect(screen.queryByText('Reading the workflow…')).toBeNull();
-            expect(screen.getByText('API Prompt')).toBeTruthy();
+            expect(screen.queryByText('Reading the node list…')).toBeNull();
+            expect(getSource('API Prompt')).toBeTruthy();
         });
 
         it('does not claim that the file has no workflow', () => {
             renderRecording(galleryRow(), true);
-            const graph = screen.getByRole('button', { name: 'Open the workflow graph' });
-            fireEvent.focus(graph);
+            const graph = screen.getByRole('button', { name: 'Open graph' });
             expect(graph.getAttribute('aria-disabled')).toBe('true');
-            expect(screen.getByRole('tooltip').textContent).toBe('Reading the workflow…');
+            expect(graph.textContent).toBe('Reading the workflow…');
         });
     });
 
@@ -1352,7 +1360,7 @@ describe('WorkflowInspector display source', () => {
         const hint = screen.getByRole('tooltip').textContent;
         expect(hint).toMatch(/only the nodes that ran/);
         expect(hint).toMatch(/graph shows the whole saved workflow/);
-        expect(screen.getByText('2').getAttribute('title')).toBe(hint);
+        expect(label.textContent).toBe('2 nodes ran');
     });
 
     it('does not promise a saved workflow when the file holds only the API prompt', async () => {
@@ -1407,7 +1415,7 @@ describe('WorkflowInspector first committed frame after a change', () => {
             expanded: screen.getByRole('button', { name: 'Parser Diagnostics' }).getAttribute('aria-expanded'),
             loading: screen.queryByText('Loading diagnostics...') !== null,
         }));
-        await screen.findByText('API Prompt');
+        await findSource('API Prompt');
         view.commits.length = 0;
 
         openParserDiagnostics();
@@ -1421,7 +1429,7 @@ describe('WorkflowInspector first committed frame after a change', () => {
     it('does not scroll back to a followed node when the graph source changes', async () => {
         const image = makeImage();
         const view = renderWithCommitLog(image, () => null);
-        await screen.findByText('API Prompt');
+        await findSource('API Prompt');
         fireEvent.click(screen.getByTitle('KSampler').closest('button')!);
         fireEvent.click(screen.getByLabelText('Open outgoing connected node SaveImage (9)'));
         await waitFor(() => expect(mockScrollIntoView).toHaveBeenCalled());
@@ -1429,7 +1437,7 @@ describe('WorkflowInspector first committed frame after a change', () => {
 
         const changedWorkflow = JSON.stringify({ nodes: [{ id: 9, type: 'SaveImage', inputs: [] }] });
         view.rerenderWith({ ...image, originalChunks: { ...image.originalChunks, workflow: changedWorkflow } });
-        await screen.findByText('API Prompt');
+        await findSource('API Prompt');
 
         expect(mockScrollIntoView).not.toHaveBeenCalled();
     });
@@ -1437,7 +1445,7 @@ describe('WorkflowInspector first committed frame after a change', () => {
     it('drops the backend graph in the first frame after the tool changes', async () => {
         const image = makeImage();
         const view = renderWithCommitLog(image, () => nodeShown('3'));
-        await screen.findByText('API Prompt');
+        await findSource('API Prompt');
         expect(nodeShown('3')).toBe(true);
         view.commits.length = 0;
 
