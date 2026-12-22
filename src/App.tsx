@@ -67,11 +67,23 @@ import { startupDiagnostics } from './utils/startupDiagnostics';
 import { commands } from './bindings';
 import { isTauriRuntime } from './services/runtime';
 
-const ImageViewer = React.lazy(() =>
+const LazyImageViewer = React.lazy(() =>
     import('./features/viewer/components/ImageViewer').then((module) => ({ default: module.ImageViewer }))
 );
-const VideoViewer = React.lazy(() =>
+const LazyVideoViewer = React.lazy(() =>
     import('./features/viewer/components/VideoViewer').then((module) => ({ default: module.VideoViewer }))
+);
+// Each viewer waits for its code in a boundary of its own. Under a shared one, the first video's load hides the image
+// viewer that is fading out; its fade then never ends, and AnimatePresence keeps both viewers open (#663).
+const ImageViewer: React.FC<React.ComponentProps<typeof LazyImageViewer>> = (props) => (
+    <React.Suspense fallback={null}>
+        <LazyImageViewer {...props} />
+    </React.Suspense>
+);
+const VideoViewer: React.FC<React.ComponentProps<typeof LazyVideoViewer>> = (props) => (
+    <React.Suspense fallback={null}>
+        <LazyVideoViewer {...props} />
+    </React.Suspense>
 );
 const UpdateDialog = React.lazy(() => import('./components/ui/UpdateDialog').then((module) => ({ default: module.UpdateDialog })));
 const STARTUP_PREPARATION_REVEAL_DELAY_MS = 700;
@@ -1319,126 +1331,122 @@ export default function App() {
                 </React.Suspense>
             )}
 
-            <React.Suspense fallback={null}>
-                <AnimatePresence>
-                    {displayedViewerImage && isVideoAsset(displayedViewerImage) ? (
-                        <VideoViewer
-                            key="video-viewer"
-                            video={displayedViewerImage}
-                            isMasked={isImageMasked(
-                                displayedViewerImage,
-                                useSettingsStore.getState().privacyEnabled,
-                                getEffectiveMaskedKeywords(settings)
-                            )}
-                            initiallyRevealed={viewerRevealGrantId === displayedViewerImage.id}
-                            onClose={() => {
-                                referenceNavigationRequestRef.current += 1;
+            <AnimatePresence>
+                {displayedViewerImage && isVideoAsset(displayedViewerImage) ? (
+                    <VideoViewer
+                        key="video-viewer"
+                        video={displayedViewerImage}
+                        isMasked={isImageMasked(
+                            displayedViewerImage,
+                            useSettingsStore.getState().privacyEnabled,
+                            getEffectiveMaskedKeywords(settings)
+                        )}
+                        initiallyRevealed={viewerRevealGrantId === displayedViewerImage.id}
+                        onClose={() => {
+                            referenceNavigationRequestRef.current += 1;
+                            setViewerRevealGrantId(null);
+                            setSelectedImageIndex(null);
+                            setViewingImageId(null);
+                            setDirectViewerImage(null);
+                        }}
+                        onNext={() => {
+                            if (selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1) {
                                 setViewerRevealGrantId(null);
-                                setSelectedImageIndex(null);
-                                setViewingImageId(null);
-                                setDirectViewerImage(null);
-                            }}
-                            onNext={() => {
-                                if (selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1) {
-                                    setViewerRevealGrantId(null);
-                                    setSelectedImageIndex(selectedImageIndex + 1);
-                                }
-                            }}
-                            onPrev={() => {
-                                if (selectedImageIndex !== null && selectedImageIndex > 0) {
-                                    setViewerRevealGrantId(null);
-                                    setSelectedImageIndex(selectedImageIndex - 1);
-                                }
-                            }}
-                            onToggleFavorite={isViewerReadOnly ? undefined : (id) => actions.handleFavoriteImage(id, { showToast: false })}
-                            onTogglePin={
-                                isViewerReadOnly ? undefined : (id, pinned) => actions.handlePinImage(id, pinned, { showToast: false })
+                                setSelectedImageIndex(selectedImageIndex + 1);
                             }
-                            onDelete={isViewerReadOnly ? undefined : (id) => actions.handleDeleteViewerImage(id)}
-                            onUpdateNotes={isViewerReadOnly ? undefined : (id, notes) => handlers.handleUpdateNotes(id, notes)}
-                            onUpdatePrompt={isViewerReadOnly ? undefined : (id, prompt) => handlers.handleUpdatePrompt(id, prompt)}
-                            onUpdateNegativePrompt={
-                                isViewerReadOnly ? undefined : (id, prompt) => handlers.handleUpdateNegativePrompt(id, prompt)
-                            }
-                            onUpdateModel={isViewerReadOnly ? undefined : (id, model) => handlers.handleUpdateModel(id, model)}
-                            onUpdateTool={isViewerReadOnly ? undefined : (id, tool) => handlers.handleUpdateTool(id, tool)}
-                            onUpdateGenerationMode={
-                                isViewerReadOnly ? undefined : (id, mode) => handlers.handleUpdateVideoGenerationMode(id, mode)
-                            }
-                            onRevertMetadata={isViewerReadOnly ? undefined : (id) => handlers.handleRevertMetadata(id)}
-                            onSearch={handleViewerSearch}
-                            onSetCollectionMembership={isViewerReadOnly ? undefined : handleSetViewerCollectionMembership}
-                            modelOptions={modelOptions}
-                            isShortcutBlocked={isViewerShortcutBlocked}
-                            canNavigatePrevious={selectedImageIndex !== null && selectedImageIndex > 0}
-                            canNavigateNext={selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1}
-                        />
-                    ) : displayedViewerImage ? (
-                        <ImageViewer
-                            key="image-viewer"
-                            image={displayedViewerImage}
-                            isOpen={true}
-                            isMasked={isImageMasked(
-                                displayedViewerImage,
-                                useSettingsStore.getState().privacyEnabled,
-                                getEffectiveMaskedKeywords(settings)
-                            )}
-                            initiallyRevealed={viewerRevealGrantId === displayedViewerImage.id}
-                            isShortcutBlocked={isViewerShortcutBlocked}
-                            onClose={() => {
-                                referenceNavigationRequestRef.current += 1;
+                        }}
+                        onPrev={() => {
+                            if (selectedImageIndex !== null && selectedImageIndex > 0) {
                                 setViewerRevealGrantId(null);
-                                setSelectedImageIndex(null);
-                                setViewingImageId(null);
-                                setDirectViewerImage(null);
-                            }}
-                            onNext={() => {
-                                if (selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1) {
-                                    setViewerRevealGrantId(null);
-                                    setSelectedImageIndex(selectedImageIndex + 1);
-                                }
-                            }}
-                            onPrev={() => {
-                                if (selectedImageIndex !== null && selectedImageIndex > 0) {
-                                    setViewerRevealGrantId(null);
-                                    setSelectedImageIndex(selectedImageIndex - 1);
-                                }
-                            }}
-                            canNavigateNext={selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1}
-                            canNavigatePrevious={selectedImageIndex !== null && selectedImageIndex > 0}
-                            onUpdatePrompt={isViewerReadOnly ? undefined : (id, prompt) => handlers.handleUpdatePrompt(id, prompt)}
-                            onUpdateNegativePrompt={
-                                isViewerReadOnly ? undefined : (id, neg) => handlers.handleUpdateNegativePrompt(id, neg)
+                                setSelectedImageIndex(selectedImageIndex - 1);
                             }
-                            onUpdateModel={isViewerReadOnly ? undefined : (id, model) => handlers.handleUpdateModel(id, model)}
-                            onUpdateTool={isViewerReadOnly ? undefined : (id, tool) => handlers.handleUpdateTool(id, tool)}
-                            onSetImageKind={
-                                isViewerReadOnly
-                                    ? undefined
-                                    : (id, sourceKindOverride) => actions.handleSetImageSourceKind([id], sourceKindOverride)
+                        }}
+                        onToggleFavorite={isViewerReadOnly ? undefined : (id) => actions.handleFavoriteImage(id, { showToast: false })}
+                        onTogglePin={
+                            isViewerReadOnly ? undefined : (id, pinned) => actions.handlePinImage(id, pinned, { showToast: false })
+                        }
+                        onDelete={isViewerReadOnly ? undefined : (id) => actions.handleDeleteViewerImage(id)}
+                        onUpdateNotes={isViewerReadOnly ? undefined : (id, notes) => handlers.handleUpdateNotes(id, notes)}
+                        onUpdatePrompt={isViewerReadOnly ? undefined : (id, prompt) => handlers.handleUpdatePrompt(id, prompt)}
+                        onUpdateNegativePrompt={
+                            isViewerReadOnly ? undefined : (id, prompt) => handlers.handleUpdateNegativePrompt(id, prompt)
+                        }
+                        onUpdateModel={isViewerReadOnly ? undefined : (id, model) => handlers.handleUpdateModel(id, model)}
+                        onUpdateTool={isViewerReadOnly ? undefined : (id, tool) => handlers.handleUpdateTool(id, tool)}
+                        onUpdateGenerationMode={
+                            isViewerReadOnly ? undefined : (id, mode) => handlers.handleUpdateVideoGenerationMode(id, mode)
+                        }
+                        onRevertMetadata={isViewerReadOnly ? undefined : (id) => handlers.handleRevertMetadata(id)}
+                        onSearch={handleViewerSearch}
+                        onSetCollectionMembership={isViewerReadOnly ? undefined : handleSetViewerCollectionMembership}
+                        modelOptions={modelOptions}
+                        isShortcutBlocked={isViewerShortcutBlocked}
+                        canNavigatePrevious={selectedImageIndex !== null && selectedImageIndex > 0}
+                        canNavigateNext={selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1}
+                    />
+                ) : displayedViewerImage ? (
+                    <ImageViewer
+                        key="image-viewer"
+                        image={displayedViewerImage}
+                        isOpen={true}
+                        isMasked={isImageMasked(
+                            displayedViewerImage,
+                            useSettingsStore.getState().privacyEnabled,
+                            getEffectiveMaskedKeywords(settings)
+                        )}
+                        initiallyRevealed={viewerRevealGrantId === displayedViewerImage.id}
+                        isShortcutBlocked={isViewerShortcutBlocked}
+                        onClose={() => {
+                            referenceNavigationRequestRef.current += 1;
+                            setViewerRevealGrantId(null);
+                            setSelectedImageIndex(null);
+                            setViewingImageId(null);
+                            setDirectViewerImage(null);
+                        }}
+                        onNext={() => {
+                            if (selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1) {
+                                setViewerRevealGrantId(null);
+                                setSelectedImageIndex(selectedImageIndex + 1);
                             }
-                            onToggleFavorite={isViewerReadOnly ? undefined : (id) => actions.handleFavoriteImage(id, { showToast: false })}
-                            onTogglePin={isViewerReadOnly ? undefined : (id, p) => actions.handlePinImage(id, p, { showToast: false })}
-                            onDelete={isViewerReadOnly ? undefined : (id) => actions.handleDeleteViewerImage(id)}
-                            onOpenSettings={() => {
-                                modals.setInitialSettingsTab('intelligence');
-                                modals.openModal('settings');
-                            }}
-                            onUpdateNotes={isViewerReadOnly ? undefined : (id, n) => handlers.handleUpdateNotes(id, n)}
-                            onSearch={handleViewerSearch}
-                            onRevertMetadata={isViewerReadOnly ? undefined : (id) => handlers.handleRevertMetadata(id)}
-                            onRecoverMetadata={isViewerReadOnly ? undefined : () => actions.openMetadataRecovery()}
-                            onSetCollectionMembership={isViewerReadOnly ? undefined : handleSetViewerCollectionMembership}
-                            availableTags={libraryPresentation.availableTags}
-                            modelOptions={modelOptions}
-                            isSidebarOpen={!settings.defaultTheaterMode}
-                            onToggleSidebar={() => setSettings((p) => ({ ...p, defaultTheaterMode: !p.defaultTheaterMode }))}
-                            searchHighlights={searchHighlights}
-                            onOpenReferencedImage={handleOpenReferencedImage}
-                        />
-                    ) : null}
-                </AnimatePresence>
-            </React.Suspense>
+                        }}
+                        onPrev={() => {
+                            if (selectedImageIndex !== null && selectedImageIndex > 0) {
+                                setViewerRevealGrantId(null);
+                                setSelectedImageIndex(selectedImageIndex - 1);
+                            }
+                        }}
+                        canNavigateNext={selectedImageIndex !== null && selectedImageIndex < viewerImages.length - 1}
+                        canNavigatePrevious={selectedImageIndex !== null && selectedImageIndex > 0}
+                        onUpdatePrompt={isViewerReadOnly ? undefined : (id, prompt) => handlers.handleUpdatePrompt(id, prompt)}
+                        onUpdateNegativePrompt={isViewerReadOnly ? undefined : (id, neg) => handlers.handleUpdateNegativePrompt(id, neg)}
+                        onUpdateModel={isViewerReadOnly ? undefined : (id, model) => handlers.handleUpdateModel(id, model)}
+                        onUpdateTool={isViewerReadOnly ? undefined : (id, tool) => handlers.handleUpdateTool(id, tool)}
+                        onSetImageKind={
+                            isViewerReadOnly
+                                ? undefined
+                                : (id, sourceKindOverride) => actions.handleSetImageSourceKind([id], sourceKindOverride)
+                        }
+                        onToggleFavorite={isViewerReadOnly ? undefined : (id) => actions.handleFavoriteImage(id, { showToast: false })}
+                        onTogglePin={isViewerReadOnly ? undefined : (id, p) => actions.handlePinImage(id, p, { showToast: false })}
+                        onDelete={isViewerReadOnly ? undefined : (id) => actions.handleDeleteViewerImage(id)}
+                        onOpenSettings={() => {
+                            modals.setInitialSettingsTab('intelligence');
+                            modals.openModal('settings');
+                        }}
+                        onUpdateNotes={isViewerReadOnly ? undefined : (id, n) => handlers.handleUpdateNotes(id, n)}
+                        onSearch={handleViewerSearch}
+                        onRevertMetadata={isViewerReadOnly ? undefined : (id) => handlers.handleRevertMetadata(id)}
+                        onRecoverMetadata={isViewerReadOnly ? undefined : () => actions.openMetadataRecovery()}
+                        onSetCollectionMembership={isViewerReadOnly ? undefined : handleSetViewerCollectionMembership}
+                        availableTags={libraryPresentation.availableTags}
+                        modelOptions={modelOptions}
+                        isSidebarOpen={!settings.defaultTheaterMode}
+                        onToggleSidebar={() => setSettings((p) => ({ ...p, defaultTheaterMode: !p.defaultTheaterMode }))}
+                        searchHighlights={searchHighlights}
+                        onOpenReferencedImage={handleOpenReferencedImage}
+                    />
+                ) : null}
+            </AnimatePresence>
 
             <AppContextMenu
                 contextMenu={contextMenu}
