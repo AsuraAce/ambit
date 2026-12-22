@@ -101,7 +101,8 @@ const Drawing: React.FC<DrawingProps> = ({ report, makeWorker, onFailed }) => {
             height={PICTURE_H}
             aria-hidden="true"
             data-testid="workflow-picture"
-            className={`h-full w-full object-contain transition-opacity duration-300 motion-reduce:transition-none ${positions ? 'opacity-100' : 'opacity-0'}`}
+            // An animation, not a transition: a saved layout has its positions on the first render, so nothing would change.
+            className={`h-full w-full object-contain ${positions ? 'animate-in fade-in duration-300 motion-reduce:animate-none' : 'opacity-0'}`}
         />
     );
 };
@@ -149,7 +150,7 @@ export const WorkflowPicture: React.FC<WorkflowPictureProps> = ({
             }}
             onClick={() => canOpen && onOpen()}
             className={`group relative block h-[148px] w-full overflow-hidden rounded-xl border border-gray-300 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 dark:border-white/10 ${
-                canOpen ? 'hover:border-sage-500/70 dark:hover:border-sage-500/70' : 'cursor-default'
+                canOpen ? 'cursor-pointer hover:border-sage-500/70 dark:hover:border-sage-500/70' : 'cursor-default'
             }`}
             style={{ background: 'var(--graph-canvas)' }}
         >
