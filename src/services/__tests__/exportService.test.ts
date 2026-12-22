@@ -104,6 +104,90 @@ describe('exportImagesToZip', () => {
         expect(mockedWriteFile).toHaveBeenCalledWith('C:/exports/library.zip', expect.any(Uint8Array), { createNew: true });
     });
 
+    // Generators reuse file names across folders, so a selection can hold the same name twice.
+    it('keeps every item when names repeat, each with its own metadata', async () => {
+        const items = [
+            image({ id: 'C:/a/same.png', filename: 'same.png', notes: 'first' }),
+            image({ id: 'C:/b/same.png', filename: 'same.png', notes: 'second' }),
+            image({ id: 'C:/c/SAME.PNG', filename: 'SAME.PNG', notes: 'third' }),
+            image({ id: 'C:/d/same-2.png', filename: 'same-2.png', notes: 'fourth' }),
+        ].map((item, index) => ({ ...item, metadata: { ...item.metadata, positivePrompt: `prompt ${index}` } }));
+        // The first item finishes last: names follow the selection, not the read order.
+        mockedReadFile.mockImplementation(async (id) => {
+            const index = items.findIndex((item) => item.id === id);
+            if (index === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+            return new Uint8Array([index]);
+        });
+
+        await exportImagesToZip(items, 'C:/exports', 'library');
+
+        // same-2.png is a real file, so the repeats skip that number.
+        const names = ['same.png', 'same-3.png', 'SAME-4.PNG', 'same-2.png'];
+        const zip = await writtenZip();
+        const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'));
+        expect(manifest.map((entry: { filename: string }) => entry.filename)).toEqual(names);
+        expect(manifest.map((entry: { notes: string }) => entry.notes)).toEqual(['first', 'second', 'third', 'fourth']);
+        for (const [index, name] of names.entries()) {
+            expect(await zip.file(name)?.async('uint8array')).toEqual(new Uint8Array([index]));
+            expect(JSON.parse(await zip.file(`metadata/${name}.json`)!.async('string'))).toEqual(items[index].metadata);
+        }
+    });
+
+    it('keeps an error file for every unreadable item when names repeat', async () => {
+        mockedReadFile.mockRejectedValue(new Error('read denied'));
+
+        await exportImagesToZip(
+            [image({ id: 'C:/a/same.png', filename: 'same.png' }), image({ id: 'C:/b/same.png', filename: 'same.png' })],
+            'C:/exports',
+            'errors'
+        );
+
+        const zip = await writtenZip();
+        expect(await zip.file('same.png.error.txt')?.async('string')).toBe('Failed to read local file: C:/a/same.png');
+        expect(await zip.file('same-2.png.error.txt')?.async('string')).toBe('Failed to read local file: C:/b/same.png');
+    });
+
+    it('keeps every item fetched as a fallback when names repeat', async () => {
+        mockedReadFile.mockRejectedValue(new Error('not a local file'));
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                if (url.includes('offline')) throw new Error('offline');
+                return { blob: async () => new Blob([url]) };
+            })
+        );
+        const remote = (url: string, filename: string) => image({ id: url, url, filename });
+
+        await exportImagesToZip(
+            [
+                remote('https://example.test/a', 'same.png'),
+                remote('https://example.test/b', 'same.png'),
+                remote('https://offline.test/a', 'lost.png'),
+                remote('https://offline.test/b', 'lost.png'),
+            ],
+            'C:/exports',
+            'remote'
+        );
+
+        const zip = await writtenZip();
+        const read = async (name: string) => zip.file(name)?.async('string');
+        expect.soft(await read('same.png')).toBe('https://example.test/a');
+        expect.soft(await read('same-2.png')).toBe('https://example.test/b');
+        expect.soft(await read('lost.png.error.txt')).toBe('Failed to download source item: https://offline.test/a');
+        expect.soft(await read('lost-2.png.error.txt')).toBe('Failed to download source item: https://offline.test/b');
+    });
+
+    it('never lets an item replace the manifest', async () => {
+        mockedReadFile.mockResolvedValue(new Uint8Array([1]));
+
+        await exportImagesToZip([image({ filename: 'Manifest.json' })], 'C:/exports', 'library');
+
+        const zip = await writtenZip();
+        expect(JSON.parse(await zip.file('manifest.json')!.async('string'))[0].filename).toBe('Manifest-2.json');
+        expect(zip.file('Manifest-2.json')).not.toBeNull();
+        expect(zip.file('Manifest.json')).toBeNull();
+    });
+
     it('archives original video bytes alongside images', async () => {
         const videoBytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
         mockedReadFile.mockResolvedValueOnce(videoBytes);
