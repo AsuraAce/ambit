@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { AIImage, GeneratorTool } from '../types';
+import { AIImage, GeneratorTool, type ImageMetadata, type VideoGenerationMode, type VideoMetadataField } from '../types';
 import { useToast } from './useToast';
 import {
     deleteRemovedImagesFromDisk,
@@ -15,7 +15,7 @@ import {
 } from '../services/db/imageRepo';
 import { useLibraryStore } from '../stores/libraryStore';
 import { removeImagesFromQueryCaches, updateImagesQueryCaches } from '../utils/imageQueryCache';
-import { beginImageFieldWrite } from '../utils/imageFieldWrites';
+import { beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
 import type { ActiveImageStateAdapter } from './activeImageState';
 import { invalidateInvokeReferenceQueries } from '../services/db/invokeReferenceRepo';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution, ExactDuplicateResolutionResult } from '../bindings';
@@ -29,6 +29,34 @@ interface UseAppHandlersProps {
     refreshHiddenAvailability: () => Promise<void>;
     activeImageState?: ActiveImageStateAdapter;
 }
+
+interface MetadataEdit {
+    updates: Partial<ImageMetadata>;
+    /** The fields a video marks as set by the user. */
+    sourceFields: VideoMetadataField[];
+    /** Names the field in the message about a failed save. */
+    label: string;
+    /** Whether the edit keeps the metadata it started from for "Revert to original". */
+    keepsOriginal?: boolean;
+}
+
+// An undefined value removes its key: the viewers let a key on the gallery row, even an undefined one,
+// hide the value in the full record.
+const patchKeys = <T extends object>(target: T | undefined, patch: Partial<T>): T => {
+    const patched = { ...target, ...patch } as T;
+    for (const key of Object.keys(patch) as (keyof T)[]) {
+        if (patch[key] === undefined) Reflect.deleteProperty(patched, key);
+    }
+    return patched;
+};
+
+const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AIImage => {
+    const metadata = patchKeys(image.metadata, value.metadata);
+    if (Object.keys(value.fieldSources).length > 0) {
+        metadata.fieldSources = patchKeys(metadata.fieldSources, value.fieldSources);
+    }
+    return { ...image, metadata };
+};
 
 export const useAppHandlers = ({
     images,
@@ -55,29 +83,69 @@ export const useAppHandlers = ({
         setImages((prev) => prev.map((image) => (image.id === id ? updater(image) : image)));
     };
 
+    const refreshFacet = (facet: 'checkpoints' | 'tools') => {
+        rebuildFacetCacheIncremental(facet)
+            .then(() => incrementFacetCacheVersion())
+            .catch((error) => console.error('Failed to refresh facet cache', error));
+    };
+
+    // Shows a metadata edit at once and saves it. A failed save puts back only what this edit changed (#498).
+    const saveMetadataEdit = async (img: AIImage, field: MetadataEditField, edit: MetadataEdit): Promise<boolean> => {
+        const { updates, sourceFields, label, keepsOriginal = true } = edit;
+        const { id, metadata } = img;
+        const videoFields = img.mediaType === 'video' ? sourceFields : [];
+        const next: MetadataEditValue = {
+            metadata: updates,
+            fieldSources: Object.fromEntries(videoFields.map((key) => [key, 'user_override'])),
+        };
+        const previous: MetadataEditValue = {
+            metadata: Object.fromEntries(Object.keys(updates).map((key) => [key, metadata[key as keyof ImageMetadata]])),
+            fieldSources: Object.fromEntries(videoFields.map((key) => [key, metadata.fieldSources?.[key]])),
+        };
+        const originalMetadata = img.originalMetadata || { ...metadata };
+
+        updateImage(id, (current) => ({
+            ...applyMetadataEdit(current, next),
+            ...(keepsOriginal ? { originalMetadata: current.originalMetadata || originalMetadata } : {}),
+        }));
+        // Recorded after the optimistic update, so a throw there leaves no unsettled write behind.
+        const write = beginImageFieldWrite(field, [{ id, previous, next }]);
+        const originalWrite = beginImageFieldWrite(
+            'originalMetadata',
+            keepsOriginal ? [{ id, previous: img.originalMetadata, next: originalMetadata }] : []
+        );
+        try {
+            await updateImageMetadataFields(id, { ...updates });
+        } catch (error) {
+            console.error(`[Metadata] Failed to save the ${label}`, error);
+            const revert = write.settle([id]).get(id);
+            const originalRevert = originalWrite.settle([id]).get(id);
+            if (revert || originalRevert) {
+                updateImage(id, (current) => ({
+                    ...(revert ? applyMetadataEdit(current, revert[field]) : current),
+                    ...originalRevert,
+                }));
+            }
+            addToast(`Failed to save the ${label}`, 'error');
+            return false;
+        }
+        write.settle();
+        originalWrite.settle();
+        addToast('Updated', 'success');
+        return true;
+    };
+
     const handleUpdatePrompt = async (id: string, prompt: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
         const img = getImage(id);
         if (!img) return;
         if ((img.metadata.positivePrompt ?? '') === prompt) return;
 
-        const originalMetadata = img.originalMetadata || { ...img.metadata };
-        const updatedImg = {
-            ...img,
-            originalMetadata,
-            metadata: {
-                ...img.metadata,
-                positivePrompt: prompt,
-                fieldSources:
-                    img.mediaType === 'video'
-                        ? { ...img.metadata.fieldSources, positivePrompt: 'user_override' as const }
-                        : img.metadata.fieldSources,
-            },
-        };
-
-        updateImage(id, () => updatedImg);
-        await updateImageMetadataFields(id, { positivePrompt: prompt });
-        addToast('Updated', 'success');
+        await saveMetadataEdit(img, 'positivePrompt', {
+            updates: { positivePrompt: prompt },
+            sourceFields: ['positivePrompt'],
+            label: 'prompt',
+        });
     };
 
     const handleUpdateNegativePrompt = async (id: string, negativePrompt: string) => {
@@ -86,23 +154,11 @@ export const useAppHandlers = ({
         if (!img) return;
         if ((img.metadata.negativePrompt ?? '') === negativePrompt) return;
 
-        const originalMetadata = img.originalMetadata || { ...img.metadata };
-        const updatedImg = {
-            ...img,
-            originalMetadata,
-            metadata: {
-                ...img.metadata,
-                negativePrompt,
-                fieldSources:
-                    img.mediaType === 'video'
-                        ? { ...img.metadata.fieldSources, negativePrompt: 'user_override' as const }
-                        : img.metadata.fieldSources,
-            },
-        };
-
-        updateImage(id, () => updatedImg);
-        await updateImageMetadataFields(id, { negativePrompt });
-        addToast('Updated', 'success');
+        await saveMetadataEdit(img, 'negativePrompt', {
+            updates: { negativePrompt },
+            sourceFields: ['negativePrompt'],
+            label: 'negative prompt',
+        });
     };
 
     const handleUpdateModel = async (id: string, model: string) => {
@@ -112,29 +168,13 @@ export const useAppHandlers = ({
         const normalizedModel = model.trim();
         if (!normalizedModel || (img.metadata.overrideModel || img.metadata.model) === normalizedModel) return;
 
-        const originalMetadata = img.originalMetadata || { ...img.metadata };
-        const updatedImg = {
-            ...img,
-            originalMetadata,
-            metadata: {
-                ...img.metadata,
-                overrideModel: normalizedModel,
-                fieldSources:
-                    img.mediaType === 'video'
-                        ? { ...img.metadata.fieldSources, model: 'user_override' as const, overrideModel: 'user_override' as const }
-                        : img.metadata.fieldSources,
-            },
-        };
-
-        updateImage(id, () => updatedImg);
-        await updateImageMetadataFields(id, { overrideModel: normalizedModel });
-
+        const saved = await saveMetadataEdit(img, 'overrideModel', {
+            updates: { overrideModel: normalizedModel },
+            sourceFields: ['model', 'overrideModel'],
+            label: 'model',
+        });
         // Ensure filter panel is updated
-        rebuildFacetCacheIncremental('checkpoints')
-            .then(() => incrementFacetCacheVersion())
-            .catch((error) => console.error('Failed to refresh facet cache', error));
-
-        addToast('Updated', 'success');
+        if (saved) refreshFacet('checkpoints');
     };
 
     const handleUpdateTool = async (id: string, tool: GeneratorTool) => {
@@ -143,29 +183,9 @@ export const useAppHandlers = ({
         if (!img) return;
         if (img.metadata.tool === tool) return;
 
-        const originalMetadata = img.originalMetadata || { ...img.metadata };
-        const updatedImg = {
-            ...img,
-            originalMetadata,
-            metadata: {
-                ...img.metadata,
-                tool,
-                fieldSources:
-                    img.mediaType === 'video'
-                        ? { ...img.metadata.fieldSources, tool: 'user_override' as const }
-                        : img.metadata.fieldSources,
-            },
-        };
-
-        updateImage(id, () => updatedImg);
-        await updateImageMetadataFields(id, { tool });
-
+        const saved = await saveMetadataEdit(img, 'tool', { updates: { tool }, sourceFields: ['tool'], label: 'generator' });
         // Ensure filter panel is updated
-        rebuildFacetCacheIncremental('tools')
-            .then(() => incrementFacetCacheVersion())
-            .catch((error) => console.error('Failed to refresh facet cache', error));
-
-        addToast('Updated', 'success');
+        if (saved) refreshFacet('tools');
     };
 
     const handleUpdateVideoGenerationMode = async (id: string, generationMode: string) => {
@@ -173,22 +193,13 @@ export const useAppHandlers = ({
         const img = getImage(id);
         if (!img) return;
         if ((img.metadata.generationMode ?? 'unknown') === generationMode) return;
-        const updatedImg = {
-            ...img,
-            metadata: {
-                ...img.metadata,
-                generationMode,
-                generationType: generationMode,
-                fieldSources: {
-                    ...img.metadata.fieldSources,
-                    generationMode: 'user_override' as const,
-                    generationType: 'user_override' as const,
-                },
-            },
-        } as AIImage;
-        updateImage(id, () => updatedImg);
-        await updateImageMetadataFields(id, { generationMode, generationType: generationMode });
-        addToast('Updated', 'success');
+
+        await saveMetadataEdit(img, 'generationMode', {
+            updates: { generationMode: generationMode as VideoGenerationMode, generationType: generationMode },
+            sourceFields: ['generationMode', 'generationType'],
+            label: 'generation mode',
+            keepsOriginal: false,
+        });
     };
 
     const handleGroupImages = (ids: string[]) => {

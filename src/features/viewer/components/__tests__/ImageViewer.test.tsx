@@ -394,6 +394,39 @@ describe('ImageViewer full metadata loading', () => {
         });
     });
 
+    // A refused prompt edit is put back seconds later, when the user may be typing in the next field (#498).
+    it('keeps unsaved text when the saved value of that or another field changes', async () => {
+        const props = {
+            onSetCollectionMembership: vi.fn().mockResolvedValue(true),
+            onClose: vi.fn(),
+            onNext: vi.fn(),
+            onPrev: vi.fn(),
+            onSearch: vi.fn(),
+            onToggleFavorite: vi.fn(),
+            onOpenSettings: vi.fn(),
+            isOpen: true,
+        };
+        const edited = { ...lightImage, metadata: metadata('Edited prompt'), originalMetadata: lightImage.metadata };
+        const view = render(<ImageViewer {...props} image={edited} />);
+        await waitFor(() => expect(captures.sidebar?.isLoading).toBe(false));
+        act(() => {
+            (captures.sidebar?.setNegativePromptValue as (value: string) => void)('half-typed negative');
+            (captures.sidebar?.setNotes as (value: string) => void)('half-typed note');
+        });
+
+        view.rerender(<ImageViewer {...props} image={lightImage} />);
+
+        expect(captures.sidebar).toMatchObject({
+            promptValue: lightImage.metadata.positivePrompt,
+            negativePromptValue: 'half-typed negative',
+            notes: 'half-typed note',
+        });
+
+        act(() => (captures.sidebar?.setPromptValue as (value: string) => void)('newer text'));
+        view.rerender(<ImageViewer {...props} image={edited} />);
+        expect(captures.sidebar?.promptValue).toBe('newer text');
+    });
+
     it('keeps an Automatic kind reset authoritative over stale full metadata', async () => {
         const staleFullImage: AIImage = {
             ...lightImage,

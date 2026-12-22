@@ -305,25 +305,25 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         notes: displayImage.notes,
         positivePrompt: displayImage.metadata.positivePrompt,
         negativePrompt: displayImage.metadata.negativePrompt,
-        originalMetadata: displayImage.originalMetadata,
     });
+    const isOtherImage = handledBuffers.id !== displayImage.id;
     if (
-        handledBuffers.id !== displayImage.id ||
+        isOtherImage ||
         handledBuffers.notes !== displayImage.notes ||
         handledBuffers.positivePrompt !== displayImage.metadata.positivePrompt ||
-        handledBuffers.negativePrompt !== displayImage.metadata.negativePrompt ||
-        handledBuffers.originalMetadata !== displayImage.originalMetadata
+        handledBuffers.negativePrompt !== displayImage.metadata.negativePrompt
     ) {
         setHandledBuffers({
             id: displayImage.id,
             notes: displayImage.notes,
             positivePrompt: displayImage.metadata.positivePrompt,
             negativePrompt: displayImage.metadata.negativePrompt,
-            originalMetadata: displayImage.originalMetadata,
         });
-        setNotes(displayImage.notes || '');
-        setPromptValue(displayImage.metadata.positivePrompt || '');
-        setNegativePromptValue(displayImage.metadata.negativePrompt || '');
+        // Text typed since the last saved value stays: a failed save is put back late (#498).
+        const follow = (draft: string, was = '', now = '') => (isOtherImage || draft === was ? now : draft);
+        setNotes(follow(notes, handledBuffers.notes, displayImage.notes));
+        setPromptValue(follow(promptValue, handledBuffers.positivePrompt, displayImage.metadata.positivePrompt));
+        setNegativePromptValue(follow(negativePromptValue, handledBuffers.negativePrompt, displayImage.metadata.negativePrompt));
     }
 
     // Reset zoom and the AI result when the display image changes

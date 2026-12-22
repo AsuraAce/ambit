@@ -78,7 +78,7 @@ const flagChanges = <F extends 'isFavorite' | 'isPinned'>(
     if (previousActiveImage) previousById.set(previousActiveImage.id, previousActiveImage);
     return ids.flatMap((id) => {
         const previous = previousById.get(id);
-        return previous ? [{ id, previous: previous[field], next }] : [];
+        return previous ? [{ id, previous: previous[field], next } as ImageFieldChange<F>] : [];
     });
 };
 

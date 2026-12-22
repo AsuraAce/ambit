@@ -510,6 +510,25 @@ describe('VideoViewer', () => {
         expect(view.props.onUpdateModel).not.toHaveBeenCalled();
     });
 
+    // A refused prompt edit is put back seconds later, when the user may be typing in the next field (#498).
+    it('keeps unsaved text when the saved value of that or another prompt changes', () => {
+        mocks.settings.viewerPreferredTab = 'metadata';
+        const edited = { ...video, metadata: { ...video.metadata, positivePrompt: 'edited prompt' } };
+        const view = setup(false, edited);
+        fireEvent.change(screen.getByLabelText('Negative prompt'), { target: { value: 'half-typed negative' } });
+
+        view.rerender(
+            <VideoViewer {...view.props} video={{ ...edited, metadata: { ...video.metadata, positivePrompt: 'saved prompt' } }} />
+        );
+
+        expect((screen.getByLabelText('Positive prompt') as HTMLTextAreaElement).value).toBe('saved prompt');
+        expect((screen.getByLabelText('Negative prompt') as HTMLTextAreaElement).value).toBe('half-typed negative');
+
+        fireEvent.change(screen.getByLabelText('Positive prompt'), { target: { value: 'newer text' } });
+        view.rerender(<VideoViewer {...view.props} video={{ ...video, ...edited }} />);
+        expect((screen.getByLabelText('Positive prompt') as HTMLTextAreaElement).value).toBe('newer text');
+    });
+
     it('shows video evidence and exposes explicit metadata overrides', async () => {
         const { props } = setup(false, {
             metadata: {
