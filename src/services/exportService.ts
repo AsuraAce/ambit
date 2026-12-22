@@ -12,15 +12,20 @@ const uniqueEntryNames = (images: AIImage[]): string[] => {
     const used = new Set(['manifest.json']);
     // Numbered names also avoid the real names of items later in the selection.
     const taken = new Set([...used, ...images.map((img) => img.filename.toLowerCase())]);
+    // Restarting at 2 for every repeat would freeze the window when thousands share one name.
+    const nextSuffix = new Map<string, number>();
 
     return images.map(({ filename }) => {
+        const key = filename.toLowerCase();
         let name = filename;
-        if (used.has(name.toLowerCase())) {
+        if (used.has(key)) {
             const dot = filename.lastIndexOf('.');
             const stemEnd = dot > 0 ? dot : filename.length;
-            for (let suffix = 2; taken.has(name.toLowerCase()); suffix++) {
+            let suffix = nextSuffix.get(key) ?? 2;
+            for (; taken.has(name.toLowerCase()); suffix++) {
                 name = `${filename.slice(0, stemEnd)}-${suffix}${filename.slice(stemEnd)}`;
             }
+            nextSuffix.set(key, suffix);
         }
         used.add(name.toLowerCase());
         taken.add(name.toLowerCase());

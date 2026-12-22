@@ -147,6 +147,36 @@ describe('exportImagesToZip', () => {
         expect(await zip.file('same-2.png.error.txt')?.async('string')).toBe('Failed to read local file: C:/b/same.png');
     });
 
+    it('keeps every item fetched as a fallback when names repeat', async () => {
+        mockedReadFile.mockRejectedValue(new Error('not a local file'));
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => {
+                if (url.includes('offline')) throw new Error('offline');
+                return { blob: async () => new Blob([url]) };
+            })
+        );
+        const remote = (url: string, filename: string) => image({ id: url, url, filename });
+
+        await exportImagesToZip(
+            [
+                remote('https://example.test/a', 'same.png'),
+                remote('https://example.test/b', 'same.png'),
+                remote('https://offline.test/a', 'lost.png'),
+                remote('https://offline.test/b', 'lost.png'),
+            ],
+            'C:/exports',
+            'remote'
+        );
+
+        const zip = await writtenZip();
+        const read = async (name: string) => zip.file(name)?.async('string');
+        expect.soft(await read('same.png')).toBe('https://example.test/a');
+        expect.soft(await read('same-2.png')).toBe('https://example.test/b');
+        expect.soft(await read('lost.png.error.txt')).toBe('Failed to download source item: https://offline.test/a');
+        expect.soft(await read('lost-2.png.error.txt')).toBe('Failed to download source item: https://offline.test/b');
+    });
+
     it('never lets an item replace the manifest', async () => {
         mockedReadFile.mockResolvedValue(new Uint8Array([1]));
 
