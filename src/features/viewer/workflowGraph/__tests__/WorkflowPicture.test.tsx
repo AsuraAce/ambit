@@ -99,6 +99,24 @@ describe('WorkflowPicture', () => {
         const { button, onOpen } = show(null, false);
         fireEvent.click(button);
         expect(onOpen).not.toHaveBeenCalled();
+        expect(button.classList).not.toContain('cursor-pointer');
+    });
+
+    // A saved layout is ready on the first render, where a CSS transition has nothing to change from.
+    it('fades a saved layout in from its first render, and shows the hand cursor once it can open', () => {
+        const { button } = show(report(level([canvasNode('a', at(0))])));
+        const picture = screen.getByTestId('workflow-picture');
+        for (const name of ['animate-in', 'fade-in', 'motion-reduce:animate-none']) expect(picture.classList).toContain(name);
+        expect(button.classList).toContain('cursor-pointer');
+    });
+
+    it('keeps the picture hidden until Ambit has laid the workflow out, then fades it in', async () => {
+        show(report(level([canvasNode('a', { pos: null })]), { hasSavedLayout: false }));
+        const picture = screen.getByTestId('workflow-picture');
+        expect(picture.classList).toContain('opacity-0');
+        expect(picture.classList).not.toContain('animate-in');
+        await vi.waitFor(() => expect(picture.classList).toContain('animate-in'));
+        expect(picture.classList).not.toContain('opacity-0');
     });
 
     // The image viewer listens on the window and closes on Space: the picture has to keep its own activation keys.
