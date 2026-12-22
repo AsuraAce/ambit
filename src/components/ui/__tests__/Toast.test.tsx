@@ -29,6 +29,8 @@ describe('ToastContainer', () => {
             />
         );
 
+        // The video viewer leaves the keys to buttons inside this marker.
+        expect(screen.getByRole('button', { name: 'Undo' }).closest('[data-toasts] button')).toBeTruthy();
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
         expect(action).toHaveBeenCalledOnce();
         expect(removeToast).toHaveBeenCalledWith('success');

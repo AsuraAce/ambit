@@ -37,6 +37,8 @@ const VIDEO_VIEWER_TABS: readonly ViewerTabDefinition<VideoViewerTab>[] = [
     { id: 'workflow', label: 'Workflow' },
 ];
 const VIDEO_VIEWER_TAB_IDS = VIDEO_VIEWER_TABS.map((tab) => tab.id);
+/** The viewer itself is a dialog too. */
+const FRONT_BUTTONS = '[role="dialog"] button, [data-activity-dock] button, [data-toasts] button';
 
 interface VideoViewerProps {
     video: VideoAsset;
@@ -224,11 +226,14 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
                 onClose();
                 return;
             }
-            if (event.target instanceof Element && event.target.closest('button')) return;
+            // A focused button owns its keys only when it is in front: in this viewer, a dialog, the dock or a toast.
+            // The gallery card that opened the viewer keeps the focus behind it, and must not get them.
+            if (event.target instanceof Element && event.target.closest(FRONT_BUTTONS)) return;
             if (event.key === ' ') {
+                // Also without a player: Space would click that card and open its image again.
+                event.preventDefault();
                 const player = playerRef.current;
                 if (!player) return;
-                event.preventDefault();
                 if (player.paused) void player.play().catch(() => undefined);
                 else player.pause();
             } else if (event.key === 'ArrowRight' && canNavigateNext) onNext();

@@ -682,6 +682,79 @@ describe('VideoViewer', () => {
         expect(props.onClose).toHaveBeenCalledOnce();
     });
 
+    // The gallery card that opened the viewer keeps the focus behind it. A Space it receives would open its image again.
+    describe('with the focus on a button outside the viewer', () => {
+        const focusOutsideButton = (container?: { name: string; value: string }) => {
+            const parent = document.createElement('div');
+            if (container) parent.setAttribute(container.name, container.value);
+            const button = document.createElement('button');
+            parent.appendChild(button);
+            document.body.appendChild(parent);
+            button.focus();
+            return { button, remove: () => parent.remove() };
+        };
+        const pressSpace = (target: Element) => {
+            const event = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+            target.dispatchEvent(event);
+            return event;
+        };
+
+        it('plays, seeks and navigates instead of leaving the keys to the gallery card', async () => {
+            const { props } = setup();
+            const player = await waitFor(() => {
+                const element = document.querySelector('video') as HTMLVideoElement | null;
+                expect(element).not.toBeNull();
+                return element as HTMLVideoElement;
+            });
+            const play = vi.spyOn(player, 'play').mockResolvedValue(undefined);
+            Object.defineProperty(player, 'paused', { configurable: true, value: true });
+            Object.defineProperty(player, 'duration', { configurable: true, value: 60 });
+            player.currentTime = 30;
+            const card = focusOutsideButton();
+
+            expect(pressSpace(card.button).defaultPrevented).toBe(true);
+            expect(play).toHaveBeenCalledOnce();
+            fireEvent.keyDown(card.button, { key: 'l' });
+            expect(player.currentTime).toBe(40);
+            fireEvent.keyDown(card.button, { key: 'ArrowLeft' });
+            fireEvent.keyDown(card.button, { key: 'ArrowRight' });
+            expect(props.onPrev).toHaveBeenCalledOnce();
+            expect(props.onNext).toHaveBeenCalledOnce();
+            card.remove();
+        });
+
+        it.each([
+            ['is hidden behind the privacy gate', true, {}],
+            ['is missing its file', false, { isMissing: true }],
+        ])('keeps Space from the gallery card when the video %s', (_state, isMasked, overrides) => {
+            setup(isMasked, overrides);
+            expect(document.querySelector('video')).toBeNull();
+            const card = focusOutsideButton();
+            expect(pressSpace(card.button).defaultPrevented).toBe(true);
+            card.remove();
+        });
+
+        it.each([
+            ['the activity dock', { name: 'data-activity-dock', value: '' }],
+            ['a toast', { name: 'data-toasts', value: '' }],
+            ['a dialog above the viewer', { name: 'role', value: 'dialog' }],
+        ])('leaves the keys to a button on %s', async (_place, container) => {
+            const { props } = setup();
+            const player = await waitFor(() => {
+                const element = document.querySelector('video') as HTMLVideoElement | null;
+                expect(element).not.toBeNull();
+                return element as HTMLVideoElement;
+            });
+            const play = vi.spyOn(player, 'play').mockResolvedValue(undefined);
+            const front = focusOutsideButton(container);
+            expect(pressSpace(front.button).defaultPrevented).toBe(false);
+            fireEvent.keyDown(front.button, { key: 'ArrowRight' });
+            expect(play).not.toHaveBeenCalled();
+            expect(props.onNext).not.toHaveBeenCalled();
+            front.remove();
+        });
+    });
+
     it('leaves playback, seeking and navigation keys to the workflow graph while it is open', async () => {
         const { props } = setup();
         const player = await waitFor(() => {
