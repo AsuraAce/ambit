@@ -170,7 +170,7 @@ Collection workflows include:
 
 Deleting a collection removes the collection, not the source image files.
 
-An export never replaces an existing ZIP. When the archive name is already taken in the chosen folder, Ambit adds a number (`-2`, `-3`) and shows the saved name.
+An export never replaces an existing ZIP. When the archive name is already taken in the chosen folder, Ambit adds a number (`-2`, `-3`) and shows the saved name. Items in one export that share a file name are numbered the same way, so every item is kept.
 
 Smart collection editing is available from Edit Filters in the collection context menu. In the editor you can remove individual rule chips, Save Changes, Update with Current View to overwrite the saved rules with your active filters, or Remove All Rules (Make Static) to turn the collection into a manual collection.
 

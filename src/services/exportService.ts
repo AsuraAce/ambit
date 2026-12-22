@@ -4,6 +4,30 @@ import { exists, writeFile } from '@tauri-apps/plugin-fs';
 import { join } from '@tauri-apps/api/path';
 import { readLibraryFile } from './assetScope';
 
+/**
+ * One ZIP entry name per image, in selection order. A repeated name gets a number, since a second
+ * entry with the same name would replace the first. Case is ignored, as it is when Windows extracts.
+ */
+const uniqueEntryNames = (images: AIImage[]): string[] => {
+    const used = new Set(['manifest.json']);
+    // Numbered names also avoid the real names of items later in the selection.
+    const taken = new Set([...used, ...images.map((img) => img.filename.toLowerCase())]);
+
+    return images.map(({ filename }) => {
+        let name = filename;
+        if (used.has(name.toLowerCase())) {
+            const dot = filename.lastIndexOf('.');
+            const stemEnd = dot > 0 ? dot : filename.length;
+            for (let suffix = 2; taken.has(name.toLowerCase()); suffix++) {
+                name = `${filename.slice(0, stemEnd)}-${suffix}${filename.slice(stemEnd)}`;
+            }
+        }
+        used.add(name.toLowerCase());
+        taken.add(name.toLowerCase());
+        return name;
+    });
+};
+
 /** Returns the saved file's name, which gets a number when the requested name is taken. */
 export const exportImagesToZip = async (
     images: AIImage[],
@@ -13,10 +37,11 @@ export const exportImagesToZip = async (
 ): Promise<string> => {
     const zip = new JSZip();
     const metadataFolder = zip.folder('metadata')!;
+    const entryNames = uniqueEntryNames(images);
 
     // Create a global manifest
-    const manifest = images.map((img) => ({
-        filename: img.filename,
+    const manifest = images.map((img, index) => ({
+        filename: entryNames[index],
         mediaType: img.mediaType ?? 'image',
         metadata: img.metadata,
         notes: img.notes,
@@ -45,16 +70,16 @@ export const exportImagesToZip = async (
     let count = 0;
 
     // Process library items. Raw reads are binary-safe for images and videos.
-    const processItem = async (img: AIImage) => {
+    const processItem = async (img: AIImage, entryName: string) => {
         try {
             // Rust reads the original; the webview has no fs access to library folders.
             const data = await readLibraryFile(img.id);
 
             // Add the original media file to the root of the ZIP.
-            zip.file(img.filename, data);
+            zip.file(entryName, data);
 
             // Add individual metadata file
-            metadataFolder.file(`${img.filename}.json`, JSON.stringify(img.metadata, null, 2));
+            metadataFolder.file(`${entryName}.json`, JSON.stringify(img.metadata, null, 2));
         } catch (err) {
             console.error(`Failed to read file ${img.filename}`, err);
             // Fallback: try fetching if URL is http/blob (unlikely for local files but safe)
@@ -62,12 +87,12 @@ export const exportImagesToZip = async (
                 try {
                     const response = await fetch(img.url);
                     const blob = await response.blob();
-                    zip.file(img.filename, blob);
+                    zip.file(entryName, blob);
                 } catch {
-                    zip.file(`${img.filename}.error.txt`, `Failed to download source item: ${img.url}`);
+                    zip.file(`${entryName}.error.txt`, `Failed to download source item: ${img.url}`);
                 }
             } else {
-                zip.file(`${img.filename}.error.txt`, `Failed to read local file: ${img.id}`);
+                zip.file(`${entryName}.error.txt`, `Failed to read local file: ${img.id}`);
             }
         } finally {
             count++;
@@ -82,7 +107,7 @@ export const exportImagesToZip = async (
             while (nextIndex < total) {
                 const index = nextIndex;
                 nextIndex += 1;
-                await processItem(images[index]);
+                await processItem(images[index], entryNames[index]);
             }
         })
     );
