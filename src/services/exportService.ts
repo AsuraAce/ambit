@@ -1,15 +1,16 @@
 import JSZip from 'jszip';
 import { AIImage, isVideoAsset } from '../types';
-import { writeFile } from '@tauri-apps/plugin-fs';
+import { exists, writeFile } from '@tauri-apps/plugin-fs';
 import { join } from '@tauri-apps/api/path';
 import { readLibraryFile } from './assetScope';
 
+/** Returns the saved file's name, which gets a number when the requested name is taken. */
 export const exportImagesToZip = async (
     images: AIImage[],
     destinationFolder: string,
     zipFilename: string,
     onProgress?: (current: number, total: number) => void
-): Promise<void> => {
+): Promise<string> => {
     const zip = new JSZip();
     const metadataFolder = zip.folder('metadata')!;
 
@@ -90,6 +91,14 @@ export const exportImagesToZip = async (
     const content = await zip.generateAsync({ type: 'uint8array' });
 
     // Save natively using Tauri
-    const finalPath = await join(destinationFolder, zipFilename.endsWith('.zip') ? zipFilename : `${zipFilename}.zip`);
-    await writeFile(finalPath, content);
+    const baseName = zipFilename.endsWith('.zip') ? zipFilename.slice(0, -'.zip'.length) : zipFilename;
+    let savedName = `${baseName}.zip`;
+    let finalPath = await join(destinationFolder, savedName);
+    for (let suffix = 2; await exists(finalPath); suffix++) {
+        savedName = `${baseName}-${suffix}.zip`;
+        finalPath = await join(destinationFolder, savedName);
+    }
+    // createNew fails the export instead of replacing a file created since the check.
+    await writeFile(finalPath, content, { createNew: true });
+    return savedName;
 };

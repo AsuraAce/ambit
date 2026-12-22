@@ -39,8 +39,8 @@ export const useExportOps = ({ images }: UseExportOpsProps) => {
                 }
 
                 const { exportImagesToZip } = await import('../services/exportService');
-                await exportImagesToZip(targetImages, destinationFolder, filename);
-                addToast(`Export complete`, 'success');
+                const savedName = await exportImagesToZip(targetImages, destinationFolder, filename);
+                addToast(`Exported to ${savedName}`, 'success');
                 if (onComplete) onComplete();
             } catch (error) {
                 console.error('Export error', error);

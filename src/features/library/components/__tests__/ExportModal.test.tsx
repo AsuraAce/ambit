@@ -25,6 +25,24 @@ describe('ExportModal', () => {
         expect(onClose).toHaveBeenCalledTimes(2);
     });
 
+    // #628: the name used the UTC date, which is a different day in the evening or early morning.
+    it('proposes the local date in the archive name', () => {
+        vi.useFakeTimers({ now: new Date('2026-03-04T23:30:00Z'), toFake: ['Date'] });
+        // The local clock already shows the next day, whatever time zone runs the test.
+        const local = [
+            vi.spyOn(Date.prototype, 'getFullYear').mockReturnValue(2026),
+            vi.spyOn(Date.prototype, 'getMonth').mockReturnValue(2),
+            vi.spyOn(Date.prototype, 'getDate').mockReturnValue(5),
+        ];
+        try {
+            render(<ExportModal isOpen onClose={vi.fn()} count={1} onConfirm={vi.fn()} isExporting={false} />);
+            expect((screen.getByPlaceholderText('Enter filename...') as HTMLInputElement).value).toBe('ambit_export_2026-03-05');
+        } finally {
+            local.forEach((spy) => spy.mockRestore());
+            vi.useRealTimers();
+        }
+    });
+
     it('validates the name and folder before confirming', async () => {
         mockedOpen.mockResolvedValueOnce(null).mockResolvedValueOnce('C:/Exports');
         const onConfirm = vi.fn();

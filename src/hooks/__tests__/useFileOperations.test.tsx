@@ -218,6 +218,7 @@ describe('useFileOperations', () => {
     describe('exportImages', () => {
         it('should call export service with correct parameters', async () => {
             const { exportImagesToZip } = await import('../../services/exportService');
+            vi.mocked(exportImagesToZip).mockResolvedValue('test.zip');
             const { result } = renderFileOperations();
 
             await act(async () => {
@@ -225,7 +226,7 @@ describe('useFileOperations', () => {
             });
 
             expect(exportImagesToZip).toHaveBeenCalledWith([mockImages[0]], 'C:/dest', 'test.zip');
-            expect(mockAddToast).toHaveBeenCalledWith('Export complete', 'success');
+            expect(mockAddToast).toHaveBeenCalledWith('Exported to test.zip', 'success');
         });
 
         it('should bail if no images match the IDs', async () => {

@@ -68,6 +68,7 @@ describe('useExportOps', () => {
         const local = image('local');
         const remote = image('remote');
         mocks.getImagesByIds.mockResolvedValue([local, remote]);
+        mocks.exportImagesToZip.mockResolvedValue('selected-2.zip');
         const onComplete = vi.fn();
         const { result } = renderHook(() => useExportOps({ images: [local] }));
 
@@ -75,7 +76,8 @@ describe('useExportOps', () => {
 
         expect(mocks.getImagesByIds).toHaveBeenCalledWith(['local', 'remote']);
         expect(mocks.exportImagesToZip).toHaveBeenCalledWith([local, remote], 'C:/out', 'selected.zip');
-        expect(mocks.addToast).toHaveBeenCalledWith('Export complete', 'success');
+        // The saved name can differ from the requested one, so the toast names the file.
+        expect(mocks.addToast).toHaveBeenCalledWith('Exported to selected-2.zip', 'success');
         expect(onComplete).toHaveBeenCalledTimes(1);
         expect(result.current.isExporting).toBe(false);
     });
