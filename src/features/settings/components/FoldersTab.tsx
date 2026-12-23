@@ -114,8 +114,8 @@ export const FoldersTab: React.FC<TabProps> = React.memo(({ settings, setSetting
                             type="file"
                             ref={fileInputRef}
                             className="hidden"
-                            // @ts-expect-error -- webkitdirectory is non-standard and missing from input props
                             webkitdirectory=""
+                            // @ts-expect-error -- directory is non-standard and missing from input props
                             directory=""
                         />
                     </div>
