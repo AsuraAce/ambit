@@ -252,7 +252,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                       tool: image.metadata.tool,
                       ...(image.metadata.overrideModel !== undefined ? { overrideModel: image.metadata.overrideModel } : {}),
                   },
-                  originalMetadata: image.originalMetadata ?? fullImage.originalMetadata,
+                  // The gallery row's original is only what an edit there started from, which may be edited already.
+                  originalMetadata: fullImage.originalMetadata ?? image.originalMetadata,
                   originalChunks: image.originalChunks ?? fullImage.originalChunks,
                   originalState: image.originalState ?? fullImage.originalState,
                   photoMetadata: image.photoMetadata ?? fullImage.photoMetadata,

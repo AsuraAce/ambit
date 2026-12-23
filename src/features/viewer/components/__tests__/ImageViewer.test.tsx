@@ -394,6 +394,46 @@ describe('ImageViewer full metadata loading', () => {
         });
     });
 
+    // The gallery row has no original, so an edit there takes the values on screen as the original. After an
+    // earlier edit those are the edited ones, and the Current/Original switch would disappear.
+    it('keeps the stored original when a later edit starts from an already edited gallery row', async () => {
+        const originalMetadata = metadata('Original prompt');
+        const editedRow = { ...lightImage, metadata: metadata('Edited prompt') };
+        mockGetImageWithFullMetadata.mockResolvedValue({ ...editedRow, originalMetadata });
+        const view = renderViewer({ image: editedRow });
+        await waitFor(() => expect(captures.sidebar?.isLoading).toBe(false));
+
+        view.rerender(
+            <ImageViewer
+                {...view.props}
+                image={{
+                    ...editedRow,
+                    metadata: { ...editedRow.metadata, negativePrompt: 'Edited negative' },
+                    originalMetadata: editedRow.metadata,
+                }}
+            />
+        );
+
+        const shown = captures.sidebar?.image as AIImage;
+        expect(shown.metadata.negativePrompt).toBe('Edited negative');
+        expect(shown.originalMetadata?.positivePrompt).toBe('Original prompt');
+    });
+
+    it('shows the original an edit started from when none is stored', async () => {
+        mockGetImageWithFullMetadata.mockResolvedValue(lightImage);
+        const view = renderViewer({ image: lightImage });
+        await waitFor(() => expect(captures.sidebar?.isLoading).toBe(false));
+
+        view.rerender(
+            <ImageViewer
+                {...view.props}
+                image={{ ...lightImage, metadata: metadata('Edited prompt'), originalMetadata: lightImage.metadata }}
+            />
+        );
+
+        expect((captures.sidebar?.image as AIImage).originalMetadata).toEqual(lightImage.metadata);
+    });
+
     // A refused prompt edit is put back seconds later, when the user may be typing in the next field (#498).
     it('keeps unsaved text when the saved value of that or another field changes', async () => {
         const props = {
