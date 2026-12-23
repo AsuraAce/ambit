@@ -1158,7 +1158,7 @@ export const toggleImageIntermediate = async (id: string, isIntermediate: boolea
     const normalizedId = normalizePath(id);
 
     const result = await db.execute(
-        "UPDATE images SET metadata_json = json_set(metadata_json, '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
+        "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
         [isIntermediate ? 1 : 0, normalizedId]
     );
     assertMutationMatched(result, normalizedId, 'Updating intermediate status');
