@@ -1943,6 +1943,29 @@ describe('WorkflowGraphView', () => {
                 }
             });
 
+            it('when it is closed while pointed at', () => {
+                const motion = fakeAnimate();
+                try {
+                    renderFloat();
+                    fireEvent.pointerEnter(pic());
+                    expect(lit()).toEqual(['2']);
+                    fireEvent.keyDown(document.body, { key: 'i' });
+                    motion.finish(motion.calls.at(-1)!.animation);
+                    expectPlainPick();
+                } finally {
+                    motion.restore();
+                }
+            });
+
+            it('when it is folded while pointed at', () => {
+                renderFloat();
+                fireEvent.pointerEnter(pic());
+                expect(lit()).toEqual(['2']);
+                fireEvent.click(screen.getByRole('button', { name: 'Fold the image' }));
+                expect(lit()).toEqual([]);
+                expect(node('1').classList.contains('miss')).toBe(false);
+            });
+
             it('when the keyboard focus lands on it as it fades out', () => {
                 const motion = fakeAnimate();
                 try {
