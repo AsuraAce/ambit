@@ -637,17 +637,18 @@ export const updateImageMetadataFields = async (id: string, updates: Record<stri
         let query = 'UPDATE images SET metadata_json = ';
         let jsonSetExpr = 'metadata_json';
         const params: unknown[] = [];
+        // The video CASE below repeats the expression, so its placeholders are numbered to reuse one value. All of
+        // them must be: the plugin counts a plain `?` separately from the numbered ones.
+        const bind = (value: unknown) => `$${params.push(value)}`;
 
         Object.entries(updates).forEach(([key, value]) => {
             // CRITICAL: If value is an array or object, it must be serialized and passed via JSON function
             // Otherwise SQLite might store it as a literal string "[object Object]" or similar corruption.
             const previousExpr = jsonSetExpr;
             if (value !== null && typeof value === 'object') {
-                jsonSetExpr = `json_set(${previousExpr}, '$.${key}', json(?))`;
-                params.push(JSON.stringify(value));
+                jsonSetExpr = `json_set(${previousExpr}, '$.${key}', json(${bind(JSON.stringify(value))}))`;
             } else {
-                jsonSetExpr = `json_set(${previousExpr}, '$.${key}', ?)`;
-                params.push(value);
+                jsonSetExpr = `json_set(${previousExpr}, '$.${key}', ${bind(value)})`;
             }
             if (['tool', 'positivePrompt', 'negativePrompt', 'model', 'overrideModel', 'generationType', 'generationMode'].includes(key)) {
                 let videoExpr = `json_set(${jsonSetExpr}, '$.fieldSources.${key}', 'user_override')`;
@@ -662,41 +663,33 @@ export const updateImageMetadataFields = async (id: string, updates: Record<stri
 
         // SPECIAL CASE: 'tool' is a real column, so we must update it too if it's in the updates
         if ('tool' in updates) {
-            query += ', tool = ?';
-            params.push(updates.tool);
+            query += `, tool = ${bind(updates.tool)}`;
         }
 
         if ('positivePrompt' in updates || 'positive_prompt' in updates) {
-            query += ', positive_prompt = ?';
-            params.push((updates.positivePrompt ?? updates.positive_prompt) || null);
+            query += `, positive_prompt = ${bind((updates.positivePrompt ?? updates.positive_prompt) || null)}`;
         }
 
         if ('negativePrompt' in updates || 'negative_prompt' in updates) {
-            query += ', negative_prompt = ?';
-            params.push((updates.negativePrompt ?? updates.negative_prompt) || null);
+            query += `, negative_prompt = ${bind((updates.negativePrompt ?? updates.negative_prompt) || null)}`;
         }
 
         if ('seed' in updates) {
-            query += ', seed = ?';
-            params.push(updates.seed ?? null);
+            query += `, seed = ${bind(updates.seed ?? null)}`;
         }
 
         if ('generationMode' in updates || 'generationType' in updates) {
-            query += ', generation_type = ?';
-            params.push(updates.generationMode ?? updates.generationType ?? null);
+            query += `, generation_type = ${bind(updates.generationMode ?? updates.generationType ?? null)}`;
         }
 
         // SPECIAL CASE: Model name is also denormalized for filtering
         if ('overrideModel' in updates) {
-            query += ', resolved_model_name = ?';
-            params.push(updates.overrideModel);
+            query += `, resolved_model_name = ${bind(updates.overrideModel)}`;
         } else if ('model' in updates) {
-            query += ', resolved_model_name = ?';
-            params.push(updates.model);
+            query += `, resolved_model_name = ${bind(updates.model)}`;
         }
 
-        query += ' WHERE id = ? AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)';
-        params.push(normalizedId);
+        query += ` WHERE id = ${bind(normalizedId)} AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)`;
 
         const result = await db.execute(query, params);
         assertMutationMatched(result, normalizedId, 'Updating metadata');

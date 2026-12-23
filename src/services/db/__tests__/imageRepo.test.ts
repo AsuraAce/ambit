@@ -522,7 +522,7 @@ describe('imageRepo batch removal', () => {
         const { updateImageMetadataFields } = await import('../imageRepo');
         await updateImageMetadataFields('C:/images/zero.png', { seed: 0 });
 
-        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining(', seed = ?'), [0, 0, 'C:/images/zero.png']);
+        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining(', seed = $2'), [0, 0, 'C:/images/zero.png']);
     });
 
     it('keeps the lightweight video generation mode synchronized with overrides', async () => {
@@ -538,7 +538,7 @@ describe('imageRepo batch removal', () => {
             generationType: 'guided_video',
         });
 
-        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining(', generation_type = ?'), [
+        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining(', generation_type = $3'), [
             'guided_video',
             'guided_video',
             'guided_video',
@@ -1082,12 +1082,12 @@ describe('imageRepo batch removal', () => {
         });
 
         const [sql, params] = db.execute.mock.calls[0] as [string, unknown[]];
-        expect(sql).toContain("json_set(metadata_json, '$.loras', json(?))");
+        expect(sql).toContain("json_set(metadata_json, '$.loras', json($1))");
         expect(sql).toContain("'$.fieldSources.tool', 'user_override'");
-        expect(sql).toContain(', tool = ?');
-        expect(sql).toContain(', positive_prompt = ?');
-        expect(sql).toContain(', negative_prompt = ?');
-        expect(sql).toContain(', resolved_model_name = ?');
+        expect(sql).toContain(', tool = $6');
+        expect(sql).toContain(', positive_prompt = $7');
+        expect(sql).toContain(', negative_prompt = $8');
+        expect(sql).toContain(', resolved_model_name = $9');
         expect(params).toEqual([
             JSON.stringify(['detail']),
             GeneratorTool.COMFYUI,
@@ -1908,7 +1908,7 @@ describe('imageRepo batch removal', () => {
         await expect(getAllImages(undefined, 0, false, false, false)).resolves.toHaveLength(1);
         await expect(getImageWithFullMetadata('C:/images/a1111.png')).resolves.toBeTruthy();
 
-        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining('resolved_model_name = ?'), [
+        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining('resolved_model_name = $2'), [
             'override',
             'override',
             'C:/images/a.png',
@@ -2450,7 +2450,7 @@ describe('imageRepo batch removal', () => {
         await expect(getImageWithFullMetadata('C:/read.png')).resolves.toBeTruthy();
         await expect(getImageWithFullMetadata('C:/a1111.png')).resolves.toBeTruthy();
 
-        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining('positive_prompt = ?'), [
+        expect(db.execute).toHaveBeenCalledWith(expect.stringContaining('positive_prompt = $6'), [
             null,
             'snake',
             null,

@@ -140,6 +140,48 @@ describe('scoped image writes over SQLite', () => {
         expect(value(read, OUT_OF_SCOPE)).toEqual(before);
     });
 
+    // Each of these edits was lost from v0.11.0 to v0.17.0: the statement named the new value twice but got it once,
+    // so the id was left unbound and no row matched. Only running the statement shows that.
+    describe.each(['image', 'video'])('a metadata edit of a stored %s', (mediaType) => {
+        const readMetadata = () => JSON.parse(value('metadata_json', IN_SCOPE) as string) as Record<string, unknown>;
+
+        beforeEach(() => {
+            db.prepare('UPDATE images SET media_type = ? WHERE id = ?').run(mediaType, IN_SCOPE);
+        });
+
+        it.each([
+            { updates: { positivePrompt: 'a red fox' }, columns: { positive_prompt: 'a red fox' }, sources: ['positivePrompt'] },
+            { updates: { negativePrompt: 'blurry' }, columns: { negative_prompt: 'blurry' }, sources: ['negativePrompt'] },
+            { updates: { tool: 'ComfyUI' }, columns: { tool: 'ComfyUI' }, sources: ['tool'] },
+            {
+                updates: { overrideModel: 'model-b' },
+                columns: { resolved_model_name: 'model-b' },
+                sources: ['overrideModel', 'model'],
+            },
+            {
+                updates: { generationMode: 'image_to_video', generationType: 'image_to_video' },
+                columns: { generation_type: 'image_to_video' },
+                sources: ['generationMode', 'generationType'],
+            },
+            {
+                updates: { positivePrompt: 'a red fox', loras: ['detail'], negativePrompt: '', seed: 42 },
+                columns: { positive_prompt: 'a red fox', negative_prompt: null, seed: 42 },
+                sources: ['positivePrompt', 'negativePrompt'],
+            },
+        ])('saves $updates', async ({ updates, columns, sources }) => {
+            await imageRepo.updateImageMetadataFields(IN_SCOPE, updates);
+
+            const fieldSources = Object.fromEntries(sources.map((field) => [field, 'user_override']));
+            expect(readMetadata()).toEqual({ seed: 1, ...updates, ...(mediaType === 'video' ? { fieldSources } : {}) });
+            for (const [column, expected] of Object.entries(columns)) expect(value(column, IN_SCOPE)).toBe(expected);
+            expect(value('metadata_json', 'C:/library/8.png')).toBe('{"seed":1}');
+        });
+
+        it('refuses an edit of an image outside the library scope', async () => {
+            await expect(imageRepo.updateImageMetadataFields(OUT_OF_SCOPE, { positivePrompt: 'a red fox' })).rejects.toThrow('not found');
+        });
+    });
+
     it('pruneBrokenThumbnails clears missing thumbnails reading only those rows, within scope', async () => {
         db.prepare("UPDATE images SET thumbnail_path = NULL WHERE id != ? AND id != 'C:/library/8.png'").run(IN_SCOPE);
         db.prepare("UPDATE images SET thumbnail_path = 'C:/appdata/.thumbnails/hidden.webp' WHERE id = ?").run(OUT_OF_SCOPE);
