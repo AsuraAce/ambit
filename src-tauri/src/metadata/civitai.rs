@@ -484,20 +484,25 @@ pub async fn resolve_hashes_online(
     })
 }
 
-const FALLBACK_RESOLVED_NAME_SQL: &str = "UPDATE images
+// In both statements the edit check reads metadata_json, which can hold a whole workflow. It sits
+// inside a CASE so that only rows about to be renamed reach it.
+fn fallback_resolved_name_sql() -> String {
+    format!(
+        "UPDATE images
      SET resolved_model_name = model_name
      WHERE model_name IS NOT NULL
      AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)
      AND model_name != ''
-     AND (
+     AND CASE WHEN (
         resolved_model_name IS NULL
         OR resolved_model_name = ''
         OR resolved_model_name = 'Unknown'
         OR resolved_model_name = 'Unknown Model'
-     )";
+     ) THEN ({}) IS NULL ELSE 0 END",
+        edited_model_sql("images.metadata_json")
+    )
+}
 
-// The edit check reads metadata_json, which can hold a whole workflow. It sits inside the CASE so
-// that only rows about to be renamed reach it.
 fn resolved_name_from_models_sql() -> String {
     format!(
         "UPDATE images
@@ -541,7 +546,7 @@ fn resolved_name_from_models_sql() -> String {
 fn update_images_with_resolved_names(conn: &Connection) -> Result<usize, rusqlite::Error> {
     log::info!("[CivitAI] Syncing resolved model names to images table...");
 
-    let fallback_count = conn.execute(FALLBACK_RESOLVED_NAME_SQL, [])?;
+    let fallback_count = conn.execute(&fallback_resolved_name_sql(), [])?;
 
     // We update any image where the model_hash matches a known non-failed model,
     // and the current resolved_name is either missing or outdated.
@@ -573,8 +578,11 @@ mod tests {
     fn resolved_name_sync_writes_check_scope_by_row() {
         let conn = setup_conn();
         let mut scans = Vec::new();
-        for sql in [FALLBACK_RESOLVED_NAME_SQL, &resolved_name_from_models_sql()] {
-            scans.push(crate::db::subquery_scans(&conn, sql));
+        for sql in [
+            fallback_resolved_name_sql(),
+            resolved_name_from_models_sql(),
+        ] {
+            scans.push(crate::db::subquery_scans(&conn, &sql));
         }
         assert!(
             scans.iter().all(Vec::is_empty),
@@ -720,10 +728,11 @@ mod tests {
         use crate::metadata::user_edits::test_support::{edit_image, read_text};
 
         let conn = setup_conn();
-        for id in ["edited", "plain", "none"] {
+        for id in ["edited", "unknown", "plain", "none"] {
             insert_image(&conn, id, "knownhash", Some("Parsed"), Some("Parsed"));
         }
         edit_image(&conn, "edited", &[("overrideModel", "my-model")]);
+        edit_image(&conn, "unknown", &[("overrideModel", "Unknown")]);
         conn.execute_batch(
             "UPDATE images SET metadata_json = NULL WHERE id = 'none';
              INSERT INTO models (hash, name, lookup_source, scanned_at, resource_type)
@@ -735,6 +744,7 @@ mod tests {
 
         for (id, expected) in [
             ("edited", "my-model"),
+            ("unknown", "Unknown"),
             ("plain", "Known Model"),
             ("none", "Known Model"),
         ] {

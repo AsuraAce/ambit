@@ -1487,8 +1487,33 @@ mod tests {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .expect("hold the write lock");
         let job_path = path.clone();
-        let job = std::thread::spawn(move || run_unpaused_reparse(&job_path));
-        // Long enough for the job to read its batch and reach the lock.
+        let (counted, counted_rows) = std::sync::mpsc::channel();
+        let job = std::thread::spawn(move || {
+            let state = ReparseState::default();
+            let mut conn = Connection::open(&job_path).expect("job connection");
+            run_reparse_job(
+                &mut conn,
+                ReparseJobOptions {
+                    force_reparse: false,
+                    filter_root: None,
+                    filter_tool: None,
+                    refresh_photo_metadata: false,
+                },
+                &state.is_paused,
+                &state.is_cancelled,
+                &|progress| {
+                    if progress.phase == "starting" {
+                        counted.send(()).expect("report the count");
+                    }
+                },
+                &|_| {},
+            )
+            .expect("reparse job")
+        });
+        // The job reads its batch of three rows right after its count, then waits for the lock.
+        counted_rows
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the job never counted its rows");
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(!job.is_finished(), "the job wrote past the lock");
         edit_image(&edit, "img-0", &IMAGE_EDITS);

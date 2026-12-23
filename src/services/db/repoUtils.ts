@@ -62,13 +62,14 @@ const REMOVED_IMAGE_FIELDS_BASE = `
 
 // Removed lists must not send archival JSON blobs across IPC (#308). Extract only
 // the positive prompt needed for privacy masking, matching mapRowToImage's sparse
-// fallback to originalMetadata (no current prompt, sampler, or nonzero steps).
+// fallback to originalMetadata (no current prompt, sampler, or nonzero steps, and not cleared by the user).
 export const REMOVED_IMAGE_FIELDS_LIGHT = `
     ${REMOVED_IMAGE_FIELDS_BASE},
     CASE
         WHEN json_extract(NULLIF(metadata_json, ''), '$.positivePrompt') NOT IN ('', 0)
         THEN CASE WHEN json_type(NULLIF(metadata_json, ''), '$.positivePrompt') = 'text'
             THEN json_extract(NULLIF(metadata_json, ''), '$.positivePrompt') END
+        WHEN json_extract(NULLIF(metadata_json, ''), '$.fieldSources.positivePrompt') = 'user_override' THEN NULL
         WHEN COALESCE(json_extract(NULLIF(metadata_json, ''), '$.sampler'), 'Unknown') IN ('Unknown', '', 0)
          AND COALESCE(json_extract(NULLIF(metadata_json, ''), '$.steps'), 0) IN (0, '')
         THEN CASE WHEN json_type(NULLIF(original_parsed_json, ''), '$.positivePrompt') = 'text'

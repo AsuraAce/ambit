@@ -8061,6 +8061,29 @@ mod tests {
         }
     }
 
+    // A scan can also rewrite a row whose file did not change, such as when it finds photo data. The
+    // original then stays what was first read.
+    #[test]
+    fn a_rescan_of_an_unchanged_file_leaves_the_original_alone() {
+        let conn = database_with_an_edited_image();
+
+        super::save_images_batch_inner(
+            &conn,
+            &["edited", "plain"].map(|id| create_image_record(id, 100, 200, PARSED_AGAIN)),
+        )
+        .expect("rescan");
+
+        assert_edits_kept(&conn);
+        for id in ["edited", "plain"] {
+            assert_eq!(read_text(&conn, id, "steps").as_deref(), Some("30"));
+            assert_eq!(
+                read_text(&conn, id, "original_parsed_json").as_deref(),
+                Some(PARSED),
+                "{id}"
+            );
+        }
+    }
+
     // A sync sends the stored metadata back, edits included. Storing that as the original would
     // leave "Revert to original" nothing to go back to.
     #[test]
