@@ -97,8 +97,12 @@ export const updateImagesQueryCaches = (
     getImagesQueriesData(queryClient).forEach(([queryKey, data]) => {
         if (!data) return;
         const nextData = updateImagesQueryData(data, queryKey, updateImage, options);
-        if (nextData !== data) {
-            queryClient.setQueryData(queryKey, nextData);
+        if (nextData === data) return;
+        // Setting data marks a query as just loaded; a patch must not hide that it still needs a reload.
+        const state = queryClient.getQueryState(queryKey);
+        queryClient.setQueryData(queryKey, nextData, { updatedAt: state?.dataUpdatedAt });
+        if (state?.isInvalidated) {
+            void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
         }
     });
 };

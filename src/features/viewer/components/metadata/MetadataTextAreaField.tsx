@@ -20,7 +20,9 @@ interface MetadataTextAreaFieldProps {
     className?: string;
     readOnly?: boolean;
     readContent?: React.ReactNode;
-    onCancelEdit?: (editStartValue: string) => void;
+    onCancelEdit?: (restoredValue: string) => void;
+    /** The value the image holds. A change to it during an edit becomes the text Escape brings back. */
+    savedValue?: string;
 }
 
 const FIELD_PRESENTATION = {
@@ -65,6 +67,7 @@ export const MetadataTextAreaField: React.FC<MetadataTextAreaFieldProps> = ({
     readOnly = false,
     readContent,
     onCancelEdit,
+    savedValue,
 }) => {
     const field = FIELD_PRESENTATION[kind];
     const Icon = field.icon;
@@ -85,6 +88,11 @@ export const MetadataTextAreaField: React.FC<MetadataTextAreaFieldProps> = ({
         restoreEditFocusRef.current = false;
         editButtonRef.current?.focus();
     }, [showsReadSurface]);
+
+    // Without this, Escape brings back text whose save failed after this edit began (#672).
+    React.useEffect(() => {
+        if (savedValue !== undefined) editStartValueRef.current = savedValue;
+    }, [savedValue]);
 
     const handleBlur: React.FocusEventHandler<HTMLTextAreaElement> = (event) => {
         onBlur?.(event);
