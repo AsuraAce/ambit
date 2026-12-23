@@ -601,6 +601,22 @@ describe('MetadataInfoTab', () => {
         expect(props.onUpdateNegativePrompt).not.toHaveBeenCalled();
     });
 
+    // Re-editing while the last save still runs: when that save fails, its text was never saved (#672).
+    it.each([
+        ['Positive prompt', 'positivePrompt', 'setPromptValue'],
+        ['Negative prompt', 'negativePrompt', 'setNegativePromptValue'],
+    ] as const)('restores the saved %s when a save fails during the next edit', (label, key, setter) => {
+        const saving = image(metadata({ [key]: 'Refused text' }), metadata());
+        const { props, rerender } = renderTab(saving, { promptValue: 'Refused text', negativePromptValue: 'Refused text' });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit ' + label }));
+        fireEvent.change(screen.getByRole('textbox', { name: label }), { target: { value: 'Next text' } });
+        rerender(<MetadataInfoTab {...props} image={image(metadata({ [key]: 'Saved text' }), metadata())} />);
+        fireEvent.keyDown(screen.getByRole('textbox', { name: label }), { key: 'Escape' });
+
+        expect(props[setter]).toHaveBeenLastCalledWith('Saved text');
+    });
+
     it('wires creative assistant controls and busy state', () => {
         const { props, rerender } = renderTab(image(metadata(), metadata()), { onOpenAIResult: vi.fn() });
         const assistantHeading = screen.getByText('Creative Assistant');

@@ -104,6 +104,23 @@ describe('imageQueryCache', () => {
         });
     });
 
+    // Otherwise an edit makes a view that waits for a reload look current, and it misses imported images (#672).
+    it('leaves a cached result as outdated as it was', async () => {
+        const queryClient = new QueryClient();
+        const waiting = ['images', { scope: 'waiting' }] as const;
+        const current = ['images', { scope: 'current' }] as const;
+        const data = { pages: [{ images: [image('1')] }], pageParams: [undefined] };
+        queryClient.setQueryData(waiting, data, { updatedAt: 1000 });
+        queryClient.setQueryData(current, data, { updatedAt: 2000 });
+        await queryClient.invalidateQueries({ queryKey: waiting });
+
+        updateImagesQueryCaches(queryClient, (item) => ({ ...item, notes: 'note' }));
+
+        expect(queryClient.getQueryState(waiting)).toMatchObject({ isInvalidated: true, dataUpdatedAt: 1000 });
+        expect(queryClient.getQueryState(current)).toMatchObject({ isInvalidated: false, dataUpdatedAt: 2000 });
+        expect(queryClient.getQueryData<typeof data>(waiting)?.pages[0].images[0].notes).toBe('note');
+    });
+
     it('reorders the active cached result and preserves original page sizes', () => {
         const queryClient = new QueryClient();
         const activeKey = ['images', { scope: 'active' }] as const;
