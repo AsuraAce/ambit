@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Code, Copy } from 'lucide-react';
 import { AIImage } from '../../../../types';
 import { TooltipButton } from '../../../../components/ui/InfoTooltip';
