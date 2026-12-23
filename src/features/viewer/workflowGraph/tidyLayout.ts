@@ -124,7 +124,7 @@ export const tidyLayout = (input: LayoutInput): Record<string, { x: number; y: n
     for (const column of ordered) {
         // One left edge per column: worked out node by node, rounding could put two of them a pixel apart.
         const left = Math.round(Math.min(...column.map((node) => laid(node.id).x - node.width / 2)));
-        for (const node of column) positions[node.id] = { x: left, y: tops.get(node.id) ?? 0 };
+        for (const node of column) positions[node.id] = { x: left, y: Math.round(tops.get(node.id) ?? 0) };
     }
     return positions;
 };

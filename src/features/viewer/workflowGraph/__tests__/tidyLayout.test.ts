@@ -113,6 +113,51 @@ describe('the Tidy columns', () => {
         const level = inChains.filter(({ from, to }) => laid[from].y === laid[to].y);
         // In dagre's order none of them runs level.
         expect(level.length).toBeGreaterThan(inChains.length / 2);
+
+        // A node joined to nothing would only push the others off their lines, so it goes under them.
+        const withLoose = tidyLayout({ ...input, nodes: [{ id: 'loose', width: 200, height: 100 }, ...input.nodes] });
+        const beside = input.nodes.filter((node) => withLoose[node.id].x === withLoose.loose.x);
+        expect(beside.length).toBeGreaterThan(0);
+        for (const node of beside) expect(withLoose[node.id].y).toBeLessThan(withLoose.loose.y);
+    });
+
+    // The owner picked the look with the nodes of a small graph in dagre's order. Here a new order would save only a
+    // little wire, so that order stays: not the order the nodes come in, and not the reordered one.
+    it('keeps dagre’s order where a new one would gain little', () => {
+        const input = graphOf(
+            { model: 129, positive: 158, negative: 158, latent: 139, sampler: 274, decode: 84, save: 330, preview: 230 },
+            [
+                ['model', 'sampler'],
+                ['model', 'positive'],
+                ['model', 'negative'],
+                ['model', 'decode'],
+                ['positive', 'sampler'],
+                ['negative', 'sampler'],
+                ['latent', 'sampler'],
+                ['sampler', 'decode'],
+                ['decode', 'save'],
+                ['decode', 'preview'],
+            ]
+        );
+        expect(columnsIn(input).map((column) => column.map((node) => node.id))).toEqual([
+            ['model'],
+            ['negative', 'latent', 'positive'],
+            ['sampler'],
+            ['decode'],
+            ['preview', 'save'],
+        ]);
+    });
+
+    // A file can hold fractional sizes. Whole positions keep the nodes sharp; the gap then gives by less than a pixel.
+    it('puts nodes on whole pixels, whatever their heights', () => {
+        const input = mixed();
+        const nodes = input.nodes.map((node, i) => ({ ...node, height: node.height + (i % 7) * 0.31 }));
+        for (const column of columnsIn({ ...input, nodes })) {
+            column.forEach((node, i) => {
+                expect(Number.isInteger(node.x) && Number.isInteger(node.y)).toBe(true);
+                if (i > 0) expect(Math.abs(node.y - column[i - 1].bottom - COLUMN_GAP)).toBeLessThan(1);
+            });
+        }
     });
 });
 
