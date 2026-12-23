@@ -21,6 +21,7 @@ import { MetadataField } from './metadata/MetadataField';
 import { MetadataParameterList } from './metadata/MetadataParameterList';
 import { ResourcesSection } from './metadata/ResourcesSection';
 import { getModelPresentation } from './metadata/modelPresentation';
+import { useViewerFocus } from '../hooks/useViewerFocus';
 import { useViewerKeyboard } from '../hooks/useViewerKeyboard';
 import { MetadataGeneratorField } from './metadata/MetadataGeneratorField';
 import { MetadataModelField } from './metadata/MetadataModelField';
@@ -37,8 +38,6 @@ const VIDEO_VIEWER_TABS: readonly ViewerTabDefinition<VideoViewerTab>[] = [
     { id: 'workflow', label: 'Workflow' },
 ];
 const VIDEO_VIEWER_TAB_IDS = VIDEO_VIEWER_TABS.map((tab) => tab.id);
-/** The viewer itself is a dialog too. */
-const FRONT_BUTTONS = '[role="dialog"] button, [data-activity-dock] button, [data-toasts] button';
 
 interface VideoViewerProps {
     video: VideoAsset;
@@ -240,15 +239,17 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
         player.currentTime = Math.min(player.duration, Math.max(0, currentTime + seconds));
     }, []);
 
+    const isGated = !revealed && !video.isMissing;
+    const { viewerRef, isOnVisibleButton } = useViewerFocus({ isOpen: true, view: isGated ? 'gate' : 'media', isShortcutBlocked });
+
     const handleViewerKeyDown = React.useCallback(
         (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 onClose();
                 return;
             }
-            // A focused button owns its keys only when it is in front: in this viewer, a dialog, the dock or a toast.
-            // The gallery card that opened the viewer keeps the focus behind it, and must not get them.
-            if (event.target instanceof Element && event.target.closest(FRONT_BUTTONS)) return;
+            // A focused button owns its keys, but not a gallery card behind the viewer, which Tab can still reach.
+            if (isOnVisibleButton(event.target)) return;
             if (event.key === ' ') {
                 // Also without a player: Space would click that card and open its image again.
                 event.preventDefault();
@@ -266,7 +267,7 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
                 seekBy(10);
             }
         },
-        [canNavigateNext, canNavigatePrevious, onClose, onNext, onPrev, seekBy]
+        [canNavigateNext, canNavigatePrevious, isOnVisibleButton, onClose, onNext, onPrev, seekBy]
     );
 
     useViewerKeyboard({
@@ -304,9 +305,16 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
         if (result.status === 'error') addToast(result.error, 'error');
     };
 
-    if (!revealed && !video.isMissing) {
+    if (isGated) {
         return (
-            <div role="dialog" aria-modal="true" aria-label="Hidden video" className="fixed inset-0 z-[100] flex bg-black text-white">
+            <div
+                ref={viewerRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Hidden video"
+                tabIndex={-1}
+                className="fixed inset-0 z-[100] flex bg-black text-white outline-none"
+            >
                 <MaskedViewerGate mediaLabel="video" onReveal={() => setRevealedVideoId(video.id)} onClose={onClose} />
             </div>
         );
@@ -314,10 +322,12 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
 
     return (
         <div
+            ref={viewerRef}
             role="dialog"
             aria-modal="true"
             aria-label={`Video viewer: ${video.filename}`}
-            className="fixed inset-0 z-[100] flex bg-black text-white"
+            tabIndex={-1}
+            className="fixed inset-0 z-[100] flex bg-black text-white outline-none"
         >
             <main
                 className="relative flex min-w-0 flex-1 items-center justify-center bg-black"
