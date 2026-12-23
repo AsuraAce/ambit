@@ -104,6 +104,8 @@ Image Kind offers Automatic, Generated, Photo, and Other. Automatic follows Ambi
 
 Positive Prompt and Negative Prompt fields save local prompt corrections to Ambit's catalog on blur. Unchanged fields do not create overrides. Imported original prompts remain available for read-only inspection.
 
+Your edits to prompts, model and generator stay when Ambit refreshes metadata, rescans a folder or syncs with InvokeAI, also when the file itself has changed. Revert then restores what Ambit last read from the file.
+
 Notes stores local notes for the image and saves changed text on blur.
 
 These edits update Ambit's catalog. They do not rewrite the original image file or change the original generator workflow.

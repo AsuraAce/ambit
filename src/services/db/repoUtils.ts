@@ -231,11 +231,15 @@ export function mapRowToImage(row: ImageRow): AIImage {
         (!result.metadata.steps || result.metadata.steps === 0);
     if (isSparse && result.originalMetadata) {
         const current = result.metadata;
+        const original = result.originalMetadata;
+        // A prompt the user cleared is empty on purpose.
+        const promptOf = (field: 'positivePrompt' | 'negativePrompt') =>
+            current.fieldSources?.[field] === 'user_override' ? current[field] : current[field] || original[field];
         result.metadata = {
             ...result.originalMetadata,
             ...current, // Overlays current sparse metadata (which might have tool/model)
-            positivePrompt: current.positivePrompt || result.originalMetadata.positivePrompt,
-            negativePrompt: current.negativePrompt || result.originalMetadata.negativePrompt,
+            positivePrompt: promptOf('positivePrompt'),
+            negativePrompt: promptOf('negativePrompt'),
             sampler: result.originalMetadata.sampler,
             steps: current.steps || result.originalMetadata.steps,
             cfg: current.cfg || result.originalMetadata.cfg,

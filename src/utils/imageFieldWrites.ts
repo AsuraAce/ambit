@@ -3,7 +3,7 @@ import type { AIImage, ImageMetadata } from '../types';
 /** The metadata fields a user can edit in the viewer. */
 export type MetadataEditField = 'positivePrompt' | 'negativePrompt' | 'overrideModel' | 'tool' | 'generationMode';
 
-/** What one metadata edit sets, or puts back: its metadata keys and, for a video, where they came from. */
+/** What one metadata edit sets, or puts back: its metadata keys and where they came from. */
 export interface MetadataEditValue {
     metadata: Partial<ImageMetadata>;
     fieldSources: NonNullable<ImageMetadata['fieldSources']>;

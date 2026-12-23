@@ -1,6 +1,7 @@
 use super::run_blocking;
 use crate::db::facets::FacetResourceTouches;
 use crate::db::{resolve_db_path, resolve_db_path_info, resolve_main_database_url};
+use crate::metadata::user_edits::edited_model_sql;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
@@ -705,9 +706,10 @@ fn restore_removed_record(
     image_id: &str,
     is_missing: bool,
 ) -> Result<(), String> {
+    let edited_model = edited_model_sql("metadata_json");
     let inserted = tx
         .execute(
-            "INSERT INTO images (
+            &format!("INSERT INTO images (
                 id, path, width, height, file_size, file_hash, timestamp, metadata_json, thumbnail_path,
                 micro_thumbnail, thumbnail_source, thumbnail_version, is_favorite, is_pinned,
                 is_deleted, is_missing, user_masked, group_id, board_id, notes,
@@ -733,6 +735,7 @@ fn restore_removed_record(
                 json_extract(metadata_json, '$.model'),
                 json_extract(metadata_json, '$.tool'),
                 COALESCE(
+                    {edited_model},
                     (SELECT name FROM models WHERE hash = json_extract(metadata_json, '$.modelHash')),
                     json_extract(metadata_json, '$.model')
                 ),
@@ -751,7 +754,7 @@ fn restore_removed_record(
                 detected_source_kind, source_kind_override, source_kind, photo_metadata_json,
                 capture_wall_time_ms, display_timestamp, photo_refresh_version
              FROM scoped_removed_images
-             WHERE id = ?1 AND invoke_scope_hidden = 0",
+             WHERE id = ?1 AND invoke_scope_hidden = 0"),
             params![image_id, i64::from(is_missing)],
         )
         .map_err(|error| error.to_string())?;
@@ -2779,6 +2782,47 @@ mod tests {
         assert_eq!(missing.2, expected_state);
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_keeps_an_edited_model_name_over_the_name_of_its_hash() {
+        use crate::metadata::user_edits::test_support::{edit_image, read_text};
+
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_all_migrations(&conn);
+        conn.execute(
+            "INSERT INTO models (hash, name, lookup_source, scanned_at, resource_type)
+             VALUES ('knownhash', 'Known Model', 'civitai', 1, 'checkpoint')",
+            [],
+        )
+        .unwrap();
+        let ids = ["edited".to_string(), "plain".to_string()];
+        for id in &ids {
+            seed_image(
+                &conn,
+                id,
+                "hash",
+                SeedImageState {
+                    favorite: false,
+                    pinned: false,
+                    user_masked: None,
+                    metadata_json: r#"{"model":"Parsed","modelHash":"knownhash"}"#,
+                    board_id: None,
+                    notes: None,
+                },
+            );
+        }
+        edit_image(&conn, "edited", &[("overrideModel", "my-model")]);
+
+        remove_images_from_library_inner(&conn, &ids).unwrap();
+        restore_removed_images_inner(&conn, &ids).unwrap();
+
+        for (id, expected) in [("edited", "my-model"), ("plain", "Known Model")] {
+            assert_eq!(
+                read_text(&conn, id, "resolved_model_name").as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

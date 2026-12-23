@@ -1,5 +1,6 @@
 use crate::db::resolve_db_path;
 use crate::metadata::models::{ModelResolutionState, ProgressPayload, ResolutionResult};
+use crate::metadata::user_edits::edited_model_sql;
 use reqwest::Client;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
@@ -495,7 +496,11 @@ const FALLBACK_RESOLVED_NAME_SQL: &str = "UPDATE images
         OR resolved_model_name = 'Unknown Model'
      )";
 
-const RESOLVED_NAME_FROM_MODELS_SQL: &str = "UPDATE images
+// The edit check reads metadata_json, which can hold a whole workflow. It sits inside the CASE so
+// that only rows about to be renamed reach it.
+fn resolved_name_from_models_sql() -> String {
+    format!(
+        "UPDATE images
      SET resolved_model_name = (
         SELECT m.name
         FROM models m
@@ -513,7 +518,7 @@ const RESOLVED_NAME_FROM_MODELS_SQL: &str = "UPDATE images
         AND COALESCE(m.lookup_source, '') != 'civitai_failed'
         AND m.name != 'Unknown Model'
      )
-     AND (
+     AND CASE WHEN (
         resolved_model_name IS NULL
         OR resolved_model_name = ''
         OR resolved_model_name = 'Unknown'
@@ -526,7 +531,10 @@ const RESOLVED_NAME_FROM_MODELS_SQL: &str = "UPDATE images
             AND m.name != 'Unknown Model'
             LIMIT 1
         )
-     )";
+     ) THEN ({}) IS NULL ELSE 0 END",
+        edited_model_sql("images.metadata_json")
+    )
+}
 
 /// Helper to sync the 'images.resolved_model_name' column with the 'models' table.
 /// This fixes the issue where resolved hashes wouldn't show up in the UI until a re-scan.
@@ -537,7 +545,7 @@ fn update_images_with_resolved_names(conn: &Connection) -> Result<usize, rusqlit
 
     // We update any image where the model_hash matches a known non-failed model,
     // and the current resolved_name is either missing or outdated.
-    let resolved_count = conn.execute(RESOLVED_NAME_FROM_MODELS_SQL, [])?;
+    let resolved_count = conn.execute(&resolved_name_from_models_sql(), [])?;
 
     let count = fallback_count + resolved_count;
 
@@ -565,7 +573,7 @@ mod tests {
     fn resolved_name_sync_writes_check_scope_by_row() {
         let conn = setup_conn();
         let mut scans = Vec::new();
-        for sql in [FALLBACK_RESOLVED_NAME_SQL, RESOLVED_NAME_FROM_MODELS_SQL] {
+        for sql in [FALLBACK_RESOLVED_NAME_SQL, &resolved_name_from_models_sql()] {
             scans.push(crate::db::subquery_scans(&conn, sql));
         }
         assert!(
@@ -704,6 +712,37 @@ mod tests {
             )
             .expect("query resolved name");
         assert_eq!(resolved, "Parsed Model");
+    }
+
+    // The hash still names the model the file was made with, so every lookup would undo the edit (#687).
+    #[test]
+    fn a_resolved_hash_leaves_an_edited_model_name_alone() {
+        use crate::metadata::user_edits::test_support::{edit_image, read_text};
+
+        let conn = setup_conn();
+        for id in ["edited", "plain", "none"] {
+            insert_image(&conn, id, "knownhash", Some("Parsed"), Some("Parsed"));
+        }
+        edit_image(&conn, "edited", &[("overrideModel", "my-model")]);
+        conn.execute_batch(
+            "UPDATE images SET metadata_json = NULL WHERE id = 'none';
+             INSERT INTO models (hash, name, lookup_source, scanned_at, resource_type)
+             VALUES ('knownhash', 'Known Model', 'civitai', 1, 'checkpoint');",
+        )
+        .expect("known model");
+
+        update_images_with_resolved_names(&conn).expect("sync names");
+
+        for (id, expected) in [
+            ("edited", "my-model"),
+            ("plain", "Known Model"),
+            ("none", "Known Model"),
+        ] {
+            assert_eq!(
+                read_text(&conn, id, "resolved_model_name").as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
