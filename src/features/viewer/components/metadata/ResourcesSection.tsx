@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Boxes, type LucideIcon } from 'lucide-react';
+import { EditedLabel } from './EditedLabel';
 import { MetadataDisclosureSection } from './MetadataDisclosureSection';
 import { MetadataSourceBadge } from './MetadataSourceBadge';
 import { buildResourceSearchTerm, ResourceChips, type ResourceFilterKind } from './ResourceChips';
@@ -48,7 +49,11 @@ export const ResourcesSection: React.FC<ResourcesSectionProps> = ({ groups, onSe
                                     {items.length}
                                 </span>
                             </h4>
-                            {group.source ? <MetadataSourceBadge source={group.source} /> : null}
+                            {group.source === 'user_override' ? (
+                                <EditedLabel field={group.title} />
+                            ) : (
+                                <MetadataSourceBadge source={group.source} />
+                            )}
                         </div>
                         <ResourceChips
                             items={items}

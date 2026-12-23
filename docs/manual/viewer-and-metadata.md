@@ -62,12 +62,14 @@ Use Metadata to inspect and edit catalog metadata. Prompt fields provide a forma
 The Positive Prompt section can show:
 
 - the current saved prompt
-- an Original toggle when Ambit has the imported prompt and the saved prompt differs
+- a Current/Original switch at the bottom of the prompt box when Ambit has the imported prompt and the saved prompt differs
 - Copy for the displayed prompt
 - AI Prompt Recovery when Gemini intelligence features are configured
 - Revert when local metadata edits can be restored to the imported original
 
 The Negative Prompt field supports viewing and editing negative prompt data.
+
+An "Edited" label beside a field's title marks a value you changed in Ambit.
 
 The Color Palette section under Details shows extracted colors when Ambit can derive them from the image. Select a swatch to copy its color value.
 

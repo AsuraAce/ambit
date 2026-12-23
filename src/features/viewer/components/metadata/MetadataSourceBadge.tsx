@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { CircleHelp, FileCheck2, FileCode2, Pencil, Workflow } from 'lucide-react';
+import { CircleHelp, FileCheck2, FileCode2, Workflow } from 'lucide-react';
 import { TooltipButton } from '../../../../components/ui/InfoTooltip';
 
 interface MetadataSourceBadgeProps {
@@ -9,13 +9,13 @@ interface MetadataSourceBadgeProps {
 const SOURCE_DETAILS = {
     trusted_sidecar: { label: 'trusted sidecar', icon: FileCheck2 },
     embedded: { label: 'embedded metadata', icon: FileCode2 },
-    user_override: { label: 'user override', icon: Pencil },
     workflow_default: { label: 'workflow default', icon: Workflow },
     unknown: { label: 'unknown', icon: CircleHelp },
 } as const;
 
+/** Says where a value came from. A value the user changed carries an EditedLabel instead. */
 export const MetadataSourceBadge: React.FC<MetadataSourceBadgeProps> = ({ source }) => {
-    if (!source) return null;
+    if (!source || source === 'user_override') return null;
 
     const details = SOURCE_DETAILS[source as keyof typeof SOURCE_DETAILS] ?? {
         label: source.replaceAll('_', ' '),

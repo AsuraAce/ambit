@@ -139,14 +139,17 @@ export const MetadataInfoTab = ({
         return true;
     };
 
+    const isPromptEdited = isModified('positivePrompt');
+    // Without this, reverting while the original is shown hides the switch and leaves the prompt read-only.
+    if (showOriginalPrompt && !isPromptEdited) setShowOriginalPrompt(false);
+
+    // A model edit is stored as overrideModel. `model` also changes when a lookup resolves the file's model name.
+    // Compared directly: isModified would take a model the user set to "Unknown" for a missing value.
+    const isModelEdited =
+        !isLoading && !!image.originalMetadata && (image.metadata.overrideModel ?? '') !== (image.originalMetadata.overrideModel ?? '');
+
     const hasModifications = () => {
-        return (
-            isModified('positivePrompt') ||
-            isModified('negativePrompt') ||
-            isModified('tool') ||
-            isModified('model') ||
-            isModified('overrideModel')
-        );
+        return isPromptEdited || isModified('negativePrompt') || isModified('tool') || isModelEdited;
     };
 
     const smartTags =
@@ -344,14 +347,14 @@ export const MetadataInfoTab = ({
     // The parser marks a prompt typed into a prompt enhancer; a user edit replaces that text.
     const showsPromptBeforeEnhancer = showOriginalPrompt
         ? image.originalMetadata?.positivePromptBeforeEnhancer === true
-        : image.metadata.positivePromptBeforeEnhancer === true && !isModified('positivePrompt');
+        : image.metadata.positivePromptBeforeEnhancer === true && !isPromptEdited;
 
     return (
         <>
             <div className="flex-1 overflow-y-auto custom-scrollbar p-6 animate-in fade-in slide-in-from-right-4 duration-300">
                 <div className="space-y-6 flex-1">
                     <MetadataTextAreaField
-                        key={`positivePrompt:${image.id}:${showOriginalPrompt ? 'original' : 'current'}`}
+                        key={`positivePrompt:${image.id}`}
                         kind="positivePrompt"
                         value={showOriginalPrompt ? (image.originalMetadata?.positivePrompt ?? '') : promptValue}
                         onChange={handlePromptChange}
@@ -364,38 +367,22 @@ export const MetadataInfoTab = ({
                                 terms={showOriginalPrompt ? [] : searchHighlights?.positivePrompt}
                             />
                         }
-                        readOnly={showOriginalPrompt || !onUpdatePrompt}
+                        readOnly={!onUpdatePrompt}
+                        editPaused={showOriginalPrompt}
                         isDirty={isPromptDirty}
-                        source={isModified('positivePrompt') ? 'user_override' : undefined}
+                        source={isPromptEdited ? 'user_override' : undefined}
                         badge={showsPromptBeforeEnhancer ? <OriginalPromptBadge /> : undefined}
                         headerAction={
-                            <div className="flex items-center gap-1">
-                                {image.originalMetadata && image.originalMetadata.positivePrompt !== image.metadata.positivePrompt ? (
-                                    <div className="flex rounded-lg border border-gray-200 bg-gray-100 p-0.5 dark:border-white/10 dark:bg-white/5">
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowOriginalPrompt(false)}
-                                            className={`rounded px-2 py-0.5 text-[10px] font-bold ${!showOriginalPrompt ? 'bg-sage-600 text-white' : 'text-gray-500 dark:text-zinc-500'}`}
-                                        >
-                                            Current
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowOriginalPrompt(true)}
-                                            className={`rounded px-2 py-0.5 text-[10px] font-bold ${showOriginalPrompt ? 'bg-sage-600 text-white' : 'text-gray-500 dark:text-zinc-500'}`}
-                                        >
-                                            Original
-                                        </button>
-                                    </div>
-                                ) : null}
-                                {onRecoverMetadata ? (
+                            <>
+                                {/* First in a right-aligned row, so the others stay put when it appears. */}
+                                {image.originalMetadata && !isLoading && hasModifications() && onRevertMetadata ? (
                                     <TooltipButton
-                                        label="Recover Prompt with AI"
-                                        content="Recover Prompt with AI"
-                                        onClick={onRecoverMetadata}
-                                        className="rounded p-1.5 text-amethyst-600 hover:bg-gray-100 dark:text-amethyst-300 dark:hover:bg-white/5"
+                                        label="Revert All Metadata to Original"
+                                        content="Revert All Metadata to Original"
+                                        onClick={() => onRevertMetadata(image.id)}
+                                        className="rounded p-1.5 text-ember-600 hover:bg-gray-100 dark:text-ember-300 dark:hover:bg-white/5"
                                     >
-                                        <Wand2 className="h-3.5 w-3.5" />
+                                        <Undo2 className="h-3.5 w-3.5" />
                                     </TooltipButton>
                                 ) : null}
                                 {onUpdatePrompt &&
@@ -412,14 +399,14 @@ export const MetadataInfoTab = ({
                                         <ClipboardList className="h-3.5 w-3.5" />
                                     </TooltipButton>
                                 ) : null}
-                                {image.originalMetadata && !isLoading && hasModifications() && onRevertMetadata ? (
+                                {onRecoverMetadata ? (
                                     <TooltipButton
-                                        label="Revert All Metadata to Original"
-                                        content="Revert All Metadata to Original"
-                                        onClick={() => onRevertMetadata(image.id)}
-                                        className="rounded p-1.5 text-ember-600 hover:bg-gray-100 dark:text-ember-300 dark:hover:bg-white/5"
+                                        label="Recover Prompt with AI"
+                                        content="Recover Prompt with AI"
+                                        onClick={onRecoverMetadata}
+                                        className="rounded p-1.5 text-amethyst-600 hover:bg-gray-100 dark:text-amethyst-300 dark:hover:bg-white/5"
                                     >
-                                        <Undo2 className="h-3.5 w-3.5" />
+                                        <Wand2 className="h-3.5 w-3.5" />
                                     </TooltipButton>
                                 ) : null}
                                 <TooltipButton
@@ -434,7 +421,27 @@ export const MetadataInfoTab = ({
                                         <Copy className="h-3.5 w-3.5" />
                                     )}
                                 </TooltipButton>
-                            </div>
+                            </>
+                        }
+                        footer={
+                            isPromptEdited ? (
+                                <div role="group" aria-label="Prompt version" className="flex gap-1">
+                                    {(['Current', 'Original'] as const).map((version) => {
+                                        const isShown = (version === 'Original') === showOriginalPrompt;
+                                        return (
+                                            <button
+                                                key={version}
+                                                type="button"
+                                                aria-pressed={isShown}
+                                                onClick={() => setShowOriginalPrompt(version === 'Original')}
+                                                className={`rounded px-2 text-[11px] font-medium leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sage-500/50 ${isShown ? 'bg-sage-100 text-sage-600 dark:bg-sage-500/20 dark:text-sage-300' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-zinc-400 dark:hover:bg-white/5 dark:hover:text-zinc-200'}`}
+                                            >
+                                                {version}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            ) : null
                         }
                         overlay={
                             promptSuggestions.length > 0 ? (
@@ -499,7 +506,7 @@ export const MetadataInfoTab = ({
                         key={`model:${image.id}`}
                         presentation={modelPresentation}
                         options={modelOptions}
-                        modified={isModified('model') || isModified('overrideModel')}
+                        modified={isModelEdited}
                         onSave={onUpdateModel ? (value) => onUpdateModel(image.id, value) : undefined}
                     />
 

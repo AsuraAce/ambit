@@ -21,8 +21,8 @@ export const MetadataField: React.FC<MetadataFieldProps> = ({ label, icon, sourc
                 title={label}
                 icon={icon}
                 modified={isModified}
-                trailing={isModified || source ? <MetadataSourceBadge source={isModified ? 'user_override' : source} /> : undefined}
-                className="mb-2"
+                trailing={!isModified && source ? <MetadataSourceBadge source={source} /> : undefined}
+                className="mb-2 min-h-5"
             />
             {children}
         </section>
