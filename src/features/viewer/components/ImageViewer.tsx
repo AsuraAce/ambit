@@ -17,6 +17,7 @@ import { isOsOpenUnavailable, openFileInDefaultApp } from '../../../services/osO
 import { copyImageToClipboard } from '../../../services/imageClipboard';
 import { getEffectiveAiModel, getEffectiveAiThinkingMode, getEffectiveSystemPrompts } from '../../../utils/settingsUtils';
 import { MaskedViewerGate } from './MaskedViewerGate';
+import { useViewerFocus } from '../hooks/useViewerFocus';
 import { useViewerKeyboard } from '../hooks/useViewerKeyboard';
 import { useMetadataDisclosureState } from '../hooks/useMetadataDisclosureState';
 import { getImageViewerTabs } from '../hooks/viewerTabAvailability';
@@ -400,6 +401,12 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         };
     }, [isSidebarOpen, isTheaterMode, scale]);
 
+    const { viewerRef, isOnVisibleButton } = useViewerFocus({
+        isOpen: isOpen && !privacyExposureBlocked,
+        view: itemExposureBlocked ? 'gate' : 'media',
+        isShortcutBlocked,
+    });
+
     const handleViewerKeyDown = useCallback(
         (e: KeyboardEvent) => {
             if (ai.modalOpen) {
@@ -413,9 +420,10 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             const key = e.key.toLowerCase();
 
             if (e.key === ' ') {
-                // A focused button on the owner-switch dock above the viewer owns Space. Only the dock's: the grid
-                // card that opened the viewer keeps focus, and Space must still close the viewer then.
-                if (e.target instanceof Element && e.target.closest('[data-activity-dock] button')) return;
+                // A focused button above or beside the viewer owns Space. Space closes the viewer from its own buttons,
+                // and from a grid card behind it, which Tab can still reach.
+                const isInViewer = e.target instanceof Node && viewerRef.current?.contains(e.target);
+                if (!isInViewer && isOnVisibleButton(e.target)) return;
                 e.preventDefault();
                 onClose();
                 return;
@@ -454,6 +462,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             canNavigatePrevious,
             handleToggleFavorite,
             handleTogglePin,
+            isOnVisibleButton,
+            viewerRef,
             onToggleFavorite,
             onTogglePin,
             onToggleSidebar,
@@ -477,12 +487,14 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     if (itemExposureBlocked) {
         return (
             <motion.div
+                ref={viewerRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label="Hidden image"
+                tabIndex={-1}
                 initial={false}
                 animate={{ opacity: 1 }}
-                className="fixed inset-0 z-[100] flex bg-gray-950/95 backdrop-blur-md"
+                className="fixed inset-0 z-[100] flex bg-gray-950/95 backdrop-blur-md outline-none"
             >
                 <MaskedViewerGate mediaLabel="image" onReveal={() => setRevealedImageId(image.id)} onClose={onClose} />
             </motion.div>
@@ -518,13 +530,15 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
     return (
         <motion.div
+            ref={viewerRef}
             role="dialog"
             aria-modal="true"
             aria-label={`Image viewer: ${displayImage.filename}`}
+            tabIndex={-1}
             initial={false}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0, transition: { duration: 0.2 } }}
-            className={`fixed inset-0 z-[100] flex bg-gray-950/95 ${isTheaterMode ? 'bg-black' : 'backdrop-blur-md'}`}
+            className={`fixed inset-0 z-[100] flex bg-gray-950/95 outline-none ${isTheaterMode ? 'bg-black' : 'backdrop-blur-md'}`}
         >
             {/* Left Area: Canvas */}
             <div
