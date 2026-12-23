@@ -7,7 +7,6 @@ describe('MetadataSourceBadge', () => {
     it.each([
         ['trusted_sidecar', 'Source: trusted sidecar'],
         ['embedded', 'Source: embedded metadata'],
-        ['user_override', 'Source: user override'],
         ['workflow_default', 'Source: workflow default'],
         ['unknown', 'Source: unknown'],
     ])('exposes %s provenance through an accessible tooltip', (source, label) => {
@@ -19,8 +18,8 @@ describe('MetadataSourceBadge', () => {
         expect(screen.getByRole('tooltip').textContent).toBe(label);
     });
 
-    it('renders nothing without provenance', () => {
-        const { container } = render(<MetadataSourceBadge />);
+    it.each([undefined, 'user_override'])('renders nothing for %s: an edited value carries the Edited label instead', (source) => {
+        const { container } = render(<MetadataSourceBadge source={source} />);
         expect(container.firstChild).toBeNull();
     });
 });

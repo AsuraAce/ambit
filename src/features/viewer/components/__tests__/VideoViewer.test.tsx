@@ -590,6 +590,39 @@ describe('VideoViewer', () => {
         expect(props.onRevertMetadata).toHaveBeenCalledWith(video.id);
     });
 
+    it('labels the fields the user changed and leaves the other source badges alone', () => {
+        const { rerender, props } = setup();
+        fireEvent.click(screen.getByRole('tab', { name: 'Metadata' }));
+        expect(screen.queryByRole('button', { name: /: Edited$/ })).toBeNull();
+
+        rerender(
+            <VideoViewer
+                {...props}
+                video={{
+                    ...video,
+                    metadata: {
+                        ...video.metadata,
+                        fieldSources: {
+                            positivePrompt: 'user_override',
+                            negativePrompt: 'user_override',
+                            generationMode: 'embedded',
+                            tool: 'user_override',
+                            model: 'user_override',
+                        },
+                    },
+                }}
+            />
+        );
+
+        expect(screen.getAllByRole('button', { name: /: Edited$/ }).map((label) => label.getAttribute('aria-label'))).toEqual([
+            'Positive prompt: Edited',
+            'Negative prompt: Edited',
+            'Generator software: Edited',
+            'Model: Edited',
+        ]);
+        expect(screen.getByRole('button', { name: 'Source: embedded metadata' })).toBeTruthy();
+    });
+
     it('shows the revert action only while user overrides exist', () => {
         const { rerender, props } = setup();
         fireEvent.click(screen.getByRole('tab', { name: 'Metadata' }));

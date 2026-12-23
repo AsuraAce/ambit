@@ -97,12 +97,108 @@ describe('MetadataInfoTab', () => {
         expect(screen.getByText('Creative Assistant').closest('.shrink-0')).toBeTruthy();
     });
 
-    it('shows source badges only for genuinely modified values', () => {
+    it('labels every edited field the same way and no other', () => {
+        const original = metadata({ negativePrompt: 'blurry', model: 'Original model' });
+        const unedited = renderTab(image(original, original));
+        expect(screen.queryByRole('button', { name: /: Edited$/ })).toBeNull();
+        unedited.unmount();
+
+        renderTab(
+            image(
+                metadata({
+                    positivePrompt: 'My prompt',
+                    negativePrompt: 'low quality',
+                    tool: GeneratorTool.COMFYUI,
+                    model: 'Original model',
+                    overrideModel: 'Chosen model',
+                }),
+                original
+            )
+        );
+
+        const labels = screen.getAllByRole('button', { name: /: Edited$/ });
+        expect(labels.map((label) => label.getAttribute('aria-label'))).toEqual([
+            'Positive prompt: Edited',
+            'Negative prompt: Edited',
+            'Generator software: Edited',
+            'Model: Edited',
+        ]);
+        labels.forEach((label) => {
+            expect(label.textContent).toBe('Edited');
+            expect(label.querySelector('svg')).toBeNull();
+        });
+
+        fireEvent.click(labels[0]);
+        expect(screen.getByRole('tooltip').textContent).toContain('You changed this');
+    });
+
+    it.each(['Positive prompt', 'Negative prompt'])('gives an edited %s one pencil, and it edits', (label) => {
+        renderTab(image(metadata({ positivePrompt: 'My prompt', negativePrompt: 'low quality' }), metadata()));
+
+        const header = screen.getByRole('heading', { name: label }).parentElement?.parentElement;
+        const pencils = header?.querySelectorAll('.lucide-pencil');
+        expect(pencils).toHaveLength(1);
+
+        fireEvent.click(pencils?.[0].closest('button') as HTMLButtonElement);
+        expect(screen.getByRole('textbox', { name: label }).tagName).toBe('TEXTAREA');
+    });
+
+    it('keeps the same header buttons in the same order while editing and while the original is shown', () => {
+        renderTab(image(metadata({ positivePrompt: 'My prompt' }), metadata()));
+        const headerButtons = () =>
+            Array.from(
+                screen.getByRole('button', { name: 'Edit Positive prompt' }).parentElement?.querySelectorAll('button') ?? [],
+                (button) => button.getAttribute('aria-label')
+            );
+        const atRest = headerButtons();
+        expect(atRest).toEqual([
+            'Revert All Metadata to Original',
+            'Parse Prompt from Clipboard',
+            'Recover Prompt with AI',
+            'Copy Prompt',
+            'Edit Positive prompt',
+        ]);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit Positive prompt' }));
+        expect(headerButtons()).toEqual(atRest);
+        expect(screen.getByRole('button', { name: 'Original' })).toBeTruthy();
+        fireEvent.blur(screen.getByRole('textbox', { name: 'Positive prompt' }));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Original' }));
+        expect(headerButtons()).toEqual(atRest);
+    });
+
+    it('switches between the current and the original prompt without losing keyboard focus', () => {
+        renderTab(image(metadata({ positivePrompt: 'My prompt' }), metadata()));
+        const original = screen.getByRole('button', { name: 'Original' });
+        expect(original.getAttribute('aria-pressed')).toBe('false');
+
+        original.focus();
+        fireEvent.click(original);
+
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Original' }));
+        expect(screen.getByRole('button', { name: 'Original' }).getAttribute('aria-pressed')).toBe('true');
+        fireEvent.click(screen.getByRole('button', { name: 'Current' }));
+        expect(screen.getByRole('textbox', { name: 'Positive prompt' }).textContent).toBe('My prompt');
+    });
+
+    it('makes the prompt editable again after a revert while the original is shown', () => {
+        const { props, rerender } = renderTab(image(metadata({ positivePrompt: 'My prompt' }), metadata()));
+        fireEvent.click(screen.getByRole('button', { name: 'Original' }));
+
+        rerender(<MetadataInfoTab {...props} image={image(metadata(), metadata())} promptValue="Original prompt" />);
+
+        expect(screen.queryByRole('button', { name: 'Original' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Edit Positive prompt' }));
+        expect(screen.getByRole('textbox', { name: 'Positive prompt' }).tagName).toBe('TEXTAREA');
+    });
+
+    it('labels only genuinely modified parameters', () => {
         renderTab(image(metadata({ model: 'Unknown', sampler: 'DDIM', cfg: 7.00001 }), metadata({ model: '', sampler: 'Euler', cfg: 7 })));
 
-        expect(screen.getByRole('button', { name: 'Source: user override' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Sampler: Edited' })).toBeTruthy();
         expect(screen.getByText('Sampler').parentElement?.textContent).toContain('DDIM');
-        expect(screen.getByText('CFG').parentElement?.querySelector('[aria-label="Source: user override"]')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'CFG: Edited' })).toBeNull();
     });
 
     it('does not save prompts merely because they received and lost focus', () => {
@@ -160,7 +256,7 @@ describe('MetadataInfoTab', () => {
         const prompt = screen.getByRole('textbox', { name: 'Positive prompt' });
         expect(prompt.textContent).toBe('Imported prompt');
         expect(prompt.getAttribute('aria-readonly')).toBe('true');
-        expect(screen.queryByRole('button', { name: 'Edit Positive prompt' })).toBeNull();
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Edit Positive prompt' }).disabled).toBe(true);
         expect(props.setPromptValue).not.toHaveBeenCalled();
     });
 
@@ -410,13 +506,13 @@ describe('MetadataInfoTab', () => {
         rerender(ui(first));
         fireEvent.click(screen.getByRole('button', { name: 'Original' }));
         expect(screen.getByRole('textbox', { name: 'Positive prompt' }).textContent).toBe('Imported prompt');
-        expect(screen.queryByRole('button', { name: 'Edit Positive prompt' })).toBeNull();
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Edit Positive prompt' }).disabled).toBe(true);
 
         watching = true;
         rerender(ui({ ...first, id: 'C:/library/next.png' }));
 
         expect(screen.getByRole('textbox', { name: 'Positive prompt' }).textContent).toBe('Current prompt');
-        expect(screen.getByRole('button', { name: 'Edit Positive prompt' })).toBeTruthy();
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Edit Positive prompt' }).disabled).toBe(false);
         expect(originalPromptFramesAfterNavigation.length).toBeGreaterThan(0);
         expect(originalPromptFramesAfterNavigation.every((showsOriginal) => !showsOriginal)).toBe(true);
     });
