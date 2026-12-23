@@ -357,6 +357,7 @@ export const MetadataInfoTab = ({
                         onChange={handlePromptChange}
                         onBlur={savePrompt}
                         onCancelEdit={cancelPromptEdit}
+                        savedValue={image.metadata.positivePrompt ?? ''}
                         readContent={
                             <HighlightedPromptText
                                 text={showOriginalPrompt ? (image.originalMetadata?.positivePrompt ?? '') : promptValue}
@@ -478,6 +479,7 @@ export const MetadataInfoTab = ({
                         }}
                         onBlur={saveNegativePrompt}
                         onCancelEdit={cancelNegativePromptEdit}
+                        savedValue={image.metadata.negativePrompt ?? ''}
                         readContent={<HighlightedPromptText text={negativePromptValue} terms={searchHighlights?.negativePrompt} />}
                         readOnly={!onUpdateNegativePrompt}
                         isDirty={isNegativePromptDirty}
