@@ -154,6 +154,21 @@ describe('scoped image writes over SQLite', () => {
         expect(readMetadata()).toEqual({ hasWorkflowHint: true });
     });
 
+    // A revert leaves no metadata when the original was never stored; the mark was then lost without an error (#696).
+    it('marks an image without metadata as intermediate and back', async () => {
+        const readMark = () =>
+            db.prepare("SELECT json_extract(metadata_json, '$.isIntermediate') AS mark FROM images WHERE id = ?").get(IN_SCOPE);
+        db.prepare('UPDATE images SET original_parsed_json = NULL WHERE id = ?').run(IN_SCOPE);
+        await imageRepo.revertImageMetadata(IN_SCOPE);
+        expect(value('metadata_json', IN_SCOPE)).toBeNull();
+
+        await imageRepo.toggleImageIntermediate(IN_SCOPE, true);
+        expect(readMark()).toEqual({ mark: 1 });
+
+        await imageRepo.toggleImageIntermediate(IN_SCOPE, false);
+        expect(readMark()).toEqual({ mark: 0 });
+    });
+
     // The Workflow tab looks for a missing workflow by itself, so its write can meet an edit the user saves (#692).
     it.each([
         { name: 'workflow', write: () => imageRepo.updateImageWorkflow(IN_SCOPE, '{"nodes":[]}') },

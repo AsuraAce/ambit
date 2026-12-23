@@ -1313,7 +1313,7 @@ describe('imageRepo batch removal', () => {
             )
         ).toBe(true);
         expect(sqlCalls).toContain(
-            "UPDATE images SET metadata_json = json_set(metadata_json, '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)"
+            "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)"
         );
         expect(sqlCalls).toContain(
             'UPDATE images SET is_favorite = $1 WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)'
@@ -2112,7 +2112,7 @@ describe('imageRepo batch removal', () => {
             [1, 'C:/a.png']
         );
         expect(db.execute).toHaveBeenCalledWith(
-            "UPDATE images SET metadata_json = json_set(metadata_json, '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
+            "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
             [0, 'C:/a.png']
         );
         expect(db.execute).toHaveBeenCalledWith(
