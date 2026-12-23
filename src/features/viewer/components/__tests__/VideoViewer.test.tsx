@@ -701,7 +701,43 @@ describe('VideoViewer', () => {
         expect(props.onClose).toHaveBeenCalledOnce();
     });
 
-    // The gallery card that opened the viewer keeps the focus behind it. A Space it receives would open its image again.
+    // #668: Enter pressed the card behind the viewer and opened its item again.
+    it.each([
+        ['a video', false],
+        ['a hidden video', true],
+    ])('takes the focus from the gallery card for %s and gives it back on close', (_state, isMasked) => {
+        const card = document.createElement('button');
+        document.body.appendChild(card);
+        card.focus();
+        const { unmount } = setup(isMasked);
+
+        expect(document.activeElement).toBe(screen.getByRole('dialog'));
+        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        card.dispatchEvent(enter);
+        expect(enter.defaultPrevented).toBe(true);
+
+        unmount();
+        expect(document.activeElement).toBe(card);
+        card.remove();
+    });
+
+    // The viewer opened from Maintenance fills only the workspace, so the sidebar beside it stays usable.
+    it('leaves the keys to a focused button beside the viewer', () => {
+        const { props } = setup();
+        const beside = document.createElement('button');
+        document.body.appendChild(beside);
+        vi.spyOn(screen.getByRole('dialog'), 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 0, 800, 600));
+        vi.spyOn(beside, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, 100, 20));
+
+        const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+        beside.dispatchEvent(space);
+        expect(space.defaultPrevented).toBe(false);
+        fireEvent.keyDown(beside, { key: 'ArrowRight' });
+        expect(props.onNext).not.toHaveBeenCalled();
+        beside.remove();
+    });
+
+    // A card behind the viewer can still get the focus by Tab. A Space it receives would open its image again.
     describe('with the focus on a button outside the viewer', () => {
         const focusOutsideButton = (container?: { name: string; value: string }) => {
             const parent = document.createElement('div');

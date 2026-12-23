@@ -613,6 +613,42 @@ describe('ImageViewer full metadata loading', () => {
         card.remove();
     });
 
+    // #668: Enter pressed the card behind the viewer and opened its image again.
+    it.each([
+        ['an image', {}],
+        ['a hidden image', { isMasked: true }],
+    ])('takes the focus from the gallery card for %s and gives it back on close', (_state, overrides) => {
+        const card = document.createElement('button');
+        document.body.appendChild(card);
+        card.focus();
+        const { unmount } = renderViewer(overrides);
+
+        expect(document.activeElement).toBe(screen.getByRole('dialog'));
+        const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        act(() => card.dispatchEvent(enter));
+        expect(enter.defaultPrevented).toBe(true);
+
+        unmount();
+        expect(document.activeElement).toBe(card);
+        card.remove();
+    });
+
+    // The viewer opened from Maintenance fills only the workspace, so the sidebar beside it stays usable.
+    it('leaves Space to a focused button beside the viewer', () => {
+        const onClose = vi.fn();
+        renderViewer({ onClose });
+        const beside = document.createElement('button');
+        document.body.appendChild(beside);
+        vi.spyOn(screen.getByRole('dialog'), 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 0, 800, 600));
+        vi.spyOn(beside, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, 100, 20));
+
+        const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+        act(() => beside.dispatchEvent(space));
+        expect(space.defaultPrevented).toBe(false);
+        expect(onClose).not.toHaveBeenCalled();
+        beside.remove();
+    });
+
     it('lets the AI modal own shortcuts and closes it before the viewer on Escape', () => {
         aiState.value.modalOpen = true;
         const onClose = vi.fn();
