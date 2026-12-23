@@ -144,7 +144,9 @@ export const MetadataInfoTab = ({
     if (showOriginalPrompt && !isPromptEdited) setShowOriginalPrompt(false);
 
     // A model edit is stored as overrideModel. `model` also changes when a lookup resolves the file's model name.
-    const isModelEdited = isModified('overrideModel');
+    // Compared directly: isModified would take a model the user set to "Unknown" for a missing value.
+    const isModelEdited =
+        !isLoading && !!image.originalMetadata && (image.metadata.overrideModel ?? '') !== (image.originalMetadata.overrideModel ?? '');
 
     const hasModifications = () => {
         return isPromptEdited || isModified('negativePrompt') || isModified('tool') || isModelEdited;

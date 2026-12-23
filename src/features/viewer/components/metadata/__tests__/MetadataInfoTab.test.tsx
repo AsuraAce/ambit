@@ -232,9 +232,13 @@ describe('MetadataInfoTab', () => {
         expect(screen.queryByRole('button', { name: 'Revert All Metadata to Original' })).toBeNull();
         resolved.unmount();
 
-        renderTab(image(metadata({ model: 'Resolved Model', overrideModel: 'Chosen model', modelHash: 'f8bb2922e1' }), original));
-        expect(screen.getByRole('button', { name: 'Model: Edited' })).toBeTruthy();
-        expect(screen.getByRole('button', { name: 'Revert All Metadata to Original' })).toBeTruthy();
+        // "Unknown" typed by the user is a choice too, not a missing value.
+        for (const overrideModel of ['Chosen model', 'Unknown']) {
+            const chosen = renderTab(image(metadata({ model: 'Resolved Model', overrideModel, modelHash: 'f8bb2922e1' }), original));
+            expect(screen.getByRole('button', { name: 'Model: Edited' })).toBeTruthy();
+            expect(screen.getByRole('button', { name: 'Revert All Metadata to Original' })).toBeTruthy();
+            chosen.unmount();
+        }
     });
 
     it('labels only genuinely modified parameters', () => {
