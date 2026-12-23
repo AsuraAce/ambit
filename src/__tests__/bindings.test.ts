@@ -350,7 +350,6 @@ const commandCases: CommandCase[] = [
         payload: { whereClause: 'WHERE 1', paramsJson: '[]', collectionId: null, loraName: null },
         returnsResult: true,
     },
-    { name: 'markImagesCorrupt', invokeName: 'mark_images_corrupt', args: [['id']], payload: { ids: ['id'] }, returnsResult: true },
     { name: 'verifyLibraryIntegrity', invokeName: 'verify_library_integrity', args: [], returnsResult: true },
     {
         name: 'startReparseJob',

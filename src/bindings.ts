@@ -362,14 +362,6 @@ async getValidFacetNames(whereClause: string, paramsJson: string, collectionId: 
     else return { status: "error", error: e  as any };
 }
 },
-async markImagesCorrupt(ids: string[]) : Promise<Result<number, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("mark_images_corrupt", { ids }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async setImageSourceKind(imageIds: string[], sourceKindOverride: SourceKind | null) : Promise<Result<number, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_image_source_kind", { imageIds, sourceKindOverride }) };

@@ -112,7 +112,6 @@ pub fn create_builder() -> tauri_specta::Builder<tauri::Wry> {
             db::facets::refresh_facet_cache_for_resources,
             db::facets::stop_facet_build,
             db::facets::get_valid_facet_names,
-            db::commands::image_commands::mark_images_corrupt,
             db::commands::image_commands::set_image_source_kind,
             db::commands::image_commands::verify_library_integrity,
             // db reparse commands

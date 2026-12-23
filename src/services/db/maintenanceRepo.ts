@@ -259,7 +259,6 @@ export const getUnoptimizedImages = async (
         AND invoke_scope_hidden = 0
         AND is_deleted = 0
         AND IFNULL(is_intermediate_gen, 0) = 0
-        AND (is_corrupt = 0 OR is_corrupt IS NULL)
     `;
 
     if (whereClause && whereClause.trim().length > 0) {
@@ -303,7 +302,6 @@ export const getUnoptimizedImagesCount = async (
         AND is_deleted = 0
         AND is_missing = 0
         AND IFNULL(is_intermediate_gen, 0) = 0
-        AND (is_corrupt = 0 OR is_corrupt IS NULL)
     `;
 
     if (whereClause && whereClause.trim().length > 0) {
@@ -356,7 +354,6 @@ export const getUnoptimizedImageEntries = async (
         AND is_deleted = 0
         AND is_missing = 0
         AND IFNULL(is_intermediate_gen, 0) = 0
-        AND (is_corrupt = 0 OR is_corrupt IS NULL)
     `;
 
     if (whereClause && whereClause.trim().length > 0) {
