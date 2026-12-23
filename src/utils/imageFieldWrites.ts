@@ -1,12 +1,24 @@
-import type { AIImage } from '../types';
+import type { AIImage, ImageMetadata } from '../types';
+
+/** The metadata fields a user can edit in the viewer. */
+export type MetadataEditField = 'positivePrompt' | 'negativePrompt' | 'overrideModel' | 'tool' | 'generationMode';
+
+/** What one metadata edit sets, or puts back: its metadata keys and, for a video, where they came from. */
+export interface MetadataEditValue {
+    metadata: Partial<ImageMetadata>;
+    fieldSources: NonNullable<ImageMetadata['fieldSources']>;
+}
+
+type ImageWriteValues = Pick<AIImage, 'isFavorite' | 'isPinned' | 'userMasked' | 'notes' | 'originalMetadata'> &
+    Record<MetadataEditField, MetadataEditValue>;
 
 /** The image fields an optimistic write changes on screen before the database confirms it. */
-export type ImageWriteField = 'isFavorite' | 'isPinned' | 'userMasked' | 'notes';
+export type ImageWriteField = keyof ImageWriteValues;
 
 export interface ImageFieldChange<F extends ImageWriteField> {
     id: string;
-    previous: AIImage[F];
-    next: AIImage[F];
+    previous: ImageWriteValues[F];
+    next: ImageWriteValues[F];
 }
 
 export interface ImageFieldWrite<F extends ImageWriteField> {
@@ -15,17 +27,17 @@ export interface ImageFieldWrite<F extends ImageWriteField> {
      * image whose field no later write has taken over, the value to show again: the latest earlier
      * write to that field that did not fail, or the value before the first of them.
      */
-    settle: (failedIds?: Iterable<string>) => Map<string, Pick<AIImage, F>>;
+    settle: (failedIds?: Iterable<string>) => Map<string, Pick<ImageWriteValues, F>>;
 }
 
 interface PendingValue {
-    value: AIImage[ImageWriteField];
+    value: ImageWriteValues[ImageWriteField];
     status: 'pending' | 'succeeded' | 'failed';
 }
 
 // Every unsettled write per image field, in the order they were issued; the database applies
 // them in that order, so the latest one that does not fail is what it ends up holding.
-const chains = new Map<string, { base: AIImage[ImageWriteField]; writes: PendingValue[] }>();
+const chains = new Map<string, { base: ImageWriteValues[ImageWriteField]; writes: PendingValue[] }>();
 const chainKey = (field: ImageWriteField, id: string) => `${field}:${id}`;
 
 export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, changes: readonly ImageFieldChange<F>[]): ImageFieldWrite<F> => {
@@ -42,7 +54,7 @@ export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, change
     let settled = false;
     return {
         settle: (failedIds = []) => {
-            const reverts = new Map<string, Pick<AIImage, F>>();
+            const reverts = new Map<string, Pick<ImageWriteValues, F>>();
             if (settled) return reverts;
             settled = true;
 
@@ -60,7 +72,7 @@ export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, change
                         .slice(0, index)
                         .reverse()
                         .find((write) => write.status !== 'failed');
-                    reverts.set(id, { [field]: earlier ? earlier.value : chain.base } as Pick<AIImage, F>);
+                    reverts.set(id, { [field]: earlier ? earlier.value : chain.base } as Pick<ImageWriteValues, F>);
                 }
                 if (chain.writes.every((write) => write.status !== 'pending')) chains.delete(key);
             });

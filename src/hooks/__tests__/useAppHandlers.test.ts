@@ -498,6 +498,160 @@ describe('useAppHandlers', () => {
         error.mockRestore();
     });
 
+    // An edit the database refused must not keep showing as saved (#498).
+    describe('failed metadata edits', () => {
+        type Handlers = ReturnType<typeof useAppHandlers>;
+        const video: AIImage = {
+            ...mockImages[0],
+            mediaType: 'video',
+            metadata: {
+                ...mockImages[0].metadata,
+                generationMode: 'text_to_video',
+                fieldSources: { positivePrompt: 'embedded', model: 'embedded', generationMode: 'embedded' },
+            },
+        };
+        const edits: [string, (h: Handlers) => Promise<void>, string][] = [
+            ['prompt', (h) => h.handleUpdatePrompt('img1', 'A dog'), 'Failed to save the prompt'],
+            ['negative prompt', (h) => h.handleUpdateNegativePrompt('img1', 'blurry'), 'Failed to save the negative prompt'],
+            ['model', (h) => h.handleUpdateModel('img1', 'Model B'), 'Failed to save the model'],
+            ['generator', (h) => h.handleUpdateTool('img1', GeneratorTool.COMFYUI), 'Failed to save the generator'],
+            ['generation mode', (h) => h.handleUpdateVideoGenerationMode('img1', 'image_to_video'), 'Failed to save the generation mode'],
+        ];
+        let errorSpy: ReturnType<typeof vi.spyOn>;
+
+        beforeEach(() => {
+            errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        });
+        afterEach(() => errorSpy.mockRestore());
+
+        const renderFor = (image: AIImage) => {
+            dispatchedImages = [image];
+            return renderHook(() => useAppHandlers({ ...props, images: [image] }), {
+                wrapper: ({ children }: { children: React.ReactNode }) =>
+                    React.createElement(QueryClientProvider, { client: queryClient }, children),
+            }).result;
+        };
+        const deferWrite = () => {
+            let fail: (error: Error) => void = () => undefined;
+            let land: () => void = () => undefined;
+            mockUpdateImageMetadataFields.mockReturnValueOnce(
+                new Promise<void>((resolve, reject) => {
+                    land = resolve;
+                    fail = reject;
+                })
+            );
+            return { land: () => land(), fail: () => fail(new Error('database is locked')) };
+        };
+
+        it.each(edits)('puts the %s back and says it was not saved', async (_name, edit, message) => {
+            const write = deferWrite();
+            const result = renderFor(video);
+
+            let saving: Promise<void> = Promise.resolve();
+            act(() => {
+                saving = edit(result.current);
+            });
+            expect(dispatchedImages[0]).not.toEqual(video);
+            await act(async () => {
+                write.fail();
+                await saving;
+            });
+
+            // Strict: a leftover `undefined` would hide the value and source of the viewer's full record.
+            expect(dispatchedImages[0].metadata).toStrictEqual(video.metadata);
+            expect(dispatchedImages[0].originalMetadata).toBeUndefined();
+            expect(mockAddToast.mock.calls).toEqual([[message, 'error']]);
+            expect(mockRebuildFacetCacheIncremental).not.toHaveBeenCalled();
+            expect(countPendingImageFieldWritesForTests()).toBe(0);
+        });
+
+        it('keeps a favorite set while the edit was being saved', async () => {
+            const write = deferWrite();
+            const result = renderFor(mockImages[0]);
+
+            let saving: Promise<void> = Promise.resolve();
+            act(() => {
+                saving = result.current.handleUpdatePrompt('img1', 'A dog');
+            });
+            dispatchedImages = dispatchedImages.map((image) => ({ ...image, isFavorite: true }));
+            await act(async () => {
+                write.fail();
+                await saving;
+            });
+
+            expect(dispatchedImages[0].metadata.positivePrompt).toBe('A cat');
+            expect(dispatchedImages[0].isFavorite).toBe(true);
+        });
+
+        // Pasting parameters saves both prompts at once, before the screen updates in between.
+        it('keeps the other prompt, and what it was edited from, when one of two edits fails', async () => {
+            const prompt = deferWrite();
+            const negative = deferWrite();
+            const result = renderFor(mockImages[0]);
+
+            let saving: Promise<void>[] = [];
+            act(() => {
+                saving = [result.current.handleUpdatePrompt('img1', 'A dog'), result.current.handleUpdateNegativePrompt('img1', 'blurry')];
+            });
+            expect(dispatchedImages[0].metadata).toMatchObject({ positivePrompt: 'A dog', negativePrompt: 'blurry' });
+            await act(async () => {
+                prompt.fail();
+                negative.land();
+                await Promise.all(saving);
+            });
+
+            expect(dispatchedImages[0].metadata).toMatchObject({ positivePrompt: 'A cat', negativePrompt: 'blurry' });
+            expect(dispatchedImages[0].originalMetadata).toEqual(mockImages[0].metadata);
+        });
+
+        it('keeps a newer prompt when an older one fails late', async () => {
+            const older = deferWrite();
+            const newer = deferWrite();
+            const result = renderFor(mockImages[0]);
+
+            let saving: Promise<void>[] = [];
+            act(() => {
+                saving = [result.current.handleUpdatePrompt('img1', 'A dog'), result.current.handleUpdatePrompt('img1', 'A fox')];
+            });
+            await act(async () => {
+                newer.land();
+                older.fail();
+                await Promise.all(saving);
+            });
+
+            expect(dispatchedImages[0].metadata.positivePrompt).toBe('A fox');
+        });
+
+        it('returns to the image from before both when two edits fail', async () => {
+            const prompt = deferWrite();
+            const negative = deferWrite();
+            const result = renderFor(mockImages[0]);
+
+            let saving: Promise<void>[] = [];
+            act(() => {
+                saving = [result.current.handleUpdatePrompt('img1', 'A dog'), result.current.handleUpdateNegativePrompt('img1', 'blurry')];
+            });
+            await act(async () => {
+                prompt.fail();
+                negative.fail();
+                await Promise.all(saving);
+            });
+
+            expect(dispatchedImages[0]).toEqual(mockImages[0]);
+        });
+
+        it('keeps the original an earlier saved edit was made from', async () => {
+            const originalMetadata = { ...mockImages[0].metadata, positivePrompt: 'Original' };
+            mockUpdateImageMetadataFields.mockRejectedValueOnce(new Error('database is locked'));
+            const result = renderFor({ ...mockImages[0], originalMetadata });
+
+            await act(async () => result.current.handleUpdatePrompt('img1', 'A dog'));
+
+            expect(dispatchedImages[0].metadata.positivePrompt).toBe('A cat');
+            expect(dispatchedImages[0].originalMetadata).toBe(originalMetadata);
+        });
+    });
+
     it('applies metadata edits to a directly opened asset outside the gallery', async () => {
         let directImage: AIImage = {
             ...mockImages[0],
