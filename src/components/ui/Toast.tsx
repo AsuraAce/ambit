@@ -11,7 +11,7 @@ interface ToastContainerProps {
 export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, removeToast }) => {
     return (
         <div
-            // The video viewer leaves the keys to focused buttons inside this marker.
+            // The viewers leave the keys to focused buttons inside this marker.
             data-toasts=""
             className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[9999] flex flex-col items-center gap-3 pointer-events-none"
         >
