@@ -167,8 +167,10 @@ export const MetadataInfoTab = ({
     const isInvokeImageAsset = isKnownInvokeImageAsset(image.invokeImageCategory);
     const modelPresentation = getModelPresentation(image.metadata);
 
+    const shownPrompt = showOriginalPrompt ? (image.originalMetadata?.positivePrompt ?? '') : promptValue;
+
     const handleCopyPrompt = () => {
-        navigator.clipboard.writeText(promptValue).catch((error) => console.error('[Clipboard] Copy failed', error));
+        navigator.clipboard.writeText(shownPrompt).catch((error) => console.error('[Clipboard] Copy failed', error));
         setCopiedPrompt(true);
         setTimeout(() => setCopiedPrompt(false), 2000);
     };
@@ -356,16 +358,13 @@ export const MetadataInfoTab = ({
                     <MetadataTextAreaField
                         key={`positivePrompt:${image.id}`}
                         kind="positivePrompt"
-                        value={showOriginalPrompt ? (image.originalMetadata?.positivePrompt ?? '') : promptValue}
+                        value={shownPrompt}
                         onChange={handlePromptChange}
                         onBlur={savePrompt}
                         onCancelEdit={cancelPromptEdit}
                         savedValue={image.metadata.positivePrompt ?? ''}
                         readContent={
-                            <HighlightedPromptText
-                                text={showOriginalPrompt ? (image.originalMetadata?.positivePrompt ?? '') : promptValue}
-                                terms={showOriginalPrompt ? [] : searchHighlights?.positivePrompt}
-                            />
+                            <HighlightedPromptText text={shownPrompt} terms={showOriginalPrompt ? [] : searchHighlights?.positivePrompt} />
                         }
                         readOnly={!onUpdatePrompt}
                         editPaused={showOriginalPrompt}

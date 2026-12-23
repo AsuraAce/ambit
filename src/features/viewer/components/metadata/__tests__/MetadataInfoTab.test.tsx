@@ -443,6 +443,18 @@ describe('MetadataInfoTab', () => {
         vi.useRealTimers();
     });
 
+    it('copies the prompt that is shown', () => {
+        renderTab(image(metadata({ positivePrompt: 'My prompt' }), metadata()));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Original' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Copy Prompt' }));
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('Original prompt');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Current' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Copy Prompt' }));
+        expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('My prompt');
+    });
+
     it('edits generator software and model values', () => {
         const { props } = renderTab(image(metadata({ tool: GeneratorTool.COMFYUI, model: 'SDXL 1.0' }), metadata()));
 
