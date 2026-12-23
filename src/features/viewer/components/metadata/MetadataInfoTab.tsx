@@ -143,8 +143,11 @@ export const MetadataInfoTab = ({
     // Without this, reverting while the original is shown hides the switch and leaves the prompt read-only.
     if (showOriginalPrompt && !isPromptEdited) setShowOriginalPrompt(false);
 
+    // A model edit is stored as overrideModel. `model` also changes when a lookup resolves the file's model name.
+    const isModelEdited = isModified('overrideModel');
+
     const hasModifications = () => {
-        return isPromptEdited || isModified('negativePrompt') || isModified('tool') || isModified('model') || isModified('overrideModel');
+        return isPromptEdited || isModified('negativePrompt') || isModified('tool') || isModelEdited;
     };
 
     const smartTags =
@@ -501,7 +504,7 @@ export const MetadataInfoTab = ({
                         key={`model:${image.id}`}
                         presentation={modelPresentation}
                         options={modelOptions}
-                        modified={isModified('model') || isModified('overrideModel')}
+                        modified={isModelEdited}
                         onSave={onUpdateModel ? (value) => onUpdateModel(image.id, value) : undefined}
                     />
 

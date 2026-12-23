@@ -193,6 +193,50 @@ describe('MetadataInfoTab', () => {
         expect(screen.getByRole('textbox', { name: 'Positive prompt' }).tagName).toBe('TEXTAREA');
     });
 
+    it('puts tag suggestions between the prompt and the version switch, so Tab reaches them before it saves', () => {
+        renderTab(image(metadata({ positivePrompt: 'My prompt' }), metadata()), { availableTags: ['castle'] });
+        fireEvent.click(screen.getByRole('button', { name: 'Edit Positive prompt' }));
+        const prompt = screen.getByRole('textbox', { name: 'Positive prompt' });
+        fireEvent.change(prompt, { target: { value: 'My prompt, cas' } });
+
+        const suggestion = screen.getByRole('button', { name: 'castle' });
+        const current = screen.getByRole('button', { name: 'Current' });
+        expect(prompt.compareDocumentPosition(suggestion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(suggestion.compareDocumentPosition(current) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('leaves the editor when the original is opened after a suggestion was picked', () => {
+        renderTab(image(metadata({ positivePrompt: 'My prompt' }), metadata()), { availableTags: ['castle'] });
+        fireEvent.click(screen.getByRole('button', { name: 'Edit Positive prompt' }));
+        const prompt = screen.getByRole('textbox', { name: 'Positive prompt' });
+        fireEvent.change(prompt, { target: { value: 'My prompt, cas' } });
+        const suggestion = screen.getByRole('button', { name: 'castle' });
+        // Focus moves into the list, so this blur does not end the edit.
+        fireEvent.blur(prompt, { relatedTarget: suggestion });
+        fireEvent.click(suggestion);
+        expect(screen.getByRole('textbox', { name: 'Positive prompt' }).tagName).toBe('TEXTAREA');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Original' }));
+        const original = screen.getByRole('textbox', { name: 'Positive prompt' });
+        expect(original.getAttribute('aria-readonly')).toBe('true');
+        expect(original.textContent).toBe('Original prompt');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Current' }));
+        expect(screen.getByRole('textbox', { name: 'Positive prompt' }).getAttribute('aria-readonly')).toBe('true');
+    });
+
+    it('counts a chosen model as an edit, but not a name resolved from the model hash', () => {
+        const original = metadata({ model: 'Unknown', modelHash: 'f8bb2922e1' });
+        const resolved = renderTab(image(metadata({ model: 'Resolved Model', modelHash: 'f8bb2922e1' }), original));
+        expect(screen.queryByRole('button', { name: 'Model: Edited' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Revert All Metadata to Original' })).toBeNull();
+        resolved.unmount();
+
+        renderTab(image(metadata({ model: 'Resolved Model', overrideModel: 'Chosen model', modelHash: 'f8bb2922e1' }), original));
+        expect(screen.getByRole('button', { name: 'Model: Edited' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Revert All Metadata to Original' })).toBeTruthy();
+    });
+
     it('labels only genuinely modified parameters', () => {
         renderTab(image(metadata({ model: 'Unknown', sampler: 'DDIM', cfg: 7.00001 }), metadata({ model: '', sampler: 'Euler', cfg: 7 })));
 

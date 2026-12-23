@@ -186,10 +186,12 @@ export const MetadataTextAreaField: React.FC<MetadataTextAreaFieldProps> = ({
                             className={`min-h-0 w-full flex-1 resize-none bg-transparent p-3 font-sans text-sm text-gray-800 outline-none placeholder:text-gray-400 dark:text-zinc-200 ${readOnly ? 'cursor-default opacity-80' : ''}`}
                         />
                     )}
+                    {/* Before the footer, so Tab reaches it first. This box clips, so it must stay unpositioned:
+                        the overlay is placed against the wrapper outside it. */}
+                    {!showsReadSurface ? overlay : null}
                     {footer ? <div className="shrink-0 border-t border-gray-200 px-2 py-1.5 dark:border-white/10">{footer}</div> : null}
                 </div>
                 {status}
-                {!showsReadSurface ? overlay : null}
             </div>
         </div>
     );
