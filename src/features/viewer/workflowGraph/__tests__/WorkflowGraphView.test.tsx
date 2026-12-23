@@ -1913,6 +1913,91 @@ describe('WorkflowGraphView', () => {
             expect(lit()).toEqual([]);
         });
 
+        // The browser reports no leave or blur for an element taken away under the pointer or the focus, so a node lit
+        // once the picture is on its way out would stay lit, and the rest dimmed, with nothing left to clear it (#658).
+        describe('leaves no node lit once the picture is hidden', () => {
+            const expectPlainPick = () => {
+                expect(win()).toBeNull();
+                expect(lit()).toEqual([]);
+                expect(node('1').classList.contains('miss')).toBe(false);
+                fireEvent.pointerDown(node('1'), { button: 0, pointerId: 1 });
+                fireEvent.pointerUp(node('1'), { pointerId: 1 });
+                expect(panel()).toBe('Node Load');
+                expect(screen.getByTestId('workflow-graph-world').hasAttribute('data-focus')).toBe(true);
+            };
+
+            it.each([
+                ['its ×', () => fireEvent.click(screen.getByRole('button', { name: 'Close the image' }))],
+                ['the Image button', () => fireEvent.click(imageButton())],
+                ['I', () => fireEvent.keyDown(document.body, { key: 'i' })],
+            ])('when the pointer crosses it as it fades out, closed from %s', (_route, close) => {
+                const motion = fakeAnimate();
+                try {
+                    renderFloat();
+                    close();
+                    fireEvent.pointerEnter(pic());
+                    motion.finish(motion.calls.at(-1)!.animation);
+                    expectPlainPick();
+                } finally {
+                    motion.restore();
+                }
+            });
+
+            it('when it is closed while pointed at', () => {
+                const motion = fakeAnimate();
+                try {
+                    renderFloat();
+                    fireEvent.pointerEnter(pic());
+                    expect(lit()).toEqual(['2']);
+                    fireEvent.keyDown(document.body, { key: 'i' });
+                    motion.finish(motion.calls.at(-1)!.animation);
+                    expectPlainPick();
+                } finally {
+                    motion.restore();
+                }
+            });
+
+            it('when it is folded while pointed at', () => {
+                renderFloat();
+                fireEvent.pointerEnter(pic());
+                expect(lit()).toEqual(['2']);
+                fireEvent.click(screen.getByRole('button', { name: 'Fold the image' }));
+                expect(lit()).toEqual([]);
+                expect(node('1').classList.contains('miss')).toBe(false);
+            });
+
+            it('when the keyboard focus lands on it as it fades out', () => {
+                const motion = fakeAnimate();
+                try {
+                    renderFloat();
+                    fireEvent.keyDown(document.body, { key: 'i' });
+                    fireEvent.keyDown(document.body, { key: 'Tab' });
+                    act(() => pic().focus());
+                    expect(lit()).toEqual([]);
+                    motion.finish(motion.calls.at(-1)!.animation);
+                    expectPlainPick();
+                } finally {
+                    motion.restore();
+                }
+            });
+
+            it('when the viewer takes the picture away while it is pointed at', () => {
+                const { rerender, onClose } = renderFloat();
+                fireEvent.pointerEnter(pic());
+                expect(lit()).toEqual(['2']);
+                rerender(
+                    <WorkflowGraphView
+                        report={savedAtRoot}
+                        fileName="render.png"
+                        image={null}
+                        onClose={onClose}
+                        makeLayoutWorker={fakeWorker}
+                    />
+                );
+                expectPlainPick();
+            });
+        });
+
         // WebView2 draws a native title as its own window under the pointer: moving onto it leaves the picture, so the
         // lit node went dark and came back as the tooltip showed and hid. Nothing over the picture may carry one.
         it('puts no native tooltip on the picture, so pointing at it keeps the node lit', () => {

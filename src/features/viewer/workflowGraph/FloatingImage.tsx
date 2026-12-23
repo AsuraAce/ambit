@@ -153,10 +153,12 @@ export const FloatingImage: React.FC<FloatingImageProps> = ({
         return () => window.removeEventListener('blur', letGo);
     }, []);
 
-    // Nothing stays lit once the picture is hidden.
-    React.useEffect(() => {
-        if (!state.open || state.folded) onPoint(false);
-    }, [state.open, state.folded, onPoint]);
+    // Nothing stays lit once the picture is hidden: closed, folded, or taken away with the window. The browser reports
+    // no leave or blur for an element that goes, so a window on its way out must not point either.
+    React.useEffect(() => () => onPoint(false), [state.open, state.folded, onPoint]);
+    const point = () => {
+        if (targets > 0 && state.open) onPoint(true);
+    };
 
     const dragRef = React.useRef<{ id: number; kind: 'move' | 'size'; x: number; y: number; box: FloatBox } | null>(null);
     const startDrag = (kind: 'move' | 'size', event: React.PointerEvent<HTMLElement>) => {
@@ -229,11 +231,11 @@ export const FloatingImage: React.FC<FloatingImageProps> = ({
                 aria-describedby={linked ? undefined : noteId}
                 // No native title here: WebView2 draws it as a window under the pointer, so a pointer moving onto it
                 // leaves the picture and the lit node flickers. The note below says why nothing lights.
-                onPointerEnter={() => linked && onPoint(true)}
+                onPointerEnter={point}
                 onPointerLeave={() => onPoint(false)}
                 // Only a keyboard focus points. A click leaves the picture focused, and the window gives that focus back
                 // when it is activated again, with no pointer on the picture: lighting then would never be undone.
-                onFocus={(event) => linked && event.currentTarget.matches(':focus-visible') && onPoint(true)}
+                onFocus={(event) => event.currentTarget.matches(':focus-visible') && point()}
                 onBlur={() => onPoint(false)}
                 onClick={() => linked && onPick()}
             >
