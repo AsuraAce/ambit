@@ -281,6 +281,28 @@ describe('repoUtils lightweight image rows', () => {
         });
     });
 
+    it.each([
+        { field: 'positivePrompt', restored: { positivePrompt: '', negativePrompt: 'restored negative' } },
+        { field: 'negativePrompt', restored: { positivePrompt: 'restored prompt', negativePrompt: '' } },
+    ])('keeps a $field the user cleared when it restores the rest from the original', ({ field, restored }) => {
+        const image = mapRowToImage({
+            ...baseLightRow,
+            steps: 0,
+            sampler: '',
+            positive_prompt: null,
+            negative_prompt: null,
+            metadata_json: JSON.stringify({ [field]: '', fieldSources: { [field]: 'user_override' } }),
+            original_parsed_json: JSON.stringify({
+                steps: 30,
+                sampler: 'dpmpp',
+                positivePrompt: 'restored prompt',
+                negativePrompt: 'restored negative',
+            }),
+        });
+
+        expect(image.metadata).toMatchObject({ ...restored, steps: 30 });
+    });
+
     it('normalizes legacy scalar encodings and absent paths at the row boundary', () => {
         const image = mapRowToImage({
             id: 'fallback.png',

@@ -5,9 +5,11 @@
 
 use crate::db::resolve_db_path;
 use crate::metadata::reparse::reparse_from_json;
+use crate::metadata::user_edits::UserEdits;
 use crate::metadata::{ImageMetadata, CURRENT_PARSER_VERSION};
 use rayon::prelude::*;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::Emitter;
@@ -37,6 +39,35 @@ const UPDATE_PHOTO_METADATA_SQL: &str = "UPDATE images
          height = ?5,
          photo_refresh_version = ?6
      WHERE id = ?7";
+
+const STORED_METADATA_SQL: &str = "SELECT metadata_json FROM images WHERE id = ?1";
+
+/// Reads the user's edits of a row about to be rewritten.
+fn stored_edits(
+    stored_stmt: &mut rusqlite::Statement<'_>,
+    id: &str,
+) -> Result<Option<UserEdits>, String> {
+    let stored: Option<String> = stored_stmt
+        .query_row(params![id], |row| row.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    Ok(stored.as_deref().and_then(UserEdits::stored_in))
+}
+
+/// The metadata to store: what was parsed, with the user's edits on top.
+fn merge_edits<'a>(
+    edits: Option<&UserEdits>,
+    parsed_json: &'a str,
+) -> Result<Cow<'a, str>, String> {
+    match edits {
+        Some(edits) => edits
+            .apply_to(parsed_json)
+            .map(Cow::Owned)
+            .map_err(|e| e.to_string()),
+        None => Ok(Cow::Borrowed(parsed_json)),
+    }
+}
 
 fn build_photo_filters(
     force_reparse: bool,
@@ -599,18 +630,24 @@ fn run_reparse_job(
         if is_cancelled.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // Immediate: each written row is read first, for edits saved since the batch was fetched.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         let _hold = crate::db::write_hold::WriteHold::begin("reparse.job_batch");
         {
+            let mut stored_stmt = tx
+                .prepare_cached(STORED_METADATA_SQL)
+                .map_err(|e| e.to_string())?;
             let mut update_stmt = tx
                 .prepare_cached(
                     "UPDATE images SET
-                    metadata_json = ?1,
+                    metadata_json = ?14,
                     original_parsed_json = ?1,
                     model_hash = ?2,
                     model_name = ?3,
                     tool = ?4,
-                    resolved_model_name = ?3,
+                    resolved_model_name = ?15,
                     steps = ?5,
                     seed = ?6,
                     cfg = ?7,
@@ -674,8 +711,12 @@ fn run_reparse_job(
                         let mut meta_changed =
                             force_reparse || result.metadata_json != *old_meta_json;
 
-                        // Deep Object Diffing (only if not forced)
-                        if meta_changed && !force_reparse {
+                        // Deep Object Diffing (only if not forced). It cannot see an edit's mark, and an
+                        // edited row must be written for its original to follow the new parse.
+                        if meta_changed
+                            && !force_reparse
+                            && UserEdits::stored_in(&old_meta_json).is_none()
+                        {
                             if let Ok(old_meta) =
                                 serde_json::from_str::<ImageMetadata>(&old_meta_json)
                             {
@@ -694,22 +735,31 @@ fn run_reparse_job(
                             let meta = &result.metadata;
                             let sampler_normalized =
                                 meta.sampler.to_lowercase().replace(['_', '-'], " ");
+                            let edits = stored_edits(&mut stored_stmt, &id)?;
+                            let edited =
+                                |field: &str| edits.as_ref().and_then(|edits| edits.text(field));
+                            let merged_json = merge_edits(edits.as_ref(), &result.metadata_json)?;
 
                             update_stmt
                                 .execute(params![
                                     result.metadata_json,
                                     meta.model_hash,
                                     meta.model,
-                                    meta.tool,
+                                    edited("tool").unwrap_or(&meta.tool),
                                     meta.steps,
                                     meta.seed,
                                     meta.cfg,
                                     sampler_normalized,
                                     meta.generation_type,
                                     CURRENT_PARSER_VERSION,
-                                    meta.positive_prompt,
-                                    meta.negative_prompt,
-                                    id
+                                    edited("positivePrompt").unwrap_or(&meta.positive_prompt),
+                                    edited("negativePrompt").unwrap_or(&meta.negative_prompt),
+                                    id,
+                                    merged_json,
+                                    edits
+                                        .as_ref()
+                                        .and_then(UserEdits::model)
+                                        .unwrap_or(&meta.model),
                                 ])
                                 .map_err(|e| e.to_string())?;
 
@@ -993,22 +1043,27 @@ fn run_reparse_job(
             if is_cancelled.load(Ordering::SeqCst) {
                 break;
             }
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
             let _hold = crate::db::write_hold::WriteHold::begin("reparse.photo_batch");
             {
+                let mut stored_stmt = tx
+                    .prepare_cached(STORED_METADATA_SQL)
+                    .map_err(|e| e.to_string())?;
                 let mut update_photo = tx
                     .prepare_cached(UPDATE_PHOTO_METADATA_SQL)
                     .map_err(|e| e.to_string())?;
                 let mut update_discovered_generated = tx
                     .prepare_cached(
                         "UPDATE images
-                         SET metadata_json = ?1,
+                         SET metadata_json = ?14,
                              original_parsed_json = ?1,
                              original_metadata_json = ?2,
                              model_hash = ?3,
                              model_name = ?4,
                              tool = ?5,
-                             resolved_model_name = ?4,
+                             resolved_model_name = ?15,
                              steps = ?6,
                              seed = ?7,
                              cfg = ?8,
@@ -1038,21 +1093,33 @@ fn run_reparse_job(
                                     let original_metadata_json =
                                         serde_json::to_string(&scan.chunks)
                                             .map_err(|error| error.to_string())?;
+                                    let edits = stored_edits(&mut stored_stmt, &id)?;
+                                    let edited = |field: &str| {
+                                        edits.as_ref().and_then(|edits| edits.text(field))
+                                    };
+                                    let merged_json = merge_edits(edits.as_ref(), &metadata_json)?;
                                     update_discovered_generated
                                         .execute(params![
                                             metadata_json,
                                             original_metadata_json,
                                             meta.model_hash,
                                             meta.model,
-                                            meta.tool,
+                                            edited("tool").unwrap_or(&meta.tool),
                                             meta.steps,
                                             meta.seed,
                                             meta.cfg,
                                             meta.sampler.to_lowercase().replace(['_', '-'], " "),
                                             meta.generation_type,
-                                            meta.positive_prompt,
-                                            meta.negative_prompt,
+                                            edited("positivePrompt")
+                                                .unwrap_or(&meta.positive_prompt),
+                                            edited("negativePrompt")
+                                                .unwrap_or(&meta.negative_prompt),
                                             id,
+                                            merged_json,
+                                            edits
+                                                .as_ref()
+                                                .and_then(UserEdits::model)
+                                                .unwrap_or(&meta.model),
                                         ])
                                         .map_err(|error| error.to_string())?;
                                     replace_generated_resource_links(&tx, &id, meta)?;
@@ -1164,6 +1231,7 @@ pub fn set_metadata_refresh_paused(state: tauri::State<'_, ReparseState>, paused
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metadata::user_edits::test_support::{edit_image, read_text};
     use rusqlite::{params, Connection};
 
     // A paused refresh must not write its next batch until the owner cache is committed (#552).
@@ -1304,6 +1372,214 @@ mod tests {
         assert_eq!(collections, 1);
         drop(conn);
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn run_reparse(path: &std::path::Path, options: ReparseJobOptions) -> ReparseJobResult {
+        let state = ReparseState::default();
+        let mut conn = Connection::open(path).expect("job connection");
+        run_reparse_job(
+            &mut conn,
+            options,
+            &state.is_paused,
+            &state.is_cancelled,
+            &|_| {},
+            &|_| {},
+        )
+        .expect("reparse job")
+    }
+
+    const IMAGE_EDITS: [(&str, &str); 4] = [
+        ("positivePrompt", "a red fox"),
+        ("negativePrompt", ""),
+        ("tool", "ComfyUI"),
+        ("overrideModel", "my-model"),
+    ];
+
+    /// The edits of `IMAGE_EDITS` are still what the app shows, filters by and searches.
+    fn assert_image_edits_kept(conn: &Connection, id: &str) {
+        let read = |expression: &str| read_text(conn, id, expression);
+        for (field, value) in IMAGE_EDITS {
+            assert_eq!(
+                read(&format!("json_extract(metadata_json, '$.{field}')")).as_deref(),
+                Some(value)
+            );
+            assert_eq!(
+                read(&format!(
+                    "json_extract(metadata_json, '$.fieldSources.{field}')"
+                ))
+                .as_deref(),
+                Some("user_override"),
+                "{field} lost its mark, so the next refresh would drop it"
+            );
+        }
+        assert_eq!(read("positive_prompt").as_deref(), Some("a red fox"));
+        assert_eq!(read("COALESCE(negative_prompt, '')").as_deref(), Some(""));
+        assert_eq!(read("tool").as_deref(), Some("ComfyUI"));
+        assert_eq!(read("resolved_model_name").as_deref(), Some("my-model"));
+        assert_eq!(
+            read("rowid IN (SELECT rowid FROM images_fts WHERE images_fts MATCH 'fox')").as_deref(),
+            Some("1")
+        );
+    }
+
+    // A better parser replaces what Ambit read from the file, never what the user typed. "Revert to
+    // original" must then bring the new reading, not the old one (#686).
+    #[test]
+    fn a_refresh_keeps_edited_fields_and_updates_the_original() {
+        for (force_reparse, filter_root) in [
+            (false, None),
+            (true, None),
+            (false, Some("D:/lib".to_string())),
+            (true, Some("D:/lib".to_string())),
+        ] {
+            let path =
+                reparse_test_database(&format!("edits-{force_reparse}-{}", filter_root.is_some()));
+            assert_eq!(run_unpaused_reparse(&path).updated, 3);
+            let conn = Connection::open(&path).expect("setup connection");
+            edit_image(&conn, "img-0", &IMAGE_EDITS);
+            conn.execute_batch(
+                "UPDATE images SET parser_version = 0, original_metadata_json =
+                 '{\"parameters\":\"a dog\\nNegative prompt: blurry\\nSteps: 30, Sampler: Euler, Model: new-model\"}'",
+            )
+            .expect("changed parse");
+
+            run_reparse(
+                &path,
+                ReparseJobOptions {
+                    force_reparse,
+                    filter_root,
+                    filter_tool: None,
+                    refresh_photo_metadata: false,
+                },
+            );
+
+            assert_image_edits_kept(&conn, "img-0");
+            let read = |id: &str, expression: &str| read_text(&conn, id, expression);
+            assert_eq!(read("img-0", "steps").as_deref(), Some("30"));
+            assert_eq!(
+                read("img-0", "json_extract(metadata_json, '$.model')").as_deref(),
+                Some("new-model")
+            );
+            assert_eq!(read("img-1", "positive_prompt").as_deref(), Some("a dog"));
+            assert_eq!(
+                read("img-1", "resolved_model_name").as_deref(),
+                Some("new-model")
+            );
+            for original in ["img-0", "img-1"] {
+                assert_eq!(
+                    read(original, "original_parsed_json"),
+                    read("img-1", "metadata_json"),
+                    "the original of {original} is not the plain new parse"
+                );
+            }
+            assert_eq!(stale_rows(&path), 0);
+            drop(conn);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    // The job reads a batch, parses it, and may wait for a pause or a lock before it writes.
+    #[test]
+    fn a_refresh_keeps_an_edit_saved_after_it_read_the_row() {
+        let path = reparse_test_database("edit-during-batch");
+        let mut conn = Connection::open(&path).expect("setup connection");
+        let edit = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("hold the write lock");
+        let job_path = path.clone();
+        let (counted, counted_rows) = std::sync::mpsc::channel();
+        let job = std::thread::spawn(move || {
+            let state = ReparseState::default();
+            let mut conn = Connection::open(&job_path).expect("job connection");
+            run_reparse_job(
+                &mut conn,
+                ReparseJobOptions {
+                    force_reparse: false,
+                    filter_root: None,
+                    filter_tool: None,
+                    refresh_photo_metadata: false,
+                },
+                &state.is_paused,
+                &state.is_cancelled,
+                &|progress| {
+                    if progress.phase == "starting" {
+                        counted.send(()).expect("report the count");
+                    }
+                },
+                &|_| {},
+            )
+            .expect("reparse job")
+        });
+        // The job reads its batch of three rows right after its count, then waits for the lock.
+        counted_rows
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the job never counted its rows");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!job.is_finished(), "the job wrote past the lock");
+        edit_image(&edit, "img-0", &IMAGE_EDITS);
+        edit.commit().expect("save edit");
+
+        assert_eq!(job.join().unwrap().updated, 3);
+        assert_image_edits_kept(&conn, "img-0");
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // A picture filed as a photo can turn out to be generated. The refresh then reads its file anew.
+    #[test]
+    fn a_photo_refresh_that_finds_generation_data_keeps_edited_fields() {
+        let path = reparse_test_database("photo-edits");
+        let file = path.with_extension("png");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode png");
+        let mut png = png.into_inner();
+        let text = b"parameters\0a dog\nNegative prompt: blurry\nSteps: 30, Sampler: Euler, Model: new-model";
+        let mut chunk = (text.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(b"tEXt");
+        chunk.extend_from_slice(text);
+        chunk.extend_from_slice(&[0; 4]);
+        // Right after the signature (8 bytes) and the IHDR chunk (25 bytes).
+        png.splice(33..33, chunk);
+        std::fs::write(&file, png).expect("write png");
+        let conn = Connection::open(&path).expect("setup connection");
+        let copy = path.with_extension("copy.png");
+        std::fs::copy(&file, &copy).expect("copy png");
+        for (id, file) in [("edited", &file), ("plain", &copy)] {
+            conn.execute(
+                "INSERT INTO images (id, path, timestamp, invoke_scope_hidden, metadata_json,
+                     detected_source_kind, source_kind)
+                 VALUES (?1, ?2, 100, 0, '{}', 'photograph', 'photograph')",
+                params![id, file.to_string_lossy().replace('\\', "/")],
+            )
+            .expect("photo row");
+        }
+        edit_image(&conn, "edited", &IMAGE_EDITS);
+
+        run_reparse(
+            &path,
+            ReparseJobOptions {
+                force_reparse: false,
+                filter_root: None,
+                filter_tool: None,
+                refresh_photo_metadata: true,
+            },
+        );
+
+        assert_image_edits_kept(&conn, "edited");
+        assert_eq!(
+            read_text(&conn, "plain", "positive_prompt").as_deref(),
+            Some("a dog")
+        );
+        assert_eq!(
+            read_text(&conn, "edited", "original_parsed_json"),
+            read_text(&conn, "plain", "metadata_json")
+        );
+        drop(conn);
+        for created in [&path, &file, &copy] {
+            let _ = std::fs::remove_file(created);
+        }
     }
 
     // An owner switch pauses the refresh. A batch written during the switch's cache build marks

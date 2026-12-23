@@ -9,6 +9,7 @@ pub mod photo;
 pub mod reparse;
 pub mod resources;
 pub mod thumbs_scan;
+pub(crate) mod user_edits;
 pub mod utils;
 pub mod video;
 

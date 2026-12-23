@@ -148,6 +148,8 @@ describe('Removed listings over SQLite', () => {
         ['empty prompt falls back', { positivePrompt: '', sampler: 'Unknown', steps: 0 }, 'private original'],
         ['null fields fall back', { positivePrompt: null, sampler: null, steps: null }, 'private original'],
         ['empty fields fall back', { positivePrompt: '', sampler: '', steps: '' }, 'private original'],
+        ['a prompt the user cleared', { positivePrompt: '', fieldSources: { positivePrompt: 'user_override' } }, ''],
+        ['an edit of another field', { positivePrompt: '', fieldSources: { model: 'user_override' } }, 'private original'],
         ['sampler prevents fallback', { positivePrompt: '', sampler: 'euler', steps: 0 }, ''],
         ['steps prevent fallback', { positivePrompt: '', steps: 20 }, ''],
         ['string zero prevents fallback', { positivePrompt: '', steps: '0' }, ''],

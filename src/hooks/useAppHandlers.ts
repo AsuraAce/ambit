@@ -33,7 +33,7 @@ interface UseAppHandlersProps {
 
 interface MetadataEdit {
     updates: Partial<ImageMetadata>;
-    /** The fields a video marks as set by the user. */
+    /** The fields marked as set by the user. */
     sourceFields: VideoMetadataField[];
     /** Names the field in the message about a failed save. */
     label: string;
@@ -64,6 +64,7 @@ const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AIImage =>
     const metadata = patchKeys(image.metadata, value.metadata);
     if (Object.keys(value.fieldSources).length > 0) {
         metadata.fieldSources = patchKeys(metadata.fieldSources, value.fieldSources);
+        if (Object.keys(metadata.fieldSources).length === 0) delete metadata.fieldSources;
     }
     return { ...image, metadata };
 };
@@ -156,14 +157,13 @@ export const useAppHandlers = ({
     const saveMetadataEdit = async (img: AIImage, field: MetadataEditField, edit: MetadataEdit): Promise<boolean> => {
         const { updates, sourceFields, label, keepsOriginal = true } = edit;
         const { id, metadata } = img;
-        const videoFields = img.mediaType === 'video' ? sourceFields : [];
         const next: MetadataEditValue = {
             metadata: updates,
-            fieldSources: Object.fromEntries(videoFields.map((key) => [key, 'user_override'])),
+            fieldSources: Object.fromEntries(sourceFields.map((key) => [key, 'user_override'])),
         };
         const previous: MetadataEditValue = {
             metadata: Object.fromEntries(Object.keys(updates).map((key) => [key, metadata[key as keyof ImageMetadata]])),
-            fieldSources: Object.fromEntries(videoFields.map((key) => [key, metadata.fieldSources?.[key]])),
+            fieldSources: Object.fromEntries(sourceFields.map((key) => [key, metadata.fieldSources?.[key]])),
         };
         const originalMetadata = img.originalMetadata || { ...metadata };
 

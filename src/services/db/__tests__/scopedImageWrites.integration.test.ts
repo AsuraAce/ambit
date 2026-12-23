@@ -172,9 +172,18 @@ describe('scoped image writes over SQLite', () => {
             await imageRepo.updateImageMetadataFields(IN_SCOPE, updates);
 
             const fieldSources = Object.fromEntries(sources.map((field) => [field, 'user_override']));
-            expect(readMetadata()).toEqual({ seed: 1, ...updates, ...(mediaType === 'video' ? { fieldSources } : {}) });
+            // Without its mark, the next metadata refresh replaces the edit with what the file says (#686).
+            expect(readMetadata()).toEqual({ seed: 1, ...updates, fieldSources });
             for (const [column, expected] of Object.entries(columns)) expect(value(column, IN_SCOPE)).toBe(expected);
             expect(value('metadata_json', 'C:/library/8.png')).toBe('{"seed":1}');
+        });
+
+        it('stores the first edit of a row that has no metadata yet', async () => {
+            db.prepare('UPDATE images SET metadata_json = NULL WHERE id = ?').run(IN_SCOPE);
+
+            await imageRepo.updateImageMetadataFields(IN_SCOPE, { positivePrompt: 'a red fox' });
+
+            expect(readMetadata()).toEqual({ positivePrompt: 'a red fox', fieldSources: { positivePrompt: 'user_override' } });
         });
 
         it('refuses an edit of an image outside the library scope', async () => {
