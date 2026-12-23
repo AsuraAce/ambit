@@ -123,6 +123,7 @@ export type VideoMetadataField =
     | 'negativePrompt'
     | 'generationType'
     | 'generationMode'
+    | 'isIntermediate'
     | 'workflowJson';
 
 export interface VideoMetadataConflict {

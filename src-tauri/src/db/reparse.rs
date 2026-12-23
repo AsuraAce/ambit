@@ -1231,7 +1231,7 @@ pub fn set_metadata_refresh_paused(state: tauri::State<'_, ReparseState>, paused
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::user_edits::test_support::{edit_image, read_text};
+    use crate::metadata::user_edits::test_support::{choose_intermediate, edit_image, read_text};
     use rusqlite::{params, Connection};
 
     // A paused refresh must not write its next batch until the owner cache is committed (#552).
@@ -1473,6 +1473,53 @@ mod tests {
                 );
             }
             assert_eq!(stale_rows(&path), 0);
+            drop(conn);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    // The mark decides whether the gallery shows an image, so a refresh must not take back what the
+    // user chose, in either direction (#699). An image without a choice still follows its file.
+    #[test]
+    fn a_refresh_keeps_a_manual_intermediate_choice() {
+        for force_reparse in [false, true] {
+            let path = reparse_test_database(&format!("intermediate-{force_reparse}"));
+            let conn = Connection::open(&path).expect("setup connection");
+            conn.execute_batch(
+                "UPDATE images SET tool = 'InvokeAI', original_metadata_json = CASE id
+                     WHEN 'img-0' THEN '{\"positive_prompt\":\"a cat\"}'
+                     ELSE '{\"positive_prompt\":\"a cat\",\"is_intermediate\":true}' END",
+            )
+            .expect("invoke images");
+            let read = |expression: &str| {
+                ["img-0", "img-1", "img-2"]
+                    .map(|id| read_text(&conn, id, expression).unwrap_or_default())
+            };
+            run_unpaused_reparse(&path);
+            assert_eq!(read("is_intermediate_gen"), ["0", "1", "1"]);
+
+            choose_intermediate(&conn, "img-0", true);
+            choose_intermediate(&conn, "img-1", false);
+            // The second refresh shows that the first one kept the mark too.
+            for _ in 0..2 {
+                conn.execute_batch("UPDATE images SET parser_version = 0")
+                    .expect("older parser");
+                run_reparse(
+                    &path,
+                    ReparseJobOptions {
+                        force_reparse,
+                        filter_root: None,
+                        filter_tool: None,
+                        refresh_photo_metadata: false,
+                    },
+                );
+                assert_eq!(read("is_intermediate_gen"), ["1", "0", "1"]);
+            }
+            assert_eq!(
+                read("json_extract(original_parsed_json, '$.isIntermediate')"),
+                ["0", "1", "1"],
+                "\"Revert to original\" must bring back what the file says"
+            );
             drop(conn);
             let _ = std::fs::remove_file(&path);
         }

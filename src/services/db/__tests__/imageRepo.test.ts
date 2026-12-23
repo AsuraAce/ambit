@@ -1313,7 +1313,7 @@ describe('imageRepo batch removal', () => {
             )
         ).toBe(true);
         expect(sqlCalls).toContain(
-            "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)"
+            "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1, '$.fieldSources.isIntermediate', 'user_override') WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)"
         );
         expect(sqlCalls).toContain(
             'UPDATE images SET is_favorite = $1 WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)'
@@ -1482,6 +1482,7 @@ describe('imageRepo batch removal', () => {
             negativePrompt: 'user_override',
             overrideModel: 'user_override',
             model: 'user_override',
+            isIntermediate: 'user_override',
         };
         const db = {
             select: vi.fn(async () => [
@@ -1496,6 +1497,7 @@ describe('imageRepo batch removal', () => {
                         negativePrompt: '',
                         model: 'stored model',
                         overrideModel: 'edited model',
+                        isIntermediate: 1,
                         fieldSources,
                     }),
                 },
@@ -1510,6 +1512,7 @@ describe('imageRepo batch removal', () => {
                 negativePrompt: 'file negative',
                 model: 'file model',
                 sampler: 'file sampler',
+                isIntermediate: false,
             },
         });
 
@@ -1517,6 +1520,7 @@ describe('imageRepo batch removal', () => {
         const image = await getImageWithFullMetadata('C:/images/a1111.png');
 
         expect(image?.metadata).toMatchObject({
+            isIntermediate: 1,
             positivePrompt: 'edited prompt',
             negativePrompt: '',
             model: 'stored model',
@@ -2112,7 +2116,7 @@ describe('imageRepo batch removal', () => {
             [1, 'C:/a.png']
         );
         expect(db.execute).toHaveBeenCalledWith(
-            "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
+            "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1, '$.fieldSources.isIntermediate', 'user_override') WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
             [0, 'C:/a.png']
         );
         expect(db.execute).toHaveBeenCalledWith(

@@ -598,6 +598,7 @@ const EDITABLE_METADATA_FIELDS: VideoMetadataField[] = [
     'overrideModel',
     'generationType',
     'generationMode',
+    'isIntermediate',
 ];
 
 /** The fields an update of `key` marks as edited, so that a refresh or rescan keeps them (`user_edits.rs`). */
@@ -1158,7 +1159,7 @@ export const toggleImageIntermediate = async (id: string, isIntermediate: boolea
     const normalizedId = normalizePath(id);
 
     const result = await db.execute(
-        "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1) WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
+        "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.isIntermediate', $1, '$.fieldSources.isIntermediate', 'user_override') WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)",
         [isIntermediate ? 1 : 0, normalizedId]
     );
     assertMutationMatched(result, normalizedId, 'Updating intermediate status');
