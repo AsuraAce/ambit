@@ -44,10 +44,6 @@ interface OriginalParsedMetadataRow {
     original_parsed_json: string | null;
 }
 
-interface MetadataJsonRow {
-    metadata_json: string | null;
-}
-
 const SQLITE_PARAM_CHUNK_SIZE = 900;
 
 export const setImageSourceKind = async (imageIds: string[], sourceKindOverride: SourceKind | null): Promise<number> => {
@@ -991,9 +987,14 @@ export const getImageWithFullMetadata = async (id: string): Promise<AIImage | nu
         try {
             const deepScan = await scanImageNative(id, '', true, true);
             if (deepScan && deepScan.metadata.rawParameters) {
+                const stored = image.metadata;
+                const editedFields = EDITABLE_METADATA_FIELDS.filter((field) => stored.fieldSources?.[field] === 'user_override');
                 image.metadata = {
-                    ...image.metadata,
+                    ...stored,
                     ...deepScan.metadata,
+                    // The file does not know the user's edits.
+                    ...Object.fromEntries(editedFields.map((field) => [field, stored[field]])),
+                    ...(stored.fieldSources ? { fieldSources: stored.fieldSources } : {}),
                     rawParameters: deepScan.metadata.rawParameters,
                 };
                 // We DON'T persist back to DB here to avoid "magic" DB writes
@@ -1282,24 +1283,11 @@ export const updateImageWorkflow = async (id: string, workflowJson: string): Pro
 
     const db = await getDb();
     const normalizedId = normalizePath(id);
-    const rows = await db.select<MetadataJsonRow[]>('SELECT metadata_json FROM scoped_images WHERE id = ?', [normalizedId]);
-    if (rows.length === 0) {
-        throw new Error(`Updating workflow failed because the asset was not found: ${normalizedId}`);
-    }
-
-    let metadata: Partial<ImageMetadata>;
-    try {
-        metadata = JSON.parse(rows[0].metadata_json || '{}') as Partial<ImageMetadata>;
-    } catch (error) {
-        console.error('[DB] Failed to parse workflow metadata for image', normalizedId, error);
-        return;
-    }
-    metadata.workflowJson = workflowJson;
-    metadata.hasWorkflowHint = true;
-
+    // One statement: a read and a later write would undo a metadata edit saved in between (#692).
     const result = await db.execute(
-        'UPDATE images SET metadata_json = ? WHERE id = ? AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)',
-        [JSON.stringify(metadata), normalizedId]
+        `UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.workflowJson', $1, '$.hasWorkflowHint', json('true'))
+         WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)`,
+        [workflowJson, normalizedId]
     );
     assertMutationMatched(result, normalizedId, 'Updating workflow');
 };
@@ -1317,23 +1305,11 @@ export const updateImageWorkflowHint = async (id: string, hasWorkflow: boolean):
 
     const db = await getDb();
     const normalizedId = normalizePath(id);
-    const rows = await db.select<MetadataJsonRow[]>('SELECT metadata_json FROM scoped_images WHERE id = ?', [normalizedId]);
-    if (rows.length === 0) {
-        throw new Error(`Updating workflow hint failed because the asset was not found: ${normalizedId}`);
-    }
-
-    let metadata: Partial<ImageMetadata>;
-    try {
-        metadata = JSON.parse(rows[0].metadata_json || '{}') as Partial<ImageMetadata>;
-    } catch (error) {
-        console.error('[DB] Failed to parse workflow hint metadata for image', normalizedId, error);
-        return;
-    }
-    metadata.hasWorkflowHint = hasWorkflow;
-
+    // One statement, as in updateImageWorkflow.
     const result = await db.execute(
-        'UPDATE images SET metadata_json = ? WHERE id = ? AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)',
-        [JSON.stringify(metadata), normalizedId]
+        `UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.hasWorkflowHint', json($1))
+         WHERE id = $2 AND EXISTS (SELECT 1 FROM scoped_images AS scoped WHERE scoped.id = images.id)`,
+        [JSON.stringify(hasWorkflow), normalizedId]
     );
     assertMutationMatched(result, normalizedId, 'Updating workflow hint');
 };

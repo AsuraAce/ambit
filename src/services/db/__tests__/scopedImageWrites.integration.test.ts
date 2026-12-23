@@ -140,6 +140,32 @@ describe('scoped image writes over SQLite', () => {
         expect(value(read, OUT_OF_SCOPE)).toEqual(before);
     });
 
+    it('adds the workflow or its hint to the stored metadata', async () => {
+        const readMetadata = () => JSON.parse(value('metadata_json', IN_SCOPE) as string) as Record<string, unknown>;
+
+        await imageRepo.updateImageWorkflow(IN_SCOPE, '{"nodes":[]}');
+        expect(readMetadata()).toEqual({ seed: 1, workflowJson: '{"nodes":[]}', hasWorkflowHint: true });
+
+        await imageRepo.updateImageWorkflowHint(IN_SCOPE, false);
+        expect(readMetadata()).toEqual({ seed: 1, workflowJson: '{"nodes":[]}', hasWorkflowHint: false });
+
+        db.prepare('UPDATE images SET metadata_json = NULL WHERE id = ?').run(IN_SCOPE);
+        await imageRepo.updateImageWorkflowHint(IN_SCOPE, true);
+        expect(readMetadata()).toEqual({ hasWorkflowHint: true });
+    });
+
+    // The Workflow tab looks for a missing workflow by itself, so its write can meet an edit the user saves (#692).
+    it.each([
+        { name: 'workflow', write: () => imageRepo.updateImageWorkflow(IN_SCOPE, '{"nodes":[]}') },
+        { name: 'workflow hint', write: () => imageRepo.updateImageWorkflowHint(IN_SCOPE, false) },
+    ])('keeps a metadata edit saved while the $name is written', async ({ write }) => {
+        await Promise.all([write(), imageRepo.updateImageMetadataFields(IN_SCOPE, { positivePrompt: 'a red fox' })]);
+
+        const metadata = JSON.parse(value('metadata_json', IN_SCOPE) as string) as Record<string, unknown>;
+        expect(metadata).toMatchObject({ positivePrompt: 'a red fox', fieldSources: { positivePrompt: 'user_override' } });
+        expect(metadata).toHaveProperty('hasWorkflowHint');
+    });
+
     // Each of these edits was lost from v0.11.0 to v0.17.0: the statement named the new value twice but got it once,
     // so the id was left unbound and no row matched. Only running the statement shows that.
     describe.each(['image', 'video'])('a metadata edit of a stored %s', (mediaType) => {
