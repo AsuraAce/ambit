@@ -594,6 +594,22 @@ export const syncCollectionImages = async (ids?: string[]) => {
     });
 };
 
+const EDITABLE_METADATA_FIELDS: VideoMetadataField[] = [
+    'tool',
+    'positivePrompt',
+    'negativePrompt',
+    'model',
+    'overrideModel',
+    'generationType',
+    'generationMode',
+];
+
+/** The fields an update of `key` marks as edited, so that a refresh or rescan keeps them (`user_edits.rs`). */
+const editedFieldsOf = (key: string): VideoMetadataField[] => {
+    if (key === 'overrideModel') return ['overrideModel', 'model'];
+    return EDITABLE_METADATA_FIELDS.filter((field) => field === key);
+};
+
 /**
  * Safely updates individual fields within the metadata_json blob without overwriting the entire object.
  * CRITICAL: Prevents data loss when editing from "light" grid view imagery.
@@ -602,29 +618,10 @@ export const updateImageMetadataFields = async (id: string, updates: Record<stri
     if (isBrowserMockMode()) {
         const image = getBrowserMockImages().find((item) => item.id === id);
         if (image) {
-            const fieldSources =
-                image.mediaType === 'video'
-                    ? Object.keys(updates).reduce(
-                          (sources, key) => {
-                              if (
-                                  [
-                                      'tool',
-                                      'positivePrompt',
-                                      'negativePrompt',
-                                      'model',
-                                      'overrideModel',
-                                      'generationType',
-                                      'generationMode',
-                                  ].includes(key)
-                              ) {
-                                  sources[key as VideoMetadataField] = 'user_override';
-                                  if (key === 'overrideModel') sources.model = 'user_override';
-                              }
-                              return sources;
-                          },
-                          { ...image.metadata.fieldSources }
-                      )
-                    : image.metadata.fieldSources;
+            const fieldSources = { ...image.metadata.fieldSources };
+            for (const key of Object.keys(updates)) {
+                for (const field of editedFieldsOf(key)) fieldSources[field] = 'user_override';
+            }
             updateBrowserMockImage(id, { metadata: { ...image.metadata, ...updates, fieldSources } });
         }
         return;
@@ -635,10 +632,9 @@ export const updateImageMetadataFields = async (id: string, updates: Record<stri
         const normalizedId = normalizePath(id);
 
         let query = 'UPDATE images SET metadata_json = ';
-        let jsonSetExpr = 'metadata_json';
+        let jsonSetExpr = "COALESCE(metadata_json, '{}')";
         const params: unknown[] = [];
-        // The video CASE below repeats the expression, so its placeholders are numbered to reuse one value. All of
-        // them must be: the plugin counts a plain `?` separately from the numbered ones.
+        // Number every placeholder: the plugin counts a plain `?` separately from the numbered ones.
         const bind = (value: unknown) => `$${params.push(value)}`;
 
         Object.entries(updates).forEach(([key, value]) => {
@@ -650,12 +646,8 @@ export const updateImageMetadataFields = async (id: string, updates: Record<stri
             } else {
                 jsonSetExpr = `json_set(${previousExpr}, '$.${key}', ${bind(value)})`;
             }
-            if (['tool', 'positivePrompt', 'negativePrompt', 'model', 'overrideModel', 'generationType', 'generationMode'].includes(key)) {
-                let videoExpr = `json_set(${jsonSetExpr}, '$.fieldSources.${key}', 'user_override')`;
-                if (key === 'overrideModel') {
-                    videoExpr = `json_set(${videoExpr}, '$.fieldSources.model', 'user_override')`;
-                }
-                jsonSetExpr = `CASE WHEN media_type = 'video' THEN ${videoExpr} ELSE ${jsonSetExpr} END`;
+            for (const field of editedFieldsOf(key)) {
+                jsonSetExpr = `json_set(${jsonSetExpr}, '$.fieldSources.${field}', 'user_override')`;
             }
         });
 

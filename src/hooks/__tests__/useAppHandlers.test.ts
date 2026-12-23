@@ -149,6 +149,17 @@ describe('useAppHandlers', () => {
         expect(mockAddToast).toHaveBeenCalledWith('Updated', 'success');
     });
 
+    // The screen must match the saved record, whose mark keeps the edit through a refresh (#686).
+    it('marks an edited image field as set by the user', async () => {
+        const { result } = renderHandlers();
+
+        await act(async () => {
+            await result.current.handleUpdateModel('img1', 'Model B');
+        });
+
+        expect(dispatchedImages[0].metadata.fieldSources).toEqual({ model: 'user_override', overrideModel: 'user_override' });
+    });
+
     it('ignores unchanged prompt, model, and note values', async () => {
         const { result } = renderHandlers();
 

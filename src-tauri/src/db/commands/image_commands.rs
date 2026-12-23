@@ -581,7 +581,13 @@ fn save_images_batch_with_decoded_replacements(
     let _hold = crate::db::write_hold::WriteHold::begin("images.save_batch");
 
     {
-        use crate::{db::reparse::CURRENT_PHOTO_REFRESH_VERSION, metadata::CURRENT_PARSER_VERSION};
+        use crate::{
+            db::reparse::CURRENT_PHOTO_REFRESH_VERSION,
+            metadata::{
+                user_edits::{edited_model_sql, UserEdits},
+                CURRENT_PARSER_VERSION,
+            },
+        };
 
         let valid_replacement_ids =
             valid_active_replacement_ids(&tx, images, decoded_replacements)?;
@@ -608,14 +614,14 @@ fn save_images_batch_with_decoded_replacements(
                     json_extract(?8, '$.modelHash'),
                     json_extract(?8, '$.model'),
                     json_extract(?8, '$.tool'),
-                    COALESCE((SELECT m.name FROM models m WHERE m.hash = json_extract(?8, '$.modelHash')), json_extract(?8, '$.model')),
+                    COALESCE(__EDITED_MODEL__, (SELECT m.name FROM models m WHERE m.hash = json_extract(?8, '$.modelHash')), json_extract(?8, '$.model')),
                     CAST(json_extract(?8, '$.steps') AS INTEGER),
                     CAST(json_extract(?8, '$.seed') AS INTEGER),
                     CAST(json_extract(?8, '$.cfg') AS REAL),
                     REPLACE(REPLACE(LOWER(json_extract(?8, '$.sampler')), '_', ' '), '-', ' '),
                     json_extract(?8, '$.generationType'),
                     ?27,
-                    ?8,
+                    COALESCE(?35, ?8),
                     COALESCE(NULLIF(json_extract(?8, '$.positivePrompt'), ''), NULLIF(json_extract(?8, '$.positive_prompt'), '')),
                     COALESCE(NULLIF(json_extract(?8, '$.negativePrompt'), ''), NULLIF(json_extract(?8, '$.negative_prompt'), '')),
                     ?28,
@@ -716,7 +722,13 @@ fn save_images_batch_with_decoded_replacements(
                     sampler=excluded.sampler,
                     generation_type=excluded.generation_type,
                     parser_version=excluded.parser_version,
-                    original_parsed_json=COALESCE(images.original_parsed_json, excluded.original_parsed_json),
+                    original_parsed_json=CASE
+                        WHEN ?36 = 'edited' THEN images.original_parsed_json
+                        WHEN ?36 = 'file'
+                             AND (images.timestamp != excluded.timestamp
+                                  OR images.file_size != excluded.file_size) THEN excluded.original_parsed_json
+                        ELSE COALESCE(images.original_parsed_json, excluded.original_parsed_json)
+                    END,
                     positive_prompt=excluded.positive_prompt,
                     negative_prompt=excluded.negative_prompt,
                     detected_source_kind=excluded.detected_source_kind,
@@ -760,8 +772,12 @@ fn save_images_batch_with_decoded_replacements(
         .replace(
             "__PRESERVE_ACTIVE_REPLACEMENT__",
             preserve_active_replacement_sql,
-        );
+        )
+        .replace("__EDITED_MODEL__", &edited_model_sql("?8"));
         let mut stmt = tx.prepare_cached(&save_sql).map_err(|e| e.to_string())?;
+        let mut stored_stmt = tx
+            .prepare_cached("SELECT metadata_json FROM images WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
 
         let mut delete_loras = tx
             .prepare_cached("DELETE FROM image_loras WHERE image_id = ?1")
@@ -876,6 +892,25 @@ fn save_images_batch_with_decoded_replacements(
                 .map(serde_json::to_string)
                 .transpose()
                 .map_err(|error| error.to_string())?;
+            let stored_metadata: Option<String> = stored_stmt
+                .query_row([&img.id], |row| row.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?
+                .flatten();
+            let merged_metadata = stored_metadata
+                .as_deref()
+                .and_then(UserEdits::stored_in)
+                .map(|edits| edits.apply_to(&img.metadata_json))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            // An InvokeAI sync sends the stored metadata back, so only a file scan has a new original.
+            let metadata_source = if UserEdits::stored_in(&img.metadata_json).is_some() {
+                "edited"
+            } else if img.invoke_image_name.is_some() {
+                "invoke"
+            } else {
+                "file"
+            };
             let rows_affected = stmt
                 .execute(params![
                     img.id,
@@ -885,7 +920,7 @@ fn save_images_batch_with_decoded_replacements(
                     img.file_size as i64,
                     img.file_hash,
                     img.timestamp as i64,
-                    img.metadata_json,
+                    merged_metadata.as_ref().unwrap_or(&img.metadata_json),
                     img.thumbnail_path,
                     img.micro_thumbnail,
                     img.thumbnail_source,
@@ -915,7 +950,9 @@ fn save_images_batch_with_decoded_replacements(
                     } else {
                         CURRENT_PHOTO_REFRESH_VERSION
                     },
-                    i64::from(valid_replacement_ids.contains(&img.id))
+                    i64::from(valid_replacement_ids.contains(&img.id)),
+                    merged_metadata.as_ref().map(|_| &img.metadata_json),
+                    metadata_source
                 ])
                 .map_err(|e| e.to_string())?;
 
@@ -955,6 +992,7 @@ fn save_images_batch_with_decoded_replacements(
         }
 
         drop(stmt);
+        drop(stored_stmt);
         drop(delete_loras);
         drop(delete_controlnets);
         drop(delete_ipadapters);
@@ -3622,6 +3660,7 @@ pub async fn verify_library_integrity(app: AppHandle) -> Result<IntegrityResult,
 #[cfg(test)]
 mod tests {
     use crate::db::{migrations::init_db, ImageRecord};
+    use crate::metadata::user_edits::test_support::{edit_image, read_text};
     use rusqlite::{params, Connection, Transaction, TransactionBehavior};
     use std::{
         collections::BTreeMap,
@@ -7930,6 +7969,164 @@ mod tests {
         assert_eq!(embedding_count, 0);
         assert_eq!(controlnet_count, 0);
         assert_eq!(ipadapter_rows, vec!["Face Adapter".to_string()]);
+    }
+
+    const PARSED: &str = r#"{"tool":"InvokeAI","model":"parsed","modelHash":"knownhash","steps":20,"positivePrompt":"a cat","negativePrompt":"blurry"}"#;
+    const PARSED_AGAIN: &str = r#"{"tool":"InvokeAI","model":"parsed","modelHash":"knownhash","steps":30,"positivePrompt":"a dog","negativePrompt":"noise"}"#;
+
+    /// Two images saved from `PARSED`, of which "edited" then got edits in every editable field.
+    fn database_with_an_edited_image() -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_all_migrations(&conn);
+        conn.execute(
+            "INSERT INTO models (hash, name, lookup_source, scanned_at, resource_type)
+             VALUES ('knownhash', 'Known Model', 'civitai', 1, 'checkpoint')",
+            [],
+        )
+        .expect("known model");
+        super::save_images_batch_inner(
+            &conn,
+            &["edited", "plain"].map(|id| create_image_record(id, 100, 200, PARSED)),
+        )
+        .expect("first import");
+        edit_image(
+            &conn,
+            "edited",
+            &[
+                ("positivePrompt", "a red fox"),
+                ("negativePrompt", ""),
+                ("tool", "ComfyUI"),
+                ("overrideModel", "my-model"),
+            ],
+        );
+        conn
+    }
+
+    fn assert_edits_kept(conn: &Connection) {
+        for (expression, expected) in [
+            ("positive_prompt", "a red fox"),
+            ("json_extract(metadata_json, '$.positivePrompt')", "a red fox"),
+            ("COALESCE(negative_prompt, '')", ""),
+            ("json_extract(metadata_json, '$.negativePrompt')", ""),
+            ("tool", "ComfyUI"),
+            ("json_extract(metadata_json, '$.tool')", "ComfyUI"),
+            ("resolved_model_name", "my-model"),
+            ("json_extract(metadata_json, '$.overrideModel')", "my-model"),
+            (
+                "(SELECT COUNT(*) FROM json_each(metadata_json, '$.fieldSources') WHERE value = 'user_override')",
+                "5",
+            ),
+            (
+                "rowid IN (SELECT rowid FROM images_fts WHERE images_fts MATCH 'fox')",
+                "1",
+            ),
+        ] {
+            assert_eq!(
+                read_text(conn, "edited", expression).as_deref(),
+                Some(expected),
+                "{expression}"
+            );
+        }
+    }
+
+    // A changed file is read anew. The edit stays, even over a different picture, and "Revert to
+    // original" brings what the file says now (#686).
+    #[test]
+    fn a_rescan_of_a_changed_file_keeps_edits_and_updates_the_original() {
+        let conn = database_with_an_edited_image();
+        for _ in 0..2 {
+            super::save_images_batch_inner(
+                &conn,
+                &["edited", "plain"].map(|id| create_image_record(id, 101, 201, PARSED_AGAIN)),
+            )
+            .expect("rescan");
+
+            assert_edits_kept(&conn);
+            assert_eq!(read_text(&conn, "edited", "steps").as_deref(), Some("30"));
+            assert_eq!(
+                read_text(&conn, "plain", "metadata_json").as_deref(),
+                Some(PARSED_AGAIN)
+            );
+            assert_eq!(
+                read_text(&conn, "plain", "resolved_model_name").as_deref(),
+                Some("Known Model")
+            );
+            for id in ["edited", "plain"] {
+                assert_eq!(
+                    read_text(&conn, id, "original_parsed_json").as_deref(),
+                    Some(PARSED_AGAIN),
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    // A scan can also rewrite a row whose file did not change, such as when it finds photo data. The
+    // original then stays what was first read.
+    #[test]
+    fn a_rescan_of_an_unchanged_file_leaves_the_original_alone() {
+        let conn = database_with_an_edited_image();
+
+        super::save_images_batch_inner(
+            &conn,
+            &["edited", "plain"].map(|id| create_image_record(id, 100, 200, PARSED_AGAIN)),
+        )
+        .expect("rescan");
+
+        assert_edits_kept(&conn);
+        for id in ["edited", "plain"] {
+            assert_eq!(read_text(&conn, id, "steps").as_deref(), Some("30"));
+            assert_eq!(
+                read_text(&conn, id, "original_parsed_json").as_deref(),
+                Some(PARSED),
+                "{id}"
+            );
+        }
+    }
+
+    // A sync sends the stored metadata back, edits included. Storing that as the original would
+    // leave "Revert to original" nothing to go back to.
+    #[test]
+    fn an_invoke_sync_keeps_edits_and_never_stores_them_as_the_original() {
+        let conn = database_with_an_edited_image();
+        let sync = |conn: &Connection| {
+            let stored = read_text(conn, "edited", "metadata_json").expect("stored metadata");
+            let mut record = create_image_record("edited", 101, 201, &stored);
+            record.invoke_image_name = Some("edited.png".to_string());
+            super::save_images_batch_inner(conn, &[record]).expect("sync");
+        };
+
+        sync(&conn);
+        assert_edits_kept(&conn);
+        assert_eq!(
+            read_text(&conn, "edited", "original_parsed_json").as_deref(),
+            Some(PARSED)
+        );
+
+        conn.execute(
+            "UPDATE images SET original_parsed_json = NULL, timestamp = 1 WHERE id = 'edited'",
+            [],
+        )
+        .unwrap();
+        sync(&conn);
+        assert_edits_kept(&conn);
+        assert_eq!(read_text(&conn, "edited", "original_parsed_json"), None);
+    }
+
+    // The metadata a sync sends for a row without marks may hold edits from before v0.11, so even a
+    // changed file must not make it the original.
+    #[test]
+    fn an_invoke_sync_of_a_changed_file_leaves_the_original_alone() {
+        let conn = database_with_an_edited_image();
+        let mut record = create_image_record("plain", 101, 201, PARSED_AGAIN);
+        record.invoke_image_name = Some("plain.png".to_string());
+
+        super::save_images_batch_inner(&conn, &[record]).expect("sync");
+
+        assert_eq!(
+            read_text(&conn, "plain", "original_parsed_json").as_deref(),
+            Some(PARSED)
+        );
     }
 
     #[test]

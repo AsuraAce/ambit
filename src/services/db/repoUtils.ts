@@ -62,13 +62,14 @@ const REMOVED_IMAGE_FIELDS_BASE = `
 
 // Removed lists must not send archival JSON blobs across IPC (#308). Extract only
 // the positive prompt needed for privacy masking, matching mapRowToImage's sparse
-// fallback to originalMetadata (no current prompt, sampler, or nonzero steps).
+// fallback to originalMetadata (no current prompt, sampler, or nonzero steps, and not cleared by the user).
 export const REMOVED_IMAGE_FIELDS_LIGHT = `
     ${REMOVED_IMAGE_FIELDS_BASE},
     CASE
         WHEN json_extract(NULLIF(metadata_json, ''), '$.positivePrompt') NOT IN ('', 0)
         THEN CASE WHEN json_type(NULLIF(metadata_json, ''), '$.positivePrompt') = 'text'
             THEN json_extract(NULLIF(metadata_json, ''), '$.positivePrompt') END
+        WHEN json_extract(NULLIF(metadata_json, ''), '$.fieldSources.positivePrompt') = 'user_override' THEN NULL
         WHEN COALESCE(json_extract(NULLIF(metadata_json, ''), '$.sampler'), 'Unknown') IN ('Unknown', '', 0)
          AND COALESCE(json_extract(NULLIF(metadata_json, ''), '$.steps'), 0) IN (0, '')
         THEN CASE WHEN json_type(NULLIF(original_parsed_json, ''), '$.positivePrompt') = 'text'
@@ -231,11 +232,15 @@ export function mapRowToImage(row: ImageRow): AIImage {
         (!result.metadata.steps || result.metadata.steps === 0);
     if (isSparse && result.originalMetadata) {
         const current = result.metadata;
+        const original = result.originalMetadata;
+        // A prompt the user cleared is empty on purpose.
+        const promptOf = (field: 'positivePrompt' | 'negativePrompt') =>
+            current.fieldSources?.[field] === 'user_override' ? current[field] : current[field] || original[field];
         result.metadata = {
             ...result.originalMetadata,
             ...current, // Overlays current sparse metadata (which might have tool/model)
-            positivePrompt: current.positivePrompt || result.originalMetadata.positivePrompt,
-            negativePrompt: current.negativePrompt || result.originalMetadata.negativePrompt,
+            positivePrompt: promptOf('positivePrompt'),
+            negativePrompt: promptOf('negativePrompt'),
             sampler: result.originalMetadata.sampler,
             steps: current.steps || result.originalMetadata.steps,
             cfg: current.cfg || result.originalMetadata.cfg,

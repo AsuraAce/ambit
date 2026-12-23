@@ -1082,7 +1082,7 @@ describe('imageRepo batch removal', () => {
         });
 
         const [sql, params] = db.execute.mock.calls[0] as [string, unknown[]];
-        expect(sql).toContain("json_set(metadata_json, '$.loras', json($1))");
+        expect(sql).toContain("json_set(COALESCE(metadata_json, '{}'), '$.loras', json($1))");
         expect(sql).toContain("'$.fieldSources.tool', 'user_override'");
         expect(sql).toContain(', tool = $6');
         expect(sql).toContain(', positive_prompt = $7');
