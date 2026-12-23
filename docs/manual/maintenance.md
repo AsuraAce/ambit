@@ -94,7 +94,7 @@ Use View Image to inspect a record before cleanup. Use Remove from Library only 
 
 The Intermediates tab appears only when Ambit has images flagged as intermediate outputs, such as images without the expected InvokeAI metadata. Use Global or Filtered scope to control which intermediate records you review.
 
-Use View Image to inspect a record before cleanup. Use Move to Gallery when an image is a keeper and should stop being treated as an intermediate. Delete Selected asks for confirmation, then removes the records from the active library and moves their source files to OS trash. If a file move fails, its recoverable record remains in Removed so you can inspect or retry it.
+Use View Image to inspect a record before cleanup. Use Move to Gallery when an image is a keeper and should stop being treated as an intermediate. Ambit remembers your choice when it refreshes metadata or syncs with InvokeAI. Delete Selected asks for confirmation, then removes the records from the active library and moves their source files to OS trash. If a file move fails, its recoverable record remains in Removed so you can inspect or retry it.
 
 ## Removed
 

@@ -1,12 +1,12 @@
 //! Keeps the fields a user edited when newly parsed metadata replaces an image's stored metadata.
 //!
-//! Saving an edit (`updateImageMetadataFields` in `imageRepo.ts`) stores the new value and marks it
-//! as `fieldSources.<field> = "user_override"`. "Revert to original" removes both.
+//! Saving an edit (`updateImageMetadataFields` or `toggleImageIntermediate` in `imageRepo.ts`) stores the
+//! new value and marks it as `fieldSources.<field> = "user_override"`. "Revert to original" removes both.
 
 use serde_json::{Map, Value};
 
 const EDITED: &str = "user_override";
-const EDITABLE_FIELDS: [&str; 7] = [
+const EDITABLE_FIELDS: [&str; 8] = [
     "tool",
     "positivePrompt",
     "negativePrompt",
@@ -14,6 +14,7 @@ const EDITABLE_FIELDS: [&str; 7] = [
     "overrideModel",
     "generationType",
     "generationMode",
+    "isIntermediate",
 ];
 
 /// The edits stored in one image's metadata.
@@ -109,6 +110,19 @@ pub(crate) mod test_support {
                 .expect("store edit");
             assert_eq!(changed, 1, "no image {id}");
         }
+    }
+
+    /// Marks or unmarks an image as intermediate the way the app does. Its SQL plugin binds numbers as reals.
+    pub(crate) fn choose_intermediate(conn: &Connection, id: &str, intermediate: bool) {
+        let changed = conn
+            .execute(
+                "UPDATE images SET metadata_json = json_set(COALESCE(metadata_json, '{}'),
+                     '$.isIntermediate', ?2, '$.fieldSources.isIntermediate', 'user_override')
+                 WHERE id = ?1",
+                params![id, f64::from(u8::from(intermediate))],
+            )
+            .expect("store choice");
+        assert_eq!(changed, 1, "no image {id}");
     }
 
     /// Reads one column, or one path inside a JSON column, as text.

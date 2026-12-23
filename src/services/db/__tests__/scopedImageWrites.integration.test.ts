@@ -156,17 +156,27 @@ describe('scoped image writes over SQLite', () => {
 
     // A revert leaves no metadata when the original was never stored; the mark was then lost without an error (#696).
     it('marks an image without metadata as intermediate and back', async () => {
-        const readMark = () =>
-            db.prepare("SELECT json_extract(metadata_json, '$.isIntermediate') AS mark FROM images WHERE id = ?").get(IN_SCOPE);
+        const readMetadata = () => JSON.parse(value('metadata_json', IN_SCOPE) as string) as Record<string, unknown>;
+        // Without its source, the next metadata refresh replaces the choice with what the file says (#699).
+        const fieldSources = { isIntermediate: 'user_override' };
         db.prepare('UPDATE images SET original_parsed_json = NULL WHERE id = ?').run(IN_SCOPE);
         await imageRepo.revertImageMetadata(IN_SCOPE);
         expect(value('metadata_json', IN_SCOPE)).toBeNull();
 
         await imageRepo.toggleImageIntermediate(IN_SCOPE, true);
-        expect(readMark()).toEqual({ mark: 1 });
+        expect(readMetadata()).toEqual({ isIntermediate: 1, fieldSources });
 
         await imageRepo.toggleImageIntermediate(IN_SCOPE, false);
-        expect(readMark()).toEqual({ mark: 0 });
+        expect(readMetadata()).toEqual({ isIntermediate: 0, fieldSources });
+
+        // An earlier edit keeps its own source.
+        await imageRepo.updateImageMetadataFields(IN_SCOPE, { positivePrompt: 'a red fox' });
+        await imageRepo.toggleImageIntermediate(IN_SCOPE, true);
+        expect(readMetadata()).toEqual({
+            isIntermediate: 1,
+            positivePrompt: 'a red fox',
+            fieldSources: { ...fieldSources, positivePrompt: 'user_override' },
+        });
     });
 
     // The Workflow tab looks for a missing workflow by itself, so its write can meet an edit the user saves (#692).

@@ -3642,7 +3642,7 @@ pub async fn verify_library_integrity(app: AppHandle) -> Result<IntegrityResult,
 #[cfg(test)]
 mod tests {
     use crate::db::{migrations::init_db, ImageRecord};
-    use crate::metadata::user_edits::test_support::{edit_image, read_text};
+    use crate::metadata::user_edits::test_support::{choose_intermediate, edit_image, read_text};
     use rusqlite::{params, Connection, Transaction, TransactionBehavior};
     use std::{
         collections::BTreeMap,
@@ -8062,6 +8062,45 @@ mod tests {
                 read_text(&conn, id, "original_parsed_json").as_deref(),
                 Some(PARSED),
                 "{id}"
+            );
+        }
+    }
+
+    // A rescan and an InvokeAI sync both send what the source says about an image, not what the user
+    // chose for it (#699).
+    #[test]
+    fn a_rescan_or_sync_keeps_a_manual_intermediate_choice() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_all_migrations(&conn);
+        let save = |timestamp: u64, invoke: bool| {
+            let records = [("hidden", false), ("shown", true), ("unchosen", true)].map(
+                |(id, intermediate)| {
+                    let metadata = format!(
+                        r#"{{"tool":"InvokeAI","steps":{timestamp},"isIntermediate":{intermediate}}}"#
+                    );
+                    let mut record = create_image_record(id, timestamp, 200, &metadata);
+                    record.invoke_image_name = invoke.then(|| format!("{id}.png"));
+                    record
+                },
+            );
+            super::save_images_batch_inner(&conn, &records).expect("save images");
+        };
+        let shown_as_intermediate = || {
+            ["hidden", "shown", "unchosen"]
+                .map(|id| read_text(&conn, id, "is_intermediate_gen").unwrap_or_default())
+        };
+        save(100, false);
+        assert_eq!(shown_as_intermediate(), ["0", "1", "1"]);
+
+        choose_intermediate(&conn, "hidden", true);
+        choose_intermediate(&conn, "shown", false);
+        for (timestamp, invoke) in [(101, false), (102, true)] {
+            save(timestamp, invoke);
+            assert_eq!(shown_as_intermediate(), ["1", "0", "1"]);
+            assert_eq!(
+                read_text(&conn, "hidden", "steps"),
+                Some(timestamp.to_string()),
+                "the rest of the metadata must still follow the source"
             );
         }
     }

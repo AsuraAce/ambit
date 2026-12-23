@@ -28,7 +28,7 @@ Interacts with: frontend import, settings, maintenance, and viewer flows
 Risks: parser heuristics and watcher behavior can create wrong metadata or miss library changes; external path handling must stay scoped and local
 Related docs: `docs/manual/adding-folders.md`, `docs/manual/generator-integrations.md`, `docs/comfyui-support-workflow.md`
 
-An edit of a prompt, model or generator is stored in `metadata_json` with a mark, `fieldSources.<field> = "user_override"`. Code that writes parsed metadata over an existing image row (refresh, photo refresh, rescan, InvokeAI sync) puts the marked fields back through `metadata/user_edits.rs`, and code that sets `resolved_model_name` leaves an edited name alone. `original_parsed_json` holds only what was parsed, for "Revert to original"; a rescan replaces it when the file changed, an InvokeAI sync never does. Videos follow the same rule in `media.rs`.
+An edit of a prompt, model or generator, or a manual choice of whether an image is an intermediate, is stored in `metadata_json` with a mark, `fieldSources.<field> = "user_override"`. Code that writes parsed metadata over an existing image row (refresh, photo refresh, rescan, InvokeAI sync) puts the marked fields back through `metadata/user_edits.rs`, and code that sets `resolved_model_name` leaves an edited name alone. `original_parsed_json` holds only what was parsed, for "Revert to original"; a rescan replaces it when the file changed, an InvokeAI sync never does. Videos follow the same rule in `media.rs`, except for the intermediate choice.
 
 ### Video Assets and Metadata
 Purpose: probe local video candidates, generate static posters, scope playback/export, and preserve ComfyUI generation evidence.
