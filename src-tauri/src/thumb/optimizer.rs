@@ -2013,7 +2013,6 @@ fn load_thumbnail_candidates_for_ids(
          AND i.media_type = 'image'
          AND i.is_missing = 0
          AND IFNULL(i.is_intermediate_gen, 0) = 0
-         AND (i.is_corrupt = 0 OR i.is_corrupt IS NULL)
          AND i.path NOT LIKE 'blob:%'
          AND i.path NOT LIKE 'data:%'"
     } else {
@@ -2163,7 +2162,6 @@ mod tests {
                   AND images.media_type = 'image'
                   AND images.is_missing = 0
                   AND IFNULL(images.is_intermediate_gen, 0) = 0
-                  AND (images.is_corrupt = 0 OR images.is_corrupt IS NULL)
                   AND images.path NOT LIKE 'blob:%'
                   AND images.path NOT LIKE 'data:%'
                   AND (images.thumbnail_path IS NULL OR images.thumbnail_path = '' OR images.path = images.thumbnail_path)
@@ -2176,7 +2174,6 @@ mod tests {
                   AND images.media_type = 'image'
                   AND images.is_missing = 0
                   AND IFNULL(images.is_intermediate_gen, 0) = 0
-                  AND (images.is_corrupt = 0 OR images.is_corrupt IS NULL)
                   AND images.path NOT LIKE 'blob:%'
                   AND images.path NOT LIKE 'data:%'
                   AND images.thumbnail_source = 'ambit'
@@ -2193,7 +2190,6 @@ mod tests {
                   AND images.media_type = 'image'
                   AND images.is_missing = 0
                   AND IFNULL(images.is_intermediate_gen, 0) = 0
-                  AND (images.is_corrupt = 0 OR images.is_corrupt IS NULL)
                   AND images.path NOT LIKE 'blob:%'
                   AND images.path NOT LIKE 'data:%'
                   AND images.thumbnail_path IS NOT NULL
@@ -2534,7 +2530,17 @@ mod tests {
         );
         conn.execute("UPDATE images SET is_corrupt = 1 WHERE id = 'corrupt'", [])
             .expect("mark corrupt");
-        let ids = vec!["current".to_string(), "corrupt".to_string()];
+        insert_image(
+            &conn,
+            "deleted",
+            Some("C:/thumbs/deleted.webp"),
+            Some("ambit"),
+            CURRENT_THUMBNAIL_VERSION,
+            5,
+        );
+        conn.execute("UPDATE images SET is_deleted = 1 WHERE id = 'deleted'", [])
+            .expect("mark deleted");
+        let ids = ["current", "corrupt", "deleted"].map(String::from);
 
         let eligible = load_thumbnail_candidates_for_ids(&conn, &ids, false, false, 0)
             .expect("eligible candidates");
@@ -2547,7 +2553,8 @@ mod tests {
                 .iter()
                 .map(|item| item.id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["current"]
+            // The mark left by old versions is no safeguard (#620).
+            vec!["current", "corrupt"]
         );
         assert_eq!(
             forced[0].thumbnail_path.as_deref(),
@@ -2590,6 +2597,90 @@ mod tests {
                 .map(|item| item.id.as_str())
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// Up to v0.4 one failed attempt marked an image corrupt for good (#620). The attempt itself now tells
+    /// a readable file from a broken one, on the views the released migrations create.
+    #[test]
+    fn images_marked_corrupt_by_old_versions_are_tried_again() {
+        let mut conn = Connection::open_in_memory().expect("in-memory db");
+        for migration in crate::db::migrations::get_migrations() {
+            conn.execute_batch(migration.sql)
+                .unwrap_or_else(|error| panic!("apply migration {}: {error}", migration.version));
+        }
+        let temp_dir = temp_thumbnail_dir("marked-corrupt");
+        fs::create_dir_all(&temp_dir).expect("thumbnail fixture directory");
+        let readable = temp_dir.join("readable.png");
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([12, 34, 56, 255]))
+            .save(&readable)
+            .expect("readable image");
+        let truncated = temp_dir.join("truncated.png");
+        let bytes = fs::read(&readable).expect("readable bytes");
+        fs::write(&truncated, &bytes[..bytes.len() / 2]).expect("truncated image");
+        for (id, path, media_type) in [
+            ("readable", &readable, "image"),
+            ("truncated", &truncated, "image"),
+            ("video", &temp_dir.join("clip.mp4"), "video"),
+        ] {
+            conn.execute(
+                "INSERT INTO images (id, path, timestamp, media_type, thumbnail_path, is_corrupt)
+                 VALUES (?1, ?2, 10, ?3, '', 1)",
+                params![id, path.to_string_lossy(), media_type],
+            )
+            .expect("marked image");
+        }
+
+        let candidates = fetch_thumbnail_candidates(&conn, true, None, 10, 0).expect("candidates");
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["truncated", "readable"]
+        );
+        let outcomes = candidates
+            .iter()
+            .map(|candidate| {
+                optimize_thumbnail_candidate(
+                    candidate,
+                    temp_dir.to_str().expect("thumbnail directory"),
+                    false,
+                    &AtomicBool::new(false),
+                )
+            })
+            .collect::<Vec<_>>();
+        persist_thumbnail_results(&mut conn, &outcomes, 100_000).expect("persist outcomes");
+
+        let state = |id: &str| -> (String, i64, Option<String>) {
+            conn.query_row(
+                "SELECT COALESCE(thumbnail_path, ''), thumbnail_failure_count, thumbnail_last_error
+                 FROM images WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("thumbnail state")
+        };
+        let (thumbnail_path, failures, _) = state("readable");
+        assert!(std::path::Path::new(&thumbnail_path).is_file());
+        assert_eq!(failures, 0);
+        let (thumbnail_path, failures, error) = state("truncated");
+        assert_eq!((thumbnail_path.as_str(), failures), ("", 1));
+        assert!(error.is_some_and(|error| !error.is_empty()));
+
+        // The broken file waits like any other failure.
+        let retry_at = 100_000 + FAILURE_BACKOFF_MS;
+        assert!(
+            fetch_thumbnail_candidates(&conn, true, None, 10, retry_at - 1)
+                .expect("candidates within the backoff")
+                .is_empty()
+        );
+        assert_eq!(
+            fetch_thumbnail_candidates(&conn, true, None, 10, retry_at)
+                .expect("candidates after the backoff")
+                .len(),
+            1
+        );
+        fs::remove_dir_all(&temp_dir).expect("remove thumbnail fixture");
     }
 
     #[test]
@@ -4418,7 +4509,6 @@ mod tests {
                    AND images.media_type = 'image'
                    AND images.is_missing = 0
                    AND IFNULL(images.is_intermediate_gen, 0) = 0
-                   AND (images.is_corrupt = 0 OR images.is_corrupt IS NULL)
                    AND images.path NOT LIKE 'blob:%'
                    AND images.path NOT LIKE 'data:%'
                  ORDER BY images.timestamp DESC, images.id DESC

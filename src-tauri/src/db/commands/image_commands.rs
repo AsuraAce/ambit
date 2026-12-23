@@ -3492,24 +3492,6 @@ pub async fn refresh_boards_native(
     .await
 }
 
-#[tauri::command(rename_all = "camelCase")]
-#[specta::specta]
-pub async fn mark_images_corrupt(app: AppHandle, ids: Vec<String>) -> Result<usize, String> {
-    run_blocking(app, move |conn| {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let _hold = crate::db::write_hold::WriteHold::begin("images.mark_corrupt");
-        let mut updated_count = 0;
-        {
-            let mut stmt = tx.prepare_cached("UPDATE images SET is_corrupt = 1, thumbnail_path = '', micro_thumbnail = NULL WHERE id = ?1").map_err(|e| e.to_string())?;
-            for id in ids {
-                updated_count += stmt.execute(params![id]).map_err(|e| e.to_string())?;
-            }
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(updated_count)
-    }).await
-}
-
 const SET_IMAGE_SOURCE_KIND_SQL: &str = "UPDATE images
      SET source_kind_override = ?1,
          source_kind = COALESCE(?1, detected_source_kind),
