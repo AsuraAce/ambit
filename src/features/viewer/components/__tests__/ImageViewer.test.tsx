@@ -490,6 +490,26 @@ describe('ImageViewer full metadata loading', () => {
         expect(onRevertMetadata).toHaveBeenCalledWith(lightImage.id);
     });
 
+    // Reading it again would reset the zoom of an image the user did not revert.
+    it('does not read the next image again when a revert of the previous one settles late', async () => {
+        const next: AIImage = { ...lightImage, id: 'next-image' };
+        mockGetImageWithFullMetadata.mockImplementation(async (id: string) => (id === next.id ? next : lightImage));
+        let settleRevert: () => void = () => {};
+        const onRevertMetadata = vi.fn(() => new Promise<void>((resolve) => (settleRevert = resolve)));
+        const readsOfNext = () => mockGetImageWithFullMetadata.mock.calls.filter(([id]) => id === next.id).length;
+        const { props, rerender } = renderViewer({ onRevertMetadata });
+        const revert = (captures.sidebar?.onRevertMetadata as (id: string) => Promise<void>)(lightImage.id);
+
+        rerender(<ImageViewer {...props} image={next} />);
+        await waitFor(() => expect(readsOfNext()).toBe(1));
+        await act(async () => {
+            settleRevert();
+            await revert;
+        });
+
+        expect(readsOfNext()).toBe(1);
+    });
+
     it('keeps an Automatic kind reset authoritative over stale full metadata', async () => {
         const staleFullImage: AIImage = {
             ...lightImage,

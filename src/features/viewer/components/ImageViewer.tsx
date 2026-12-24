@@ -161,7 +161,9 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     const mediaExposureBlocked = privacyExposureBlocked || itemExposureBlocked;
     const collections = useCollectionStore((s) => s.collections);
     const [fullImage, setFullImage] = useState<AIImage | null>(null);
-    const [reverts, setReverts] = useState(0);
+    // A revert that settles after the user moved on must not read the next image again: that resets its zoom.
+    const [lastRevert, setLastRevert] = useState({ imageId: '', count: 0 });
+    const shownReverts = lastRevert.imageId === image.id ? lastRevert.count : 0;
     // On mount the metadata state starts where the reset below would put it.
     const [isLoadingFull, setIsLoadingFull] = useState(() => !mediaExposureBlocked && !ownerSwitchPending);
     const [settledMetadataId, setSettledMetadataId] = useState<string | null>(() =>
@@ -228,7 +230,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [image.id, activeVersionId, mediaExposureBlocked, ownerSwitchPending, reverts]);
+    }, [image.id, activeVersionId, mediaExposureBlocked, ownerSwitchPending, shownReverts]);
 
     // The gallery row cannot say that an edit is gone, so the full record from before the revert would keep
     // showing it (#676). That record stays on screen until the new one arrives.
@@ -236,7 +238,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         onRevertMetadata &&
         (async (imageId: string) => {
             await onRevertMetadata(imageId);
-            setReverts((count) => count + 1);
+            setLastRevert(({ count }) => ({ imageId, count: count + 1 }));
         });
 
     const versions = useMemo(() => {
