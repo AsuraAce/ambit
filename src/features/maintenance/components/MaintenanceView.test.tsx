@@ -1189,6 +1189,10 @@ describe('MaintenanceView', () => {
         // The comparison must take back a pin that could not be saved, not only show the click.
         act(() => updateLoadedImage('duplicate-b', (image) => ({ ...image, isPinned: false })));
         expect(pinnedInCompare()).toBe('false,false');
+        // A finished background scan can drop a compared image from the list; its buttons must keep working.
+        maintenanceDataMock.localDuplicateCandidates = [];
+        view.rerender(<MaintenanceView {...view.props} />);
+        expect(findLoadedImage('duplicate-b')?.id).toBe('duplicate-b');
         fireEvent.click(screen.getByText('Close Compare'));
         expect(screen.queryByTestId('compare-modal')).toBeNull();
         expect(onViewerOpenChange).toHaveBeenLastCalledWith(false);

@@ -254,7 +254,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     );
     useLoadedImages('maintenance', {
         find: (id) =>
-            [missingImages, localUntaggedImages, localUnoptimizedImages, localDuplicateCandidates, localIntermediateImages]
+            [
+                missingImages,
+                localUntaggedImages,
+                localUnoptimizedImages,
+                localDuplicateCandidates,
+                localIntermediateImages,
+                compareImages ?? [],
+            ]
                 .flat()
                 .find((image) => image.id === id),
         update: changeListedImages,

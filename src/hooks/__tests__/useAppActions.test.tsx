@@ -1056,6 +1056,21 @@ describe('useAppActions', () => {
             vi.spyOn(console, 'error').mockImplementation(() => undefined);
         });
 
+        // The gallery is refilled from the cached pages, so a pin sorted only in the list would jump back.
+        it('sorts a pin in the cached pages too, and puts the order back when it fails', async () => {
+            const pin = pendingWrite();
+            mockToggleImagePin.mockReturnValueOnce(pin.promise);
+            const { result, queryClient } = renderWithCache();
+            const cachedIds = () =>
+                queryClient.getQueryData<CachedImages>(mockImagesQueryKey)?.pages.flatMap((page) => page.images.map((image) => image.id));
+
+            act(() => result.current.handlePinImage('1', true, { showToast: false }));
+            expect(cachedIds()).toEqual(['2', '1']);
+            await act(async () => pin.fail());
+            await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith('Failed to update pinned state', 'error'));
+            expect(cachedIds()).toEqual(['1', '2']);
+        });
+
         it('keeps a pin that landed while a favorite write was pending when the favorite fails', async () => {
             const favorite = pendingWrite();
             mockToggleImageFavorite.mockReturnValueOnce(favorite.promise);
@@ -1260,6 +1275,17 @@ describe('useAppActions', () => {
             });
             expect(getWrite()).toHaveBeenCalledOnce();
             for (const view of viewsWith(galleryHasImage)) expect(shown.get(view)).toMatchObject({ ...expected, groupId: view });
+        });
+
+        // A sync reloads the gallery but not the Maintenance lists, which then hold older flags.
+        it('takes the favorite to toggle from the gallery, not from an older Maintenance copy', async () => {
+            openViews(true);
+            const synced = { ...(shown.get('gallery') as AIImage), isFavorite: true };
+            shown.set('gallery', synced);
+            mockStoreImages = [synced as MockImage];
+            const { result } = renderHook(() => useAppActions(props));
+            await act(async () => result.current.handleFavoriteImage('1'));
+            expect(mockToggleImageFavorite).toHaveBeenCalledWith('1', false);
         });
 
         it.each(cases)('takes back a %s change that was not saved', async (_name, galleryHasImage, change, getWrite) => {

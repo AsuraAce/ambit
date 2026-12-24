@@ -102,6 +102,9 @@ export const useAppActions = ({
 
     const { openModal, closeModal, pendingViewerDeleteId, setPendingViewerDeleteId } = modals;
 
+    // The gallery first: it reloads after a sync, while the Maintenance lists can still hold older flags.
+    const findImage = (id: string) => images.find((image) => image.id === id) ?? findLoadedImage(id);
+
     // Pin order belongs to the gallery alone, so it is a step of its own after the pins changed everywhere.
     // It applies only while the list still has `previousOrder`.
     const reorderGallery = React.useCallback(
@@ -293,7 +296,7 @@ export const useAppActions = ({
 
     const handleFavoriteImage = (id: string, options: SingleImageActionOptions = {}) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = findLoadedImage(id);
+        const img = findImage(id);
         if (!img) return;
 
         const newFavorite = !img.isFavorite;
@@ -516,7 +519,7 @@ export const useAppActions = ({
 
     const handlePinImage = (id: string, newPinned: boolean, options: SingleImageActionOptions = { showToast: true }) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = findLoadedImage(id);
+        const img = findImage(id);
         const order = images.some((image) => image.id === id)
             ? { previous: images, next: applyOptimisticPinOrder(images, [id], newPinned, !!filters.collectionId) }
             : undefined;
