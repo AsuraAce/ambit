@@ -163,6 +163,8 @@ export const useLibraryStatsQuery = ({
     // The summary's long scans wait for an owner-cache repair, which they would starve of
     // database connections; the charts keep their last values or show loading meanwhile.
     const isOwnerCacheRepairing = useLibraryStore((s) => s.isOwnerCacheRepairing);
+    // The filter lists wait only until the repair has refreshed them.
+    const areFacetsHeldForRepair = useLibraryStore((s) => s.areFacetsHeldForRepair);
     const keywordStatsSemanticKey = useMemo(
         () =>
             JSON.stringify({
@@ -255,14 +257,16 @@ export const useLibraryStatsQuery = ({
                 collectionId: queryInput!.collectionId,
                 loraName: queryInput!.loraName,
                 scopedCountOverrides,
+                // Leaves the repair and the gallery room to read.
+                countOneTypeAtATime: useLibraryStore.getState().isOwnerCacheRepairing,
             });
         },
         placeholderData: retainWithinPrivacyScope(facetsQueryKey, FACETS_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
-        enabled: settingsLoaded && !isOwnerCacheRepairing,
+        enabled: settingsLoaded && !areFacetsHeldForRepair,
     });
     // A held facet scan with nothing to show yet reads as loading, never as empty lists.
-    const isFacetsHeld = isOwnerCacheRepairing && facetsQuery.data === undefined;
+    const isFacetsHeld = areFacetsHeldForRepair && facetsQuery.data === undefined;
 
     const statsSummaryQueryKey = [
         'libraryStats',

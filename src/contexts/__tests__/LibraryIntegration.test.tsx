@@ -3371,6 +3371,34 @@ describe('Library Integration (Provider Stack)', () => {
             }
         );
 
+        it('loads the filter lists as soon as the repair has refreshed them, before it recounts the collections', async () => {
+            // The recount can take minutes on a large library, and the panel read as loading until it ended (#629).
+            const recount = createDeferred<void>();
+            const refreshSmartCounts = vi.fn(() => recount.promise);
+            useCollectionStore.setState({ refreshSmartCounts });
+            try {
+                const { getLibrary, releaseClaim, unmount } = await startUnchangedAllUsersView();
+                mocks.getFacets.mockClear();
+                mocks.countLibraryScopes.mockClear();
+
+                await act(async () => releaseClaim(createInvokeScopeCacheClaim({ ...dirtyPlan, collectionsDirty: true }, 3)));
+
+                await waitFor(() => expect(refreshSmartCounts).toHaveBeenCalled());
+                await waitFor(() => expect(mocks.getFacets).toHaveBeenCalled());
+                await waitFor(() => expect(getLibrary().isFacetsLoading).toBe(false));
+                expect(isRepairing()).toBe(true);
+                expect(mocks.countLibraryScopes).not.toHaveBeenCalled();
+
+                await act(async () => recount.resolve());
+                await waitFor(() => expect(isRepairing()).toBe(false));
+                // Swapping the store action back under a mounted app would start another refresh.
+                unmount();
+            } finally {
+                recount.resolve();
+                useCollectionStore.setState({ refreshSmartCounts: defaultRefreshSmartCounts });
+            }
+        });
+
         it('resumes thumbnail healing when the repair is aborted by unmounting', async () => {
             // A stuck flag would stop thumbnails for the rest of the session.
             const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

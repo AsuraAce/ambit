@@ -214,6 +214,9 @@ interface LibraryState {
     // True while an owner-cache repair runs after the library is shown. Thumbnail writes would
     // invalidate the cache it is repairing, so thumbnail healing waits for it.
     isOwnerCacheRepairing: boolean;
+    // True from the start of such a repair until its filter lists are current. The rest of the
+    // repair can take minutes more, and the filter panel does not wait for it (#629).
+    areFacetsHeldForRepair: boolean;
     isBackgroundHealingActive: boolean;
     backgroundHealingProgress: SyncProgress | null;
     backgroundHealingDetails: ThumbnailOptimizationDetails | null;
@@ -286,6 +289,7 @@ interface LibraryState {
     // Background Healing Actions
     setStartupCatchupPending: (val: boolean) => void;
     setOwnerCacheRepairing: (val: boolean) => void;
+    releaseFacetsDuringRepair: () => void;
     setBackgroundHealingActive: (val: boolean) => void;
     setBackgroundHealingProgress: (progress: SyncProgress | null) => void;
     setBackgroundHealingDetails: (details: ThumbnailOptimizationDetails | null) => void;
@@ -357,6 +361,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
     // Background Healing State
     isStartupCatchupPending: false,
     isOwnerCacheRepairing: false,
+    areFacetsHeldForRepair: false,
     isBackgroundHealingActive: false,
     backgroundHealingProgress: null,
     backgroundHealingDetails: null,
@@ -593,7 +598,8 @@ export const useLibraryStore = create<LibraryState>((set) => ({
 
     // Background Healing Actions
     setStartupCatchupPending: (val) => set({ isStartupCatchupPending: val }),
-    setOwnerCacheRepairing: (val) => set({ isOwnerCacheRepairing: val }),
+    setOwnerCacheRepairing: (val) => set({ isOwnerCacheRepairing: val, areFacetsHeldForRepair: val }),
+    releaseFacetsDuringRepair: () => set({ areFacetsHeldForRepair: false }),
     setBackgroundHealingActive: (val) => set({ isBackgroundHealingActive: val }),
     setBackgroundHealingProgress: (progress) => set({ backgroundHealingProgress: progress }),
     setBackgroundHealingDetails: (details) => set({ backgroundHealingDetails: details }),

@@ -1153,6 +1153,100 @@ fn fallback_model_source(
     }
 }
 
+/// The ways an image can store no name, for the "Unknown" checkpoint and the "Unknown" tool.
+const UNNAMED_CHECKPOINT: [&str; 3] = [
+    "resolved_model_name IS NULL",
+    "resolved_model_name = ''",
+    "resolved_model_name = 'Unknown'",
+];
+const UNNAMED_TOOL: [&str; 2] = ["tool IS NULL", "tool = 'Unknown'"];
+
+/// SQL over the visible images that match one of `lookups`, with `select` around the `columns` of
+/// every match and `per_lookup` closing each lookup. `visible` filters `scoped_count_images`.
+///
+/// An image row is large, so reading one per image takes minutes on a large library (#629). Each
+/// lookup therefore walks an index that starts with the name, and an image of another owner is
+/// skipped by its row id, from the count index, before its row is read.
+fn visible_lookup_sql(
+    select: &str,
+    columns: &str,
+    lookups: &[&str],
+    per_lookup: &str,
+    visible: &str,
+) -> String {
+    let matches: Vec<String> = lookups
+        .iter()
+        .map(|lookup| {
+            format!(
+                "SELECT * FROM (
+                    SELECT {columns} FROM images
+                    WHERE is_deleted = 0 AND {lookup}
+                    AND +rowid IN (SELECT image_row FROM visible) {per_lookup}
+                 )"
+            )
+        })
+        .collect();
+    format!(
+        "WITH visible AS MATERIALIZED (
+            SELECT rowid AS image_row FROM scoped_count_images
+            WHERE invoke_scope_hidden = 0 AND is_deleted = 0 AND {visible}
+         )
+         SELECT {select} FROM ({})",
+        matches.join(" UNION ALL ")
+    )
+}
+
+/// SQL for the first unnamed checkpoint image in `order`, which must be among the `columns`.
+fn first_unnamed_checkpoint_sql(
+    columns: &str,
+    filter: &str,
+    order: &str,
+    with_assets: bool,
+) -> String {
+    let assets = if with_assets {
+        ""
+    } else {
+        "IFNULL(is_invoke_asset_gen, 0) = 0 AND"
+    };
+    format!(
+        "{} ORDER BY {order} LIMIT 1",
+        visible_lookup_sql(
+            "*",
+            columns,
+            &UNNAMED_CHECKPOINT,
+            &format!("AND {filter} ORDER BY {order} LIMIT 1"),
+            &format!("{assets} COALESCE(NULLIF(resolved_model_name, ''), 'Unknown') = 'Unknown'"),
+        )
+    )
+}
+
+/// `name` is bound as `?1` in `lookups` and `name_expression`.
+fn query_named_stats(
+    conn: &rusqlite::Connection,
+    name_expression: &str,
+    name: &str,
+    lookups: &[&str],
+) -> Result<FacetStats, String> {
+    conn.query_row(
+        &visible_lookup_sql(
+            "COUNT(*), MAX(timestamp), MIN(timestamp)",
+            "timestamp",
+            lookups,
+            "",
+            &format!("IFNULL(is_invoke_asset_gen, 0) = 0 AND {name_expression} = ?1"),
+        ),
+        [name],
+        |row| {
+            Ok(FacetStats {
+                count: row.get(0)?,
+                last_used_at: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn query_checkpoint_stats(
     conn: &rusqlite::Connection,
     name: &str,
@@ -1167,15 +1261,12 @@ fn query_checkpoint_stats(
     };
 
     if is_unknown {
-        conn.query_row(
-            "SELECT COUNT(*), MAX(timestamp), MIN(timestamp)
-             FROM scoped_images
-             WHERE invoke_scope_hidden = 0 AND is_deleted = 0
-             AND IFNULL(is_invoke_asset_gen, 0) = 0
-             AND COALESCE(NULLIF(resolved_model_name, ''), 'Unknown') = 'Unknown'",
-            [],
-            map_row,
-        )
+        return query_named_stats(
+            conn,
+            "COALESCE(NULLIF(resolved_model_name, ''), 'Unknown')",
+            name,
+            &UNNAMED_CHECKPOINT,
+        );
     } else {
         conn.query_row(
             "SELECT COUNT(*), MAX(timestamp), MIN(timestamp)
@@ -1211,16 +1302,11 @@ fn query_checkpoint_thumb(
 
     if is_unknown {
         conn.query_row(
-            &format!(
-                "SELECT id, thumbnail_path, COALESCE(privacy_hidden, 0)
-                 FROM scoped_images
-                 WHERE invoke_scope_hidden = 0 AND is_deleted = 0
-                 AND IFNULL(is_invoke_asset_gen, 0) = 0
-                 {privacy_filter}
-                 AND thumbnail_path IS NOT NULL AND thumbnail_path != ''
-                 AND COALESCE(NULLIF(resolved_model_name, ''), 'Unknown') = 'Unknown'
-                 ORDER BY is_pinned DESC, timestamp DESC
-                 LIMIT 1"
+            &first_unnamed_checkpoint_sql(
+                "id, thumbnail_path, COALESCE(privacy_hidden, 0), is_pinned, timestamp",
+                &format!("thumbnail_path IS NOT NULL AND thumbnail_path != '' {privacy_filter}"),
+                "is_pinned DESC, timestamp DESC",
+                false,
             ),
             [],
             map_row,
@@ -1254,15 +1340,13 @@ fn query_checkpoint_hash(
 ) -> Result<Option<String>, String> {
     if is_unknown {
         conn.query_row(
-            "SELECT model_hash
-             FROM scoped_images
-             WHERE invoke_scope_hidden = 0 AND is_deleted = 0
-             AND (?1 OR IFNULL(is_invoke_asset_gen, 0) = 0)
-             AND model_hash IS NOT NULL AND model_hash != ''
-             AND COALESCE(NULLIF(resolved_model_name, ''), 'Unknown') = 'Unknown'
-             ORDER BY timestamp DESC
-             LIMIT 1",
-            [allow_asset_hash],
+            &first_unnamed_checkpoint_sql(
+                "model_hash, timestamp",
+                "model_hash IS NOT NULL AND model_hash != ''",
+                "timestamp DESC",
+                allow_asset_hash,
+            ),
+            [],
             |row| row.get::<_, String>(0),
         )
     } else {
@@ -1291,7 +1375,7 @@ fn query_checkpoint_has_images(
     let result = if is_unknown {
         conn.query_row(
             "SELECT EXISTS(
-                SELECT 1 FROM scoped_images
+                SELECT 1 FROM scoped_count_images
                 WHERE invoke_scope_hidden = 0 AND is_deleted = 0
                 AND COALESCE(NULLIF(resolved_model_name, ''), 'Unknown') = 'Unknown'
             )",
@@ -1372,28 +1456,17 @@ fn refresh_tool_facet(conn: &rusqlite::Connection, name: &str) -> Result<bool, S
     )
     .map_err(|e| e.to_string())?;
 
-    let stats = conn
-        .query_row(
-            "SELECT COUNT(*), MAX(timestamp), MIN(timestamp)
-             FROM scoped_images
-             WHERE invoke_scope_hidden = 0 AND is_deleted = 0
-             AND IFNULL(is_invoke_asset_gen, 0) = 0
-             AND COALESCE(tool, 'Unknown') = ?1",
-            [name],
-            |row| {
-                Ok(FacetStats {
-                    count: row.get(0)?,
-                    last_used_at: row.get(1)?,
-                    created_at: row.get(2)?,
-                })
-            },
-        )
-        .map_err(|e| e.to_string())?;
+    let lookups: &[&str] = if name == "Unknown" {
+        &UNNAMED_TOOL
+    } else {
+        &["tool = ?1"]
+    };
+    let stats = query_named_stats(conn, "COALESCE(tool, 'Unknown')", name, lookups)?;
 
     let has_images = conn
         .query_row(
             "SELECT EXISTS(
-                SELECT 1 FROM scoped_images
+                SELECT 1 FROM scoped_count_images
                 WHERE invoke_scope_hidden = 0 AND is_deleted = 0 AND COALESCE(tool, 'Unknown') = ?1
             )",
             [name],
@@ -4649,6 +4722,164 @@ mod tests {
             )
             .unwrap();
         assert_eq!(embedding_facets, 0);
+    }
+
+    /// Adds the ways an image can have no name, for the tool and the checkpoint: missing, empty
+    /// and the literal "Unknown", with a pinned, a masked, an undated, an asset and another owner's image.
+    fn create_unnamed_images_conn(mode: &str, owner: Option<&str>) -> rusqlite::Connection {
+        let conn = create_two_owner_conn(mode, owner);
+        conn.execute_batch(
+            "INSERT INTO images (
+                id, path, timestamp, is_pinned, invoke_image_category, thumbnail_path, model_hash,
+                resolved_model_name, tool, metadata_json, invoke_source_id, invoke_owner_id
+             ) VALUES
+             ('u-null','u1.png',50,0,NULL,'t/u-null.webp',NULL,NULL,NULL,'{}',NULL,NULL),
+             ('u-empty','u2.png',60,1,NULL,'t/u-empty.webp','h-empty','','Unknown','{}',NULL,NULL),
+             ('u-named','u3.png',70,1,NULL,'t/u-named.webp','h-named','Unknown','Unknown','{}',NULL,NULL),
+             ('u-masked','u4.png',400,1,NULL,'t/u-masked.webp',NULL,NULL,'Unknown','{}',NULL,NULL),
+             ('u-no-thumb','u5.png',500,1,NULL,NULL,NULL,'Unknown',NULL,'{}',NULL,NULL),
+             ('u-no-date','u8.png',NULL,0,NULL,'t/u-no-date.webp','h-no-date',NULL,NULL,'{}',NULL,NULL),
+             ('u-asset','u6.png',5,1,'user','t/u-asset.webp','h-u-asset',NULL,NULL,'{}','invoke.db','owner-a'),
+             ('u-other','u7.png',900,1,'general','t/u-other.webp','h-other',NULL,NULL,'{}','invoke.db','owner-b');
+             UPDATE images SET user_masked = 1 WHERE id = 'u-masked';",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn touch_unnamed_and_every_tool() -> FacetResourceTouches {
+        FacetResourceTouches {
+            checkpoints: vec!["Unknown".to_string()],
+            tools: ["Unknown", "Automatic1111", "InvokeAI", "BTool", "Gone"]
+                .map(str::to_string)
+                .to_vec(),
+            ..FacetResourceTouches::default()
+        }
+    }
+
+    /// The database pages the connection has read so far, from its cache or from storage.
+    fn pages_read(conn: &rusqlite::Connection) -> i64 {
+        let count = |counter| {
+            let (mut current, mut highest) = (0, 0);
+            // SAFETY: the handle is open for the whole call and both outputs are local.
+            let status = unsafe {
+                rusqlite::ffi::sqlite3_db_status(
+                    conn.handle(),
+                    counter,
+                    &mut current,
+                    &mut highest,
+                    0,
+                )
+            };
+            assert_eq!(status, rusqlite::ffi::SQLITE_OK);
+            i64::from(current)
+        };
+        count(rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT)
+            + count(rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS)
+    }
+
+    // An image row is about 40 KB, so reading one per image takes minutes on a large library, and
+    // every new or edited image makes its tool and checkpoint refresh (#629). Pages are counted
+    // because a plan that looks the name up can still read every row of another owner.
+    #[test]
+    fn unnamed_and_tool_refreshes_do_not_read_a_row_per_image() {
+        const IMAGES: i64 = 3000;
+        for (mode, owner) in [
+            ("all", None),
+            ("owner", Some("owner-a")),
+            ("owner", Some("owner-none")),
+        ] {
+            let mut conn = create_unnamed_images_conn(mode, owner);
+            // Older and newer than every image of owner-a, so neither end of an index is theirs.
+            conn.execute(
+                "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < ?1)
+                 INSERT INTO images (
+                    id, path, timestamp, is_pinned, invoke_image_category, thumbnail_path,
+                    model_hash, tool, metadata_json, invoke_source_id, invoke_owner_id
+                 )
+                 SELECT 'many-' || v, 'many-' || v, CASE WHEN v % 2 THEN -v ELSE 10000 + v END, 1,
+                        'general', 't/many-' || v || '.webp', 'h-many', CASE WHEN v % 3 THEN 'InvokeAI' END,
+                        '{}', 'invoke.db', 'owner-b'
+                 FROM n",
+                [IMAGES],
+            )
+            .unwrap();
+            for (label, touches) in [
+                (
+                    "tools",
+                    FacetResourceTouches {
+                        checkpoints: vec![],
+                        ..touch_unnamed_and_every_tool()
+                    },
+                ),
+                (
+                    "Unknown model",
+                    FacetResourceTouches {
+                        tools: vec![],
+                        ..touch_unnamed_and_every_tool()
+                    },
+                ),
+            ] {
+                let before = pages_read(&conn);
+                refresh_live_facet_resources(&mut conn, &touches).unwrap();
+                let pages = pages_read(&conn) - before;
+                assert!(
+                    pages < IMAGES / 2,
+                    "{label} read {pages} pages for {IMAGES} images in {mode} {owner:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unnamed_and_tool_refreshes_match_the_images_in_every_scope() {
+        for (mode, owner) in [("all", None), ("owner", Some("owner-a")), ("legacy", None)] {
+            let mut conn = create_unnamed_images_conn(mode, owner);
+            refresh_live_facet_resources(&mut conn, &touch_unnamed_and_every_tool()).unwrap();
+            let rows = |sql: &str| -> Vec<String> {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+
+            let tools = rows(
+                "SELECT resource_name || '|' || count || '|' || quote(last_used_at) || '|' || quote(created_at)
+                 FROM facet_cache WHERE facet_type = 'tools' ORDER BY resource_name",
+            );
+            let expected_tools = rows(
+                "SELECT COALESCE(tool, 'Unknown') || '|' || COUNT(*) || '|' || quote(MAX(timestamp))
+                        || '|' || quote(MIN(timestamp))
+                 FROM scoped_images
+                 WHERE invoke_scope_hidden = 0 AND is_deleted = 0
+                 AND IFNULL(is_invoke_asset_gen, 0) = 0
+                 GROUP BY COALESCE(tool, 'Unknown') ORDER BY COALESCE(tool, 'Unknown')",
+            );
+            assert_eq!(tools, expected_tools, "tools in {mode}");
+            assert!(tools.iter().any(|row| row.starts_with("Unknown|")));
+
+            let unnamed = "invoke_scope_hidden = 0 AND is_deleted = 0
+                 AND IFNULL(is_invoke_asset_gen, 0) = 0
+                 AND COALESCE(NULLIF(resolved_model_name, ''), 'Unknown') = 'Unknown'";
+            let checkpoint = rows(
+                "SELECT count || '|' || last_used_at || '|' || created_at || '|' || resource_hash
+                        || '|' || thumbnail_path || '|' || safe_thumbnail_path
+                 FROM facet_cache WHERE facet_type = 'checkpoints' AND resource_name = 'Unknown'",
+            );
+            let expected_checkpoint = rows(&format!(
+                "SELECT COUNT(*) || '|' || MAX(timestamp) || '|' || MIN(timestamp)
+                    || '|' || (SELECT model_hash FROM scoped_images WHERE {unnamed} AND model_hash != ''
+                               ORDER BY timestamp DESC LIMIT 1)
+                    || '|' || (SELECT thumbnail_path FROM scoped_images WHERE {unnamed} AND thumbnail_path != ''
+                               ORDER BY is_pinned DESC, timestamp DESC LIMIT 1)
+                    || '|' || (SELECT thumbnail_path FROM scoped_images WHERE {unnamed} AND thumbnail_path != ''
+                               AND privacy_hidden = 0 ORDER BY is_pinned DESC, timestamp DESC LIMIT 1)
+                 FROM scoped_images WHERE {unnamed}"
+            ));
+            assert_eq!(checkpoint, expected_checkpoint, "Unknown model in {mode}");
+        }
     }
 
     #[test]
