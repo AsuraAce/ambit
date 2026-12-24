@@ -380,6 +380,22 @@ describe('AppContextMenu', () => {
         expect(requireMenu().onCopyImage).toBeUndefined();
     });
 
+    it('does not offer to mark a video as intermediate, because the Intermediates tab lists only images', () => {
+        renderMenu({ images: [createImage({ mediaType: 'video' } as Partial<AIImage>)] });
+
+        expect(requireMenu().onToggleIntermediate).toBeUndefined();
+    });
+
+    it('still unmarks a video that was marked as intermediate before', async () => {
+        // toggleImageIntermediate stores the mark as the number 1, and full rows pass it on unconverted.
+        const storedMark = 1 as unknown as boolean;
+        renderMenu({ images: [createImage({ mediaType: 'video' } as Partial<AIImage>, { isIntermediate: storedMark })] });
+
+        await requireMenu().onToggleIntermediate?.();
+
+        expect(imageRepoMocks.toggleImageIntermediate).toHaveBeenCalledWith('C:/library/image.png', false);
+    });
+
     it('routes collection and image mutations to their owning hooks', async () => {
         renderMenu();
         const menu = requireMenu();
