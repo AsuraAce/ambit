@@ -639,9 +639,11 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         const ids = Array.from(selectedIds);
         if (ids.length === 0) return;
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const saved = await onSetIntermediate(ids, false);
+        await onSetIntermediate(ids, false);
+        // Clear even when some images failed: the saved ones leave this list, and a selection the user
+        // cannot see would still be deleted by the Delete button.
+        clearSelection();
         await refreshData('intermediates', false, { scope: intermediatesScope });
-        if (saved) clearSelection();
     };
 
     // --- Scopes ---

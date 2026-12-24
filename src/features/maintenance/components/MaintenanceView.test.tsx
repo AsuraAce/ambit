@@ -979,6 +979,26 @@ describe('MaintenanceView', () => {
         expect(maintenanceDataMock.refreshData).toHaveBeenCalledWith('intermediates', false, { scope: 'filtered' });
     });
 
+    // Images saved before the failure leave this list, so Delete must not still act on them.
+    it('selects nothing for Delete after Move to Gallery failed partway', async () => {
+        maintenanceDataMock.initializedTabs = new Set(['missing', 'intermediates']);
+        maintenanceDataMock.localIntermediateImages = [
+            createImage({ id: 'intermediate-a', isIntermediate: true }),
+            createImage({ id: 'intermediate-b', isIntermediate: true }),
+        ];
+        const { props } = renderView({ onSetIntermediate: vi.fn().mockResolvedValue(false) });
+
+        fireEvent.click(screen.getByText('Tab intermediates'));
+        fireEvent.click(await screen.findByText('Select All Intermediates'));
+        maintenanceDataMock.refreshData.mockClear();
+        fireEvent.click(screen.getByText('Unmark Intermediates'));
+        await waitFor(() => expect(props.onSetIntermediate).toHaveBeenCalledWith(['intermediate-a', 'intermediate-b'], false));
+        await waitFor(() => expect(maintenanceDataMock.refreshData).toHaveBeenCalled());
+
+        fireEvent.click(screen.getByText('Delete Intermediates'));
+        expect(screen.queryByRole('button', { name: 'Move to OS Trash' })).toBeNull();
+    });
+
     it('does not permanently delete an intermediate when tombstoning fails', async () => {
         maintenanceDataMock.initializedTabs = new Set(['missing', 'intermediates']);
         maintenanceDataMock.localIntermediateImages = [createImage({ id: 'intermediate-a', isIntermediate: true })];

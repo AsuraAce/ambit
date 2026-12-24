@@ -30,9 +30,19 @@ const mockResolveExactDuplicateGroups = vi.fn();
 const mockToggleImageIntermediate = vi.fn();
 const mockRefreshCollections = vi.fn();
 
-vi.mock('../../stores/collectionStore', () => ({
-    useCollectionStore: (selector: (state: { refreshCollections: typeof mockRefreshCollections }) => unknown) =>
-        selector({ refreshCollections: mockRefreshCollections }),
+const mockRefreshSmartCounts = vi.fn();
+const mockFilters: { collectionId: string | null } = { collectionId: null };
+
+vi.mock('../../stores/collectionStore', () => {
+    const state = {
+        refreshCollections: (...args: unknown[]) => mockRefreshCollections(...args),
+        refreshSmartCounts: (...args: unknown[]) => mockRefreshSmartCounts(...args),
+    };
+    return { useCollectionStore: (selector: (value: typeof state) => unknown) => selector(state) };
+});
+
+vi.mock('../../stores/searchStore', () => ({
+    useSearchStore: { getState: () => ({ filters: mockFilters }) },
 }));
 
 vi.mock('../../services/db/imageRepo', () => ({
@@ -125,6 +135,8 @@ describe('useAppHandlers', () => {
         mockRefreshHiddenAvailability.mockResolvedValue(undefined);
         mockToggleImageIntermediate.mockResolvedValue(undefined);
         mockRefreshCollections.mockResolvedValue(undefined);
+        mockRefreshSmartCounts.mockResolvedValue(undefined);
+        mockFilters.collectionId = null;
         mockResolveExactDuplicateGroups.mockResolvedValue({
             resolvedGroups: 1,
             removedIds: ['img2'],
@@ -366,6 +378,27 @@ describe('useAppHandlers', () => {
         } finally {
             subscriptions.forEach((unsubscribe) => unsubscribe());
         }
+    });
+
+    // refreshCollections leaves archived and prompt-search smart collections uncounted.
+    it('recounts the open collection after the intermediate mark changes', async () => {
+        const { result } = renderHandlers();
+
+        await act(async () => {
+            await result.current.handleSetIntermediate(['img1'], true);
+        });
+        expect(mockRefreshSmartCounts).not.toHaveBeenCalled();
+
+        mockFilters.collectionId = 'smart-1';
+        await act(async () => {
+            await result.current.handleSetIntermediate(['img1'], false);
+        });
+        expect(mockRefreshSmartCounts).toHaveBeenCalledWith({
+            collectionIds: ['smart-1'],
+            includeArchived: true,
+            includePromptSearch: true,
+            markPending: true,
+        });
     });
 
     it('reports a failed intermediate mark and still refreshes for the images saved before it', async () => {

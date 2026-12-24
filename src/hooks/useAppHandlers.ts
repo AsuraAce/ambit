@@ -17,6 +17,7 @@ import {
 } from '../services/db/imageRepo';
 import { useCollectionStore } from '../stores/collectionStore';
 import { useLibraryStore } from '../stores/libraryStore';
+import { useSearchStore } from '../stores/searchStore';
 import { removeImagesFromQueryCaches, updateImagesQueryCaches } from '../utils/imageQueryCache';
 import { beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
 import type { ActiveImageStateAdapter } from './activeImageState';
@@ -82,6 +83,7 @@ export const useAppHandlers = ({
     const queryClient = useQueryClient();
     const incrementFacetCacheVersion = useLibraryStore((state) => state.incrementFacetCacheVersion);
     const refreshCollections = useCollectionStore((state) => state.refreshCollections);
+    const refreshSmartCounts = useCollectionStore((state) => state.refreshSmartCounts);
 
     const refreshFacets = () => {
         void rebuildFacetCache()
@@ -473,12 +475,21 @@ export const useAppHandlers = ({
             // The mark hides an image from the gallery, its counts and smart collections, and no watcher sees
             // a change that is only in the database (#703).
             void refreshMaintenanceCounts();
+            // The collections refresh skips archived and prompt-search smart collections, so count the open one here.
+            const activeCollectionId = useSearchStore.getState().filters.collectionId;
             void Promise.all([
                 queryClient.invalidateQueries({ queryKey: ['images'] }),
                 queryClient.invalidateQueries({ queryKey: ['libraryStats'] }),
                 queryClient.invalidateQueries({ queryKey: ['parameterRanges'] }),
                 refreshHiddenAvailability(),
                 refreshCollections(true),
+                activeCollectionId &&
+                    refreshSmartCounts({
+                        collectionIds: [activeCollectionId],
+                        includeArchived: true,
+                        includePromptSearch: true,
+                        markPending: true,
+                    }),
             ]).catch((error) => console.error('[Intermediate] Failed to refresh dependent views', error));
         }
         return written === ids.length;
