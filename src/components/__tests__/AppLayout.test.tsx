@@ -864,17 +864,16 @@ describe('AppLayout', () => {
         const maintenance = capturedProps.maintenance as {
             onViewImage: (id: string) => void;
             onUpdateNotes: (id: string, notes: string) => void;
-            onRecoverMetadata: (id: string, onRecovered: (image: AIImage) => void) => void;
+            onRecoverMetadata: (id: string) => void;
             onToggleFavorite: (id: string) => void;
         };
-        const onRecovered = vi.fn();
         maintenance.onViewImage('image-1');
         maintenance.onUpdateNotes('image-1', 'note');
-        maintenance.onRecoverMetadata('image-1', onRecovered);
+        maintenance.onRecoverMetadata('image-1');
         maintenance.onToggleFavorite('image-1');
         expect(setViewingImageId).toHaveBeenCalledWith('image-1');
         expect(handleUpdateNotes).toHaveBeenCalledWith('image-1', 'note');
-        expect(openMetadataRecovery).toHaveBeenCalledWith('image-1', onRecovered);
+        expect(openMetadataRecovery).toHaveBeenCalledWith('image-1');
         expect(searchState.value.toggleFavorite).toHaveBeenCalledWith('image-1');
     });
 

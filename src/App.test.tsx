@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from './test/testUtils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultAppSettings } from './constants/defaultSettings';
 import { createDefaultFilters } from './utils/filterState';
+import { findLoadedImage, updateLoadedImage } from './utils/loadedImages';
 import {
     GeneratorTool,
     type AIImage,
@@ -2393,6 +2394,28 @@ describe('App orchestration', () => {
         );
         expect(mocks.images.map((candidate) => candidate.id)).toEqual(['one', 'two']);
         expect(mocks.getImageWithFullMetadata).toHaveBeenCalledWith(hiddenAsset.id);
+    });
+
+    it('shows an image change in the open viewer when the gallery does not hold the image', async () => {
+        const addNote = (id: string) => act(() => updateLoadedImage(id, (current) => ({ ...current, notes: `Note on ${id}` })));
+        const view = render(<App />);
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        await waitFor(() => expect(captured.viewer?.image.id).toBe('one'));
+
+        // The gallery moved on to other results; the viewer keeps the list it was opened with.
+        mocks.images = [image('two')];
+        view.rerender(<App />);
+        addNote('one');
+        expect(captured.viewer?.image).toMatchObject({ id: 'one', notes: 'Note on one' });
+        expect(findLoadedImage('one')?.notes).toBe('Note on one');
+
+        mocks.getImageWithFullMetadata.mockResolvedValueOnce(image('hidden-control'));
+        await act(async () => {
+            await requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('hidden-control');
+        });
+        addNote('hidden-control');
+        expect(captured.viewer?.image).toMatchObject({ id: 'hidden-control', notes: 'Note on hidden-control' });
+        expect(findLoadedImage('hidden-control')?.notes).toBe('Note on hidden-control');
     });
 
     it('retains an inert runtime view during the grace period and cleans it before the gate', async () => {

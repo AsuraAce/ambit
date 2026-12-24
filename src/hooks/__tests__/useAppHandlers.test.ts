@@ -5,6 +5,7 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { useAppHandlers } from '../useAppHandlers';
 import { AIImage, GeneratorTool } from '../../types';
 import { countPendingImageFieldWritesForTests } from '../../utils/imageFieldWrites';
+import { galleryImageHolder, registerLoadedImages } from '../../utils/loadedImages';
 import { OwnerSwitchPendingError } from '../../services/invoke/ownerSwitchGuard';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
@@ -96,7 +97,6 @@ describe('useAppHandlers', () => {
     ];
 
     const props = {
-        images: mockImages,
         setImages: mockSetImages,
         refreshMaintenanceCounts: mockRefreshMaintenanceCounts,
         refreshHiddenAvailability: mockRefreshHiddenAvailability,
@@ -109,6 +109,10 @@ describe('useAppHandlers', () => {
             dispatchedImages = typeof update === 'function' ? update(dispatchedImages) : update;
         });
         queryClient = new QueryClient();
+        registerLoadedImages(
+            'gallery',
+            galleryImageHolder(queryClient, () => dispatchedImages, mockSetImages)
+        );
         mockGetImagesByIds.mockResolvedValue([mockImages[0]]);
         mockRevertImageMetadata.mockResolvedValue(undefined);
         mockUpdateImageMetadataFields.mockResolvedValue(undefined);
@@ -529,10 +533,8 @@ describe('useAppHandlers', () => {
 
     it('updates negative prompts while preserving existing original metadata', async () => {
         const originalMetadata = { ...mockImages[0].metadata, positivePrompt: 'Original' };
-        const image = { ...mockImages[0], originalMetadata };
-        const { result } = renderHook(() => useAppHandlers({ ...props, images: [image] }), {
-            wrapper: ({ children }) => React.createElement(QueryClientProvider, { client: queryClient }, children),
-        });
+        dispatchedImages = [{ ...mockImages[0], originalMetadata }];
+        const { result } = renderHandlers();
         await act(async () => result.current.handleUpdateNegativePrompt('img1', 'new negative'));
         expect(dispatchedImages[0].metadata.negativePrompt).toBe('new negative');
         expect(dispatchedImages[0].originalMetadata).toBe(originalMetadata);
@@ -641,10 +643,7 @@ describe('useAppHandlers', () => {
 
         const renderFor = (image: AIImage) => {
             dispatchedImages = [image];
-            return renderHook(() => useAppHandlers({ ...props, images: [image] }), {
-                wrapper: ({ children }: { children: React.ReactNode }) =>
-                    React.createElement(QueryClientProvider, { client: queryClient }, children),
-            }).result;
+            return renderHandlers().result;
         };
         const deferWrite = () => {
             let fail: (error: Error) => void = () => undefined;
@@ -773,16 +772,13 @@ describe('useAppHandlers', () => {
             id: 'hidden-control',
             filename: 'hidden-control.png',
         };
-        const activeImageState = {
-            getImage: (id: string) => (id === directImage.id ? directImage : undefined),
-            updateImage: (id: string, updater: (image: AIImage) => AIImage) => {
-                if (id === directImage.id) directImage = updater(directImage);
+        const closeViewer = registerLoadedImages('viewer', {
+            find: (id) => (id === directImage.id ? directImage : undefined),
+            update: (change) => {
+                directImage = change(directImage);
             },
-            removeImage: vi.fn(),
-        };
-        const { result } = renderHook(() => useAppHandlers({ ...props, activeImageState }), {
-            wrapper: ({ children }) => React.createElement(QueryClientProvider, { client: queryClient }, children),
         });
+        const { result } = renderHandlers();
 
         await act(async () => result.current.handleUpdatePrompt(directImage.id, 'Direct prompt'));
         await act(async () => result.current.handleUpdateModel(directImage.id, 'Direct model'));
@@ -797,7 +793,78 @@ describe('useAppHandlers', () => {
             })
         );
         expect(directImage.notes).toBe('Direct note');
-        expect(mockSetImages).not.toHaveBeenCalled();
+        expect(dispatchedImages).toEqual(mockImages);
+        closeViewer();
+    });
+
+    // Each open view shows its own copy of an image, so a change that misses one looks as if it failed (#707, #711).
+    describe('in every open view', () => {
+        type Handlers = ReturnType<typeof useAppHandlers>;
+        const views = ['maintenance', 'gallery', 'viewer'] as const;
+        const saved = { ...mockImages[0], metadata: { ...mockImages[0].metadata, generationMode: 'unknown' as const } };
+        let shown: Map<string, AIImage>;
+        let closeViews: () => void;
+        let errorSpy: ReturnType<typeof vi.spyOn>;
+
+        const openViews = (image: AIImage) => {
+            dispatchedImages = [];
+            // Another field differs per view: a change must never copy one view's image over another's.
+            shown = new Map(views.map((view) => [view, { ...image, groupId: view }]));
+            const closers = views.map((view) =>
+                registerLoadedImages(view, {
+                    find: (id) => (id === image.id ? shown.get(view) : undefined),
+                    update: (change) => shown.set(view, change(shown.get(view) as AIImage)),
+                })
+            );
+            closeViews = () => closers.forEach((close) => close());
+        };
+        const asShown = (image: AIImage) => views.map((view) => ({ ...image, groupId: view }));
+
+        beforeEach(() => {
+            errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        });
+        afterEach(() => {
+            closeViews();
+            errorSpy.mockRestore();
+        });
+
+        const changes: [string, (handlers: Handlers) => Promise<void>, Record<string, unknown>][] = [
+            ['prompt', (h) => h.handleUpdatePrompt('img1', 'A dog'), { metadata: { positivePrompt: 'A dog' } }],
+            ['negative prompt', (h) => h.handleUpdateNegativePrompt('img1', 'blurry'), { metadata: { negativePrompt: 'blurry' } }],
+            ['model', (h) => h.handleUpdateModel('img1', 'Model B'), { metadata: { overrideModel: 'Model B' } }],
+            ['generator', (h) => h.handleUpdateTool('img1', GeneratorTool.COMFYUI), { metadata: { tool: GeneratorTool.COMFYUI } }],
+            [
+                'generation mode',
+                (h) => h.handleUpdateVideoGenerationMode('img1', 'image_to_video'),
+                { metadata: { generationMode: 'image_to_video' } },
+            ],
+            ['notes', (h) => h.handleUpdateNotes('img1', 'A note'), { notes: 'A note' }],
+        ];
+
+        it.each(changes)('shows a saved %s change', async (_name, change, expected) => {
+            openViews(saved);
+            const { result } = renderHandlers();
+            await act(async () => change(result.current));
+            for (const view of views) expect(shown.get(view)).toMatchObject({ ...expected, groupId: view });
+        });
+
+        it.each(changes)('takes back a %s change that was not saved', async (name, change) => {
+            const save = name === 'notes' ? mockUpdateImageNotesCol : mockUpdateImageMetadataFields;
+            save.mockRejectedValueOnce(new Error('database is locked'));
+            openViews(saved);
+            const { result } = renderHandlers();
+            await act(async () => change(result.current));
+            expect([...shown.values()]).toEqual(asShown(saved));
+        });
+
+        it('shows the original after a revert', async () => {
+            const original = { ...saved.metadata, positivePrompt: 'Original' };
+            mockGetImagesByIds.mockResolvedValue([{ ...saved, metadata: original, originalMetadata: original }]);
+            openViews({ ...saved, metadata: { ...saved.metadata, fieldSources: { positivePrompt: 'user_override' } } });
+            const { result } = renderHandlers();
+            await act(async () => result.current.handleRevertMetadata('img1'));
+            expect([...shown.values()]).toEqual(asShown({ ...saved, metadata: original, originalMetadata: original }));
+        });
     });
 
     it('groups only requested images and applies the transactional duplicate result', async () => {
@@ -1023,10 +1090,7 @@ describe('useAppHandlers', () => {
 
         const renderEdited = () => {
             dispatchedImages = [edited];
-            return renderHook(() => useAppHandlers({ ...props, images: [edited] }), {
-                wrapper: ({ children }: { children: React.ReactNode }) =>
-                    React.createElement(QueryClientProvider, { client: queryClient }, children),
-            }).result;
+            return renderHandlers().result;
         };
         const defer = (write: ReturnType<typeof vi.fn>, metadata: AIImage['metadata']) => {
             let land: () => void = () => undefined;
@@ -1138,10 +1202,8 @@ describe('useAppHandlers', () => {
             const queryKey = ['images', { scope: 'library' }];
             queryClient.setQueryData(queryKey, { pages: [{ images: [noted] }], pageParams: [undefined] });
             mockUpdateImageNotesCol.mockImplementationOnce(saveNote);
-            const { result } = renderHook(() => useAppHandlers({ ...props, images: [noted] }), {
-                wrapper: ({ children }: { children: React.ReactNode }) =>
-                    React.createElement(QueryClientProvider, { client: queryClient }, children),
-            });
+            dispatchedImages = [noted];
+            const { result } = renderHandlers();
 
             await act(async () => result.current.handleUpdateNotes('img1', 'new note'));
             await act(async () => result.current.handleRevertMetadata('img1'));
@@ -1154,10 +1216,8 @@ describe('useAppHandlers', () => {
             const other: AIImage = { ...mockImages[0], id: 'img2' };
             const queryKey = ['images', { scope: 'library' }];
             queryClient.setQueryData(queryKey, { pages: [{ images: [edited, other] }], pageParams: [undefined] });
-            const { result } = renderHook(() => useAppHandlers({ ...props, images: [edited, other] }), {
-                wrapper: ({ children }: { children: React.ReactNode }) =>
-                    React.createElement(QueryClientProvider, { client: queryClient }, children),
-            });
+            dispatchedImages = [edited, other];
+            const { result } = renderHandlers();
 
             await act(async () => result.current.handleUpdatePrompt('img2', 'A dog'));
             await act(async () => result.current.handleRevertMetadata('img1'));

@@ -4,6 +4,8 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GeneratorTool, type AIImage, type AppSettings } from '../../types';
 import { useMaintenanceOps } from '../useMaintenanceOps';
+import { revertMetadata, saveMetadataEdit } from '../../services/metadataEdits';
+import { galleryImageHolder, registerLoadedImages, updateLoadedImage } from '../../utils/loadedImages';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
 const mockAddToast = vi.fn();
@@ -14,6 +16,7 @@ const mockIncrementFacetCacheVersion = vi.fn();
 const mockGetSettingsState = vi.fn();
 const imageRepoMocks = vi.hoisted(() => ({
     getImagesByIds: vi.fn(),
+    revertImageMetadata: vi.fn(),
     refreshFacetCacheForResourcesStrict: vi.fn(),
     removeImagesFromLibrary: vi.fn(),
 }));
@@ -32,6 +35,7 @@ vi.mock('../../services/geminiService', () => ({
 
 vi.mock('../../services/db/imageRepo', () => ({
     getImagesByIds: imageRepoMocks.getImagesByIds,
+    revertImageMetadata: imageRepoMocks.revertImageMetadata,
     refreshFacetCacheForResourcesStrict: imageRepoMocks.refreshFacetCacheForResourcesStrict,
     removeImagesFromLibrary: imageRepoMocks.removeImagesFromLibrary,
     updateImageMetadataFields: (...args: unknown[]) => mockUpdateImageMetadataFields(...args),
@@ -83,8 +87,17 @@ const settings: AppSettings = {
 };
 
 describe('useMaintenanceOps metadata recovery', () => {
+    let loadedImages: AIImage[];
+
     beforeEach(() => {
         vi.clearAllMocks();
+        loadedImages = [image];
+        registerLoadedImages('gallery', {
+            find: (id) => loadedImages.find((loaded) => loaded.id === id),
+            update: (change) => {
+                loadedImages = loadedImages.map(change);
+            },
+        });
         mockImageToAnalysisBase64.mockResolvedValue('data:image/webp;base64,sanitized');
         mockRecoverImageMetadata.mockResolvedValue({ positivePrompt: 'Recovered prompt' });
         mockUpdateImageMetadataFields.mockResolvedValue(undefined);
@@ -106,24 +119,30 @@ describe('useMaintenanceOps metadata recovery', () => {
             pages: [{ images: [image, { ...image, id: 'other' }], totalCount: 2, globalCount: 2 }],
             pageParams: [undefined],
         });
-        const setImages = vi.fn();
+        loadedImages = [image, { ...image, id: 'other' }];
+        const setImages = vi.fn((update: (previous: AIImage[]) => AIImage[]) => {
+            loadedImages = update(loadedImages);
+        });
+        registerLoadedImages(
+            'gallery',
+            galleryImageHolder(queryClient, () => loadedImages, setImages)
+        );
         const wrapper = ({ children }: { children: React.ReactNode }) => (
             <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
         );
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image],
-                    setImages,
+                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
             { wrapper }
         );
 
-        let recoveredImage: AIImage | null = null;
+        let recovered: boolean | undefined;
         await act(async () => {
-            recoveredImage = await result.current.recoverMetadata(image.id, 'generic');
+            recovered = await result.current.recoverMetadata(image.id, 'generic');
         });
 
         expect(mockImageToAnalysisBase64).toHaveBeenCalledWith(image.id);
@@ -139,23 +158,90 @@ describe('useMaintenanceOps metadata recovery', () => {
             positivePrompt: 'Recovered prompt',
         });
 
-        const storeUpdater = setImages.mock.calls[0][0] as (images: AIImage[]) => AIImage[];
-        const updated = storeUpdater([image, { ...image, id: 'other' }]);
-        const updatedImage = updated[0];
-        expect(updatedImage.metadata.positivePrompt).toBe('Recovered prompt');
-        expect(updatedImage.originalMetadata).toBeUndefined();
-        expect(updated[1].id).toBe('other');
+        expect(loadedImages[0].metadata.positivePrompt).toBe('Recovered prompt');
+        expect(loadedImages[0].originalMetadata).toBeUndefined();
+        expect(loadedImages[1]).toEqual({ ...image, id: 'other' });
 
         const cached = queryClient.getQueryData<{
             pages: Array<{ images: AIImage[] }>;
         }>(queryKey);
         expect(cached?.pages[0].images[0].metadata.positivePrompt).toBe('Recovered prompt');
         expect(cached?.pages[0].images[0].originalMetadata).toBeUndefined();
-        expect(mockAddToast).toHaveBeenCalledWith('Metadata recovered successfully!', 'success');
-        expect((recoveredImage as AIImage | null)?.metadata.positivePrompt).toBe('Recovered prompt');
+        expect(mockAddToast.mock.calls).toEqual([['Metadata recovered successfully!', 'success']]);
+        expect(recovered).toBe(true);
+    });
+
+    // The answer can take many seconds, and the viewer stays usable meanwhile (#677).
+    describe('while it waits for the answer', () => {
+        const edited: AIImage = {
+            ...image,
+            notes: 'Old note',
+            metadata: { ...image.metadata, positivePrompt: 'Edited', negativePrompt: 'Edited negative' },
+        };
+        const recoverAfter = async (meanwhile: () => Promise<unknown> | void) => {
+            loadedImages = [edited];
+            let answer: (value: { positivePrompt: string }) => void = () => undefined;
+            mockRecoverImageMetadata.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+            const { result } = renderHook(() => useMaintenanceOps({ setImages: vi.fn(), refreshCollections: vi.fn(), settings }), {
+                wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>,
+            });
+
+            let recovering: Promise<boolean> = Promise.resolve(false);
+            await act(async () => {
+                recovering = result.current.recoverMetadata(image.id, 'generic');
+            });
+            await vi.waitFor(() => expect(mockRecoverImageMetadata).toHaveBeenCalled());
+            await act(async () => void (await meanwhile()));
+            await act(async () => {
+                answer({ positivePrompt: 'Recovered prompt' });
+                await recovering;
+            });
+        };
+
+        it('keeps edits made to other fields', async () => {
+            await recoverAfter(async () => {
+                updateLoadedImage(image.id, (current) => ({ ...current, notes: 'New note', isFavorite: true }));
+                await saveMetadataEdit(loadedImages[0], 'negativePrompt', mockAddToast, {
+                    updates: { negativePrompt: 'New negative' },
+                    sourceFields: ['negativePrompt'],
+                    failedMessage: 'Not saved',
+                });
+            });
+
+            expect(loadedImages[0]).toMatchObject({
+                notes: 'New note',
+                isFavorite: true,
+                metadata: { positivePrompt: 'Recovered prompt', negativePrompt: 'New negative' },
+            });
+        });
+
+        it('keeps a revert, with the recovered prompt on top', async () => {
+            const original = { ...image.metadata, positivePrompt: 'Original', negativePrompt: 'Original negative' };
+            imageRepoMocks.revertImageMetadata.mockResolvedValueOnce(undefined);
+            imageRepoMocks.getImagesByIds.mockResolvedValueOnce([{ ...image, metadata: original, originalMetadata: original }]);
+            await recoverAfter(() => revertMetadata(image.id, mockAddToast));
+
+            expect(loadedImages[0]).toMatchObject({
+                notes: 'Old note',
+                metadata: { positivePrompt: 'Recovered prompt', negativePrompt: 'Original negative' },
+                originalMetadata: original,
+            });
+        });
+
+        it('puts the prompt back when the recovered one cannot be saved', async () => {
+            const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            await recoverAfter(() => {
+                mockUpdateImageMetadataFields.mockRejectedValueOnce(new Error('database is locked'));
+            });
+
+            expect(loadedImages).toEqual([edited]);
+            expect(mockAddToast.mock.calls).toEqual([['AI Prompt Recovery failed. Please try again.', 'error']]);
+            error.mockRestore();
+        });
     });
 
     it('reports an error when the target image is absent from memory and the database', async () => {
+        loadedImages = [];
         const queryClient = new QueryClient();
         const wrapper = ({ children }: { children: React.ReactNode }) => (
             <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -163,7 +249,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [],
                     setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
@@ -180,6 +265,7 @@ describe('useMaintenanceOps metadata recovery', () => {
     });
 
     it('recovers a Maintenance image fetched from the database when it is outside the Gallery query', async () => {
+        loadedImages = [];
         imageRepoMocks.getImagesByIds.mockResolvedValueOnce([image]);
         const queryClient = new QueryClient();
         const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -188,7 +274,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [],
                     setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
@@ -196,14 +281,15 @@ describe('useMaintenanceOps metadata recovery', () => {
             { wrapper }
         );
 
-        let recoveredImage: AIImage | null = null;
+        let recovered: boolean | undefined;
         await act(async () => {
-            recoveredImage = await result.current.recoverMetadata(image.id, 'generic');
+            recovered = await result.current.recoverMetadata(image.id, 'generic');
         });
 
         expect(imageRepoMocks.getImagesByIds).toHaveBeenCalledWith([image.id]);
         expect(mockImageToAnalysisBase64).toHaveBeenCalledWith(image.id);
-        expect((recoveredImage as AIImage | null)?.metadata.positivePrompt).toBe('Recovered prompt');
+        expect(mockUpdateImageMetadataFields).toHaveBeenCalledWith(image.id, { positivePrompt: 'Recovered prompt' });
+        expect(recovered).toBe(true);
     });
 
     it('reports missing API credentials and releases recovery state', async () => {
@@ -216,7 +302,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image],
                     setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
@@ -241,7 +326,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image],
                     setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
@@ -264,7 +348,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image],
                     setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
@@ -272,13 +355,13 @@ describe('useMaintenanceOps metadata recovery', () => {
             { wrapper }
         );
 
-        let recoveredImage: AIImage | null = image;
+        let recovered: boolean | undefined;
         await act(async () => {
-            recoveredImage = await result.current.recoverMetadata(image.id, 'generic');
+            recovered = await result.current.recoverMetadata(image.id, 'generic');
         });
 
         expect(mockAddToast).toHaveBeenCalledWith('AI Prompt Recovery failed. Please try again.', 'error');
-        expect(recoveredImage).toBeNull();
+        expect(recovered).toBe(false);
         expect(result.current.isRecoveringMetadata).toBe(false);
         error.mockRestore();
     });
@@ -289,7 +372,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image],
                     setImages: vi.fn(),
                     refreshCollections,
                     settings,
@@ -319,7 +401,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image, other],
                     setImages,
                     refreshCollections: vi.fn().mockResolvedValue(undefined),
                     settings,
@@ -343,7 +424,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image],
                     setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
@@ -361,7 +441,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    images: [image, other],
                     setImages: vi.fn(),
                     refreshCollections: vi.fn().mockResolvedValue(undefined),
                     settings,
@@ -379,7 +458,7 @@ describe('useMaintenanceOps metadata recovery', () => {
         afterEach(endOwnerSwitchForTest);
 
         const renderOps = () =>
-            renderHook(() => useMaintenanceOps({ images: [image], setImages: vi.fn(), refreshCollections: vi.fn(), settings }), {
+            renderHook(() => useMaintenanceOps({ setImages: vi.fn(), refreshCollections: vi.fn(), settings }), {
                 wrapper: ({ children }: { children: React.ReactNode }) => (
                     <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
                 ),
@@ -400,13 +479,13 @@ describe('useMaintenanceOps metadata recovery', () => {
 
         it('refuses prompt recovery before reading the image or calling Gemini', async () => {
             const { result } = renderOps();
-            let recovered: AIImage | null | undefined;
+            let recovered: boolean | undefined;
 
             await act(async () => {
                 recovered = await result.current.recoverMetadata(image.id, 'generic');
             });
 
-            expect(recovered).toBeNull();
+            expect(recovered).toBe(false);
             expect(mockAddToast).toHaveBeenCalledWith(OWNER_SWITCH_TOAST, 'info');
             expect(mockImageToAnalysisBase64).not.toHaveBeenCalled();
             expect(mockRecoverImageMetadata).not.toHaveBeenCalled();

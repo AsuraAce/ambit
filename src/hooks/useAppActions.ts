@@ -31,7 +31,7 @@ import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuar
 interface AppActionFileOps {
     deleteImages: (ids: string[]) => Promise<boolean>;
     exportImages: (filename: string, ids: Set<string> | string[], destinationFolder: string, onComplete?: () => void) => Promise<void>;
-    recoverMetadata?: (targetId: string, style: RecoveryStyle) => Promise<AIImage | null>;
+    recoverMetadata?: (targetId: string, style: RecoveryStyle) => Promise<boolean>;
 }
 
 interface AppActionModalManager {
@@ -59,11 +59,6 @@ interface UseAppActionsProps {
 
 interface SingleImageActionOptions {
     showToast?: boolean;
-}
-
-interface PendingMetadataRecovery {
-    targetId: string;
-    onRecovered?: (image: AIImage) => void;
 }
 
 /** What a flag write changes: each image's value before it, from the gallery or the opened asset. */
@@ -98,7 +93,7 @@ export const useAppActions = ({
 }: UseAppActionsProps) => {
     const { addToast } = useToast();
     const queryClient = useQueryClient();
-    const pendingMetadataRecoveryRef = React.useRef<PendingMetadataRecovery | null>(null);
+    const pendingRecoveryTargetIdRef = React.useRef<string | null>(null);
 
     // Store access
     const images = useSearchStore((s) => s.images);
@@ -518,7 +513,7 @@ export const useAppActions = ({
         (selectedImageIndex !== null ? viewerImages[selectedImageIndex]?.id : null) ||
         (selectedIds.size > 0 ? Array.from(selectedIds)[0] : null);
 
-    const openMetadataRecovery = (targetId?: string, onRecovered?: (image: AIImage) => void) => {
+    const openMetadataRecovery = (targetId?: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
         const resolvedTargetId = resolveMetadataRecoveryTargetId(targetId);
         if (!resolvedTargetId) {
@@ -533,21 +528,20 @@ export const useAppActions = ({
 
         const currentSettings = useSettingsStore.getState();
         if (!currentSettings.settings.enableAI || !currentSettings.geminiApiKey) {
-            pendingMetadataRecoveryRef.current = null;
+            pendingRecoveryTargetIdRef.current = null;
             modals.setInitialSettingsTab?.('intelligence');
             openModal('settings');
             addToast('Enable AI features and configure a Gemini API key in Settings to use Prompt Recovery.', 'info');
             return;
         }
 
-        pendingMetadataRecoveryRef.current = { targetId: resolvedTargetId, onRecovered };
+        pendingRecoveryTargetIdRef.current = resolvedTargetId;
         openModal('recovery');
     };
 
     const executeMetadataRecovery = async (style: RecoveryStyle) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const pendingRecovery = pendingMetadataRecoveryRef.current;
-        const targetId = pendingRecovery?.targetId ?? resolveMetadataRecoveryTargetId();
+        const targetId = pendingRecoveryTargetIdRef.current ?? resolveMetadataRecoveryTargetId();
         if (!targetId) {
             addToast('Select an image before starting Prompt Recovery.', 'error');
             return;
@@ -555,7 +549,7 @@ export const useAppActions = ({
 
         const currentSettings = useSettingsStore.getState();
         if (!currentSettings.settings.enableAI || !currentSettings.geminiApiKey) {
-            pendingMetadataRecoveryRef.current = null;
+            pendingRecoveryTargetIdRef.current = null;
             closeModal('recovery');
             modals.setInitialSettingsTab?.('intelligence');
             openModal('settings');
@@ -568,12 +562,10 @@ export const useAppActions = ({
             return;
         }
 
-        const recoveredImage = await fileOps.recoverMetadata(targetId, style);
-        if (!recoveredImage) return;
+        if (!(await fileOps.recoverMetadata(targetId, style))) return;
 
-        pendingMetadataRecoveryRef.current = null;
+        pendingRecoveryTargetIdRef.current = null;
         closeModal('recovery');
-        pendingRecovery?.onRecovered?.(recoveredImage);
     };
 
     const handlePinImage = (id: string, newPinned: boolean, options: SingleImageActionOptions = { showToast: true }) => {

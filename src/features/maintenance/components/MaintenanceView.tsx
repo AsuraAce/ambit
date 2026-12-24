@@ -22,6 +22,7 @@ import { useLibraryContext } from '../../../contexts/LibraryContext';
 import { getImagesByIds, getRemovedImagesByIds } from '../../../services/db/imageRepo';
 import { regenerateAllUnoptimized } from '../../../services/thumbnailService';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution } from '../../../bindings';
+import { changeImages, useLoadedImages } from '../../../utils/loadedImages';
 import { isImageMasked } from '../../../utils/maskingUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -52,7 +53,7 @@ interface MaintenanceViewProps {
     onRevertMetadata?: (id: string) => void | Promise<void>;
     onSearch: (term: string) => void;
     onOpenSettings: () => void;
-    onRecoverMetadata?: (targetId: string, onRecovered: (image: AIImage) => void) => void;
+    onRecoverMetadata?: (targetId: string) => void;
     onToggleFavorite?: (id: string) => void;
     onTogglePin?: (id: string, isPinned: boolean) => void;
     onSetCollectionMembership: (imageId: string, collectionId: string, shouldBelong: boolean) => Promise<boolean>;
@@ -117,7 +118,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     const [viewingImageId, setViewingImageId] = useState<string | null>(null);
     const [viewerRevealGrantId, setViewerRevealGrantId] = useState<string | null>(null);
     const [compareImages, setCompareImages] = useState<[AIImage, AIImage] | null>(null);
-    const [recoveredImages, setRecoveredImages] = useState<Map<string, AIImage>>(() => new Map());
     const [removedAction, setRemovedAction] = useState<'restoring' | 'deleting' | null>(null);
     const privacyEnabled = useSettingsStore((state) => state.privacyEnabled);
     const [deleteConfirmationIds, setDeleteConfirmationIds] = useState<string[] | null>(null);
@@ -224,7 +224,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         const image = allPool.find((i) => i.id === viewingImageId) || null;
         if (!image) return null;
         if (image.id === removedViewerId) return removedViewerImage ?? image;
-        return recoveredImages.get(image.id) ?? image;
+        return image;
     }, [
         removedViewerId,
         removedViewerImage,
@@ -236,23 +236,35 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         localDuplicateCandidates,
         localIntermediateImages,
         activeImages,
-        recoveredImages,
     ]);
 
-    const handleRecoveredImage = useCallback((image: AIImage) => {
-        setRecoveredImages((previous) => {
-            const next = new Map(previous);
-            next.set(image.id, image);
-            return next;
-        });
-    }, []);
+    // Removed is left out: its images cannot be edited.
+    const changeListedImages = useCallback(
+        (change: (image: AIImage) => AIImage) => {
+            const changeList = (previous: AIImage[]) => changeImages(previous, change);
+            setFetchedMissingImages(changeList);
+            setLocalMissingImages(changeList);
+            setLocalUntaggedImages(changeList);
+            setLocalUnoptimizedImages(changeList);
+            setLocalDuplicateCandidates(changeList);
+            setLocalIntermediateImages(changeList);
+        },
+        [setLocalDuplicateCandidates, setLocalIntermediateImages, setLocalMissingImages, setLocalUnoptimizedImages, setLocalUntaggedImages]
+    );
+    useLoadedImages('maintenance', {
+        find: (id) =>
+            [missingImages, localUntaggedImages, localUnoptimizedImages, localDuplicateCandidates, localIntermediateImages]
+                .flat()
+                .find((image) => image.id === id),
+        update: changeListedImages,
+    });
 
     const handleSetImageKind = useCallback(
         async (id: string, sourceKindOverride: SourceKind | null) => {
             if (!onSetImageKind) return;
             await onSetImageKind(id, sourceKindOverride);
 
-            const patchImage = (image: AIImage): AIImage => {
+            changeListedImages((image) => {
                 if (image.id !== id) return image;
                 const sourceKind = sourceKindOverride ?? getDetectedSourceKind(image);
                 return {
@@ -261,31 +273,9 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                     sourceKind,
                     displayTimestamp: sourceKind === 'photograph' ? (image.captureWallTimeMs ?? image.timestamp) : image.timestamp,
                 };
-            };
-            const patchImages = (previous: AIImage[]) => previous.map(patchImage);
-
-            setFetchedMissingImages(patchImages);
-            setLocalMissingImages(patchImages);
-            setLocalUntaggedImages(patchImages);
-            setLocalUnoptimizedImages(patchImages);
-            setLocalDuplicateCandidates(patchImages);
-            setLocalIntermediateImages(patchImages);
-            setRecoveredImages((previous) => {
-                const recovered = previous.get(id);
-                if (!recovered) return previous;
-                const next = new Map(previous);
-                next.set(id, patchImage(recovered));
-                return next;
             });
         },
-        [
-            onSetImageKind,
-            setLocalDuplicateCandidates,
-            setLocalIntermediateImages,
-            setLocalMissingImages,
-            setLocalUnoptimizedImages,
-            setLocalUntaggedImages,
-        ]
+        [onSetImageKind, changeListedImages]
     );
 
     // --- Selection Hook ---
@@ -998,9 +988,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                         onUpdateNotes={activeTab === 'trash' ? undefined : onUpdateNotes}
                         onRevertMetadata={activeTab === 'trash' ? undefined : onRevertMetadata}
                         onRecoverMetadata={
-                            activeTab === 'trash' || !onRecoverMetadata
-                                ? undefined
-                                : () => onRecoverMetadata(viewingImageId, handleRecoveredImage)
+                            activeTab === 'trash' || !onRecoverMetadata ? undefined : () => onRecoverMetadata(viewingImageId)
                         }
                         availableTags={availableTags}
                         modelOptions={modelOptions}

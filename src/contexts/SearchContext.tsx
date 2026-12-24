@@ -41,6 +41,7 @@ import {
     revertImageFieldsInQueryCaches,
 } from '../utils/imageQueryCache';
 import { beginImageFieldWrite } from '../utils/imageFieldWrites';
+import { galleryImageHolder, useLoadedImages } from '../utils/loadedImages';
 import { applyOptimisticPinOrder } from '../utils/imageOptimisticUpdates';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useCollectionStore } from '../stores/collectionStore';
@@ -163,6 +164,10 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         // Removed deleted store properties
         clearAllFilters,
     } = useSearchStore();
+    useLoadedImages(
+        'gallery',
+        galleryImageHolder(queryClient, () => useSearchStore.getState().images, setImages)
+    );
 
     const privacyMaskKeywords = React.useMemo(
         () => getPrivacyScopeMaskedKeywords(settings),

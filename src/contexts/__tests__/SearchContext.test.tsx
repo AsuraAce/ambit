@@ -8,6 +8,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { privacyMaskRefreshCoordinator } from '../../utils/privacyMaskRefreshCoordinator';
 import { useInvokeOwnerScopeStore } from '../../stores/invokeOwnerScopeStore';
 import { countPendingImageFieldWritesForTests } from '../../utils/imageFieldWrites';
+import { findLoadedImage, updateLoadedImage } from '../../utils/loadedImages';
 import { ToastContext } from '../ToastContext';
 import { OWNER_SWITCH_TOAST, endOwnerSwitchForTest, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
@@ -45,6 +46,7 @@ const mocks = vi.hoisted(() => ({
     updatePinned: vi.fn(),
     patchImageFlagsInQueryCaches: vi.fn(),
     revertImageFieldsInQueryCaches: vi.fn(),
+    updateImagesQueryCaches: vi.fn(),
     applyOptimisticPinOrder: vi.fn(),
     incrementFacetCacheVersion: vi.fn(),
     incrementScopeCountsVersion: vi.fn(),
@@ -129,6 +131,7 @@ vi.mock('../../utils/imageQueryCache', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../utils/imageQueryCache')>()),
     patchImageFlagsInQueryCaches: mocks.patchImageFlagsInQueryCaches,
     revertImageFieldsInQueryCaches: mocks.revertImageFieldsInQueryCaches,
+    updateImagesQueryCaches: mocks.updateImagesQueryCaches,
 }));
 vi.mock('../../utils/imageOptimisticUpdates', () => ({
     applyOptimisticPinOrder: mocks.applyOptimisticPinOrder,
@@ -1215,6 +1218,28 @@ describe('SearchProvider', () => {
         await act(() => vi.advanceTimersByTimeAsync(500));
         expect(fetchNextPage).toHaveBeenCalledOnce();
         view.unmount();
+    });
+
+    it('changes a loaded image in the gallery list and in its saved pages', () => {
+        const original = image();
+        const other = image({ id: 'image-2' });
+        (mocks.searchState.current as SearchValue).images = [original, other];
+        const view = renderProvider();
+        expect(findLoadedImage(original.id)).toBe(original);
+
+        const setImages = (mocks.searchState.current as SearchValue).setImages as ReturnType<typeof vi.fn>;
+        setImages.mockClear();
+        updateLoadedImage(original.id, (current) => ({ ...current, notes: 'A note' }));
+
+        const changed = [{ ...original, notes: 'A note' }, other];
+        const changeList = setImages.mock.calls[0][0] as (previous: AIImage[]) => AIImage[];
+        expect(changeList([original, other])).toEqual(changed);
+        const [client, changePage] = mocks.updateImagesQueryCaches.mock.calls[0] as [unknown, (image: AIImage) => AIImage];
+        expect(client).toBe(mocks.queryClient);
+        expect([original, other].map(changePage)).toEqual(changed);
+
+        view.unmount();
+        expect(findLoadedImage(original.id)).toBeUndefined();
     });
 
     it('optimistically toggles favorites and pins, including explicit pin values', async () => {

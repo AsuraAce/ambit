@@ -5,6 +5,7 @@ import type { MaintenanceTab } from '../../../hooks/useMaintenanceData';
 import { useLibraryStore } from '../../../stores/libraryStore';
 import { type AIImage, type VideoAsset, GeneratorTool } from '../../../types';
 import type { DeleteRemovedImagesResult } from '../../../bindings';
+import { findLoadedImage, updateLoadedImage } from '../../../utils/loadedImages';
 import { MaintenanceView } from './MaintenanceView';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../../test/ownerSwitch';
 
@@ -1195,14 +1196,7 @@ describe('MaintenanceView', () => {
         const onTogglePin = vi.fn();
         const onViewerOpenChange = vi.fn();
         const onSetCollectionMembership = vi.fn().mockResolvedValue(true);
-        const onRecoverMetadata = vi.fn((id: string, onRecovered: (image: AIImage) => void) => {
-            onRecovered(
-                createImage({
-                    id,
-                    metadata: { ...createImage().metadata, positivePrompt: 'Recovered maintenance prompt' },
-                })
-            );
-        });
+        const onRecoverMetadata = vi.fn();
         renderView({
             onToggleFavorite,
             onTogglePin,
@@ -1232,14 +1226,43 @@ describe('MaintenanceView', () => {
         fireEvent.click(screen.getByText('Viewer Search'));
         fireEvent.click(screen.getByText('Viewer Settings'));
         fireEvent.click(screen.getByText('Recover Viewer Prompt'));
-        expect(onRecoverMetadata).toHaveBeenCalledWith('missing-a', expect.any(Function));
-        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-prompt')).toBe('Recovered maintenance prompt');
+        expect(onRecoverMetadata).toHaveBeenCalledWith('missing-a');
         fireEvent.click(screen.getByText('Close Viewer'));
         expect(screen.queryByTestId('maintenance-viewer')).toBeNull();
         expect(onViewerOpenChange).toHaveBeenLastCalledWith(false);
 
         fireEvent.click(screen.getByText('Range Missing'));
         fireEvent.click(screen.getByText('Clear Missing Selection'));
+    });
+
+    // Maintenance shows its own lists, so a change that reached only the gallery looked as if it had failed (#707).
+    it.each([
+        ['missing', 'localMissingImages', 'setLocalMissingImages', 'Open Missing Viewer', 'image'],
+        ['untagged', 'localUntaggedImages', 'setLocalUntaggedImages', 'Open Untagged Viewer', 'image'],
+        ['thumbnails', 'localUnoptimizedImages', 'setLocalUnoptimizedImages', 'Open Thumbnail Viewer', 'image'],
+        ['duplicates', 'localDuplicateCandidates', 'setLocalDuplicateCandidates', 'Open Duplicate Viewer', 'image'],
+        ['duplicates', 'localDuplicateCandidates', 'setLocalDuplicateCandidates', 'Open Duplicate Viewer', 'video'],
+        ['intermediates', 'localIntermediateImages', 'setLocalIntermediateImages', 'Open Intermediate Viewer', 'image'],
+    ] as const)('shows a changed image of the %s tab in the open viewer (%s, %s, %s, %s)', async (tab, list, setter, open, mediaType) => {
+        const listed = mediaType === 'video' ? createVideo() : createImage();
+        maintenanceDataMock.initializedTabs.add(tab);
+        maintenanceDataMock[list] = [listed];
+        maintenanceDataMock[setter].mockImplementation((update: (previous: AIImage[]) => AIImage[]) => {
+            maintenanceDataMock[list] = update(maintenanceDataMock[list]);
+        });
+        const view = renderView();
+        fireEvent.click(screen.getByText(`Tab ${tab}`));
+        fireEvent.click(await screen.findByText(open));
+        const viewer = () => screen.getByTestId(mediaType === 'video' ? 'maintenance-video-viewer' : 'maintenance-viewer');
+        expect(findLoadedImage(listed.id)).toBe(listed);
+
+        const metadata = { ...listed.metadata, positivePrompt: 'Original prompt' };
+        act(() => updateLoadedImage(listed.id, (current) => ({ ...current, metadata })));
+        view.rerender(<MaintenanceView {...view.props} />);
+        expect(viewer().getAttribute('data-metadata')).toBe(JSON.stringify(metadata));
+
+        view.unmount();
+        expect(findLoadedImage(listed.id)).toBeUndefined();
     });
 
     it('updates the active maintenance viewer cache after correcting and restoring an automatic image kind', async () => {
