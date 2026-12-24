@@ -53,11 +53,16 @@ export const findLoadedImage = (id: string): AIImage | undefined => {
 };
 
 /**
- * Changes one image in every open view. Return only the changed fields on top of the given image: each
+ * Changes images in every open view. Return only the changed fields on top of the given image: each
  * view passes its own copy, and another action may have changed the other fields meanwhile.
  */
+export const updateLoadedImages = (change: ImageChange): void => {
+    holders.forEach((holder) => holder.update(change));
+};
+
+/** `updateLoadedImages` for one image. */
 export const updateLoadedImage = (id: string, change: ImageChange): void => {
-    holders.forEach((holder) => holder.update((image) => (image.id === id ? change(image) : image)));
+    updateLoadedImages((image) => (image.id === id ? change(image) : image));
 };
 
 /** Applies `change` to a list; returns the same list when no image in it changed. */

@@ -156,7 +156,7 @@ export const patchImageFlagsInQueryCaches = (
  */
 export type ImageFieldReverts = ReadonlyMap<string, Partial<AIImage>>;
 
-const revertImageFields = (image: AIImage, reverts: ImageFieldReverts): AIImage => {
+export const revertImageFields = (image: AIImage, reverts: ImageFieldReverts): AIImage => {
     const patch = reverts.get(image.id);
     return patch ? { ...image, ...patch } : image;
 };

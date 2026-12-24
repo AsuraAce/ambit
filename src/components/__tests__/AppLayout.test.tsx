@@ -14,7 +14,6 @@ const searchState = vi.hoisted(() => ({
         imageCountsFailed: false,
         isFiltering: false,
         clearAllFilters: vi.fn(),
-        toggleFavorite: vi.fn(),
         hasMoreImages: true,
         isLoadingMore: false,
         loadMoreImages: vi.fn(),
@@ -171,7 +170,6 @@ describe('AppLayout', () => {
             imageCountsFailed: false,
             isFiltering: false,
             clearAllFilters: vi.fn(),
-            toggleFavorite: vi.fn(),
             hasMoreImages: true,
             isLoadingMore: false,
             loadMoreImages: vi.fn(),
@@ -817,7 +815,7 @@ describe('AppLayout', () => {
         item.onTogglePin({} as React.MouseEvent, 'missing');
         item.onContextMenu({ clientX: 7, clientY: 9 }, 'regular');
         expect(handleImageClick).toHaveBeenCalledWith(expect.anything(), 'regular', 1, defaultProps.setSelectedImageIndex, true);
-        expect(searchState.value.toggleFavorite).toHaveBeenCalledWith('regular');
+        expect(defaultProps.toggleFavorite).toHaveBeenCalledWith('regular');
         expect(handlePinImage).toHaveBeenCalledWith('regular', true);
         expect(setContextMenu).toHaveBeenCalledWith({ x: 7, y: 9, imageId: 'regular' });
 
@@ -874,7 +872,8 @@ describe('AppLayout', () => {
         expect(setViewingImageId).toHaveBeenCalledWith('image-1');
         expect(handleUpdateNotes).toHaveBeenCalledWith('image-1', 'note');
         expect(openMetadataRecovery).toHaveBeenCalledWith('image-1');
-        expect(searchState.value.toggleFavorite).toHaveBeenCalledWith('image-1');
+        // The gallery's own favorite action ignores an image only Maintenance holds (#711).
+        expect(defaultProps.toggleFavorite).toHaveBeenCalledWith('image-1');
     });
 
     it('wires timeline and pinned-shelf image interactions', () => {
@@ -903,7 +902,7 @@ describe('AppLayout', () => {
         shelf.onToggleFavorite({} as React.MouseEvent, 'pinned');
         shelf.onContextMenu({ clientX: 2, clientY: 3 }, 'pinned');
         expect(handleImageClick).toHaveBeenCalled();
-        expect(searchState.value.toggleFavorite).toHaveBeenCalledWith('pinned');
+        expect(defaultProps.toggleFavorite).toHaveBeenCalledWith('pinned');
         expect(setContextMenu).toHaveBeenCalledWith({ x: 2, y: 3, imageId: 'pinned' });
         gridView.unmount();
 

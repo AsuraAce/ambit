@@ -187,7 +187,6 @@ export default function App() {
         privacyExposureBlocked,
         imagesFailed,
         isLibraryReady,
-        toggleFavorite,
         clearAllFilters,
         recentSearches: _recentSearches,
         setRecentSearches,
@@ -262,15 +261,9 @@ export default function App() {
         [directViewerImage, viewerSessionImages]
     );
     useLoadedImages('viewer', viewerImageHolder);
-    // For the favorite, pin and delete actions, which do not go through updateLoadedImage yet (#711).
+    // For deletes, which do not go through the loaded images yet (#711).
     const activeImageState = React.useMemo<ActiveImageStateAdapter>(
         () => ({
-            getImage: (imageId) => images.find((image) => image.id === imageId) ?? viewerImageHolder.find(imageId),
-            updateImage: (imageId, updater) => {
-                const change = (image: AIImage) => (image.id === imageId ? updater(image) : image);
-                setImages((previous) => changeImages(previous, change));
-                viewerImageHolder.update(change);
-            },
             removeImage: (imageId) => {
                 setDirectViewerImage((previous) => (previous?.id === imageId ? null : previous));
                 if (viewingImageIdRef.current === imageId) {
@@ -281,7 +274,7 @@ export default function App() {
                 }
             },
         }),
-        [images, setImages, viewerImageHolder, setSelectedImageIndex, setViewingImageId]
+        [setSelectedImageIndex, setViewingImageId]
     );
     // const images = useSearchStore(s => s.images);
     // const setImages = useSearchStore(s => s.setImages);
@@ -1184,7 +1177,7 @@ export default function App() {
                         isViewerOpen={displayedViewerImage !== null}
                         onSetImageKind={(id, sourceKindOverride) => actions.handleSetImageSourceKind([id], sourceKindOverride)}
 
-                        toggleFavorite={toggleFavorite}
+                        toggleFavorite={actions.toggleFavorite}
                         actions={actions}
                         availableTags={libraryPresentation.availableTags}
                         selectedIds={selectedIds}
@@ -1315,7 +1308,7 @@ export default function App() {
                 }}
                 collections={collections}
                 smartCollections={smartCollections}
-                toggleFavorite={toggleFavorite}
+                toggleFavorite={actions.toggleFavorite}
                 togglePin={actions.handlePinImage}
                 settings={settings}
                 filters={filters}

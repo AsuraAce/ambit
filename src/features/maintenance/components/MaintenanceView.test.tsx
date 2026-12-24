@@ -368,9 +368,6 @@ vi.mock('../../../features/viewer/components/ImageViewer', () => ({
             data-original-chunks={JSON.stringify(image.originalChunks)}
             data-editable={String(Boolean(onUpdatePrompt))}
             data-kind-editable={String(Boolean(onSetImageKind))}
-            data-source-kind={image.sourceKind ?? ''}
-            data-source-kind-override={image.sourceKindOverride ?? ''}
-            data-display-timestamp={image.displayTimestamp ?? ''}
             data-shortcuts-blocked={String(isShortcutBlocked)}
         >
             {onDelete && <button onClick={onDelete}>Viewer Cleanup</button>}
@@ -446,7 +443,7 @@ vi.mock('../../../features/viewer/components/CompareModal', () => ({
         onToggleFavorite: (id: string) => void;
         onTogglePin?: (id: string, pinned: boolean) => void;
     }) => (
-        <div data-testid="compare-modal">
+        <div data-testid="compare-modal" data-pinned={`${!!imageA.isPinned},${!!imageB.isPinned}`}>
             <button onClick={onClose}>Close Compare</button>
             <button onClick={() => onToggleFavorite(imageA.id)}>Favorite Compare</button>
             {onTogglePin && <button onClick={() => onTogglePin(imageA.id, true)}>Pin Compare</button>}
@@ -1185,6 +1182,13 @@ describe('MaintenanceView', () => {
         expect(onToggleFavorite).toHaveBeenCalledWith('duplicate-a');
         expect(onTogglePin).toHaveBeenCalledWith('duplicate-a', true);
         expect(onTogglePin).toHaveBeenCalledWith('duplicate-b', true);
+        const pinnedInCompare = () => screen.getByTestId('compare-modal').getAttribute('data-pinned');
+        expect(pinnedInCompare()).toBe('false,false');
+        act(() => updateLoadedImage('duplicate-b', (image) => ({ ...image, isPinned: true })));
+        expect(pinnedInCompare()).toBe('false,true');
+        // The comparison must take back a pin that could not be saved, not only show the click.
+        act(() => updateLoadedImage('duplicate-b', (image) => ({ ...image, isPinned: false })));
+        expect(pinnedInCompare()).toBe('false,false');
         fireEvent.click(screen.getByText('Close Compare'));
         expect(screen.queryByTestId('compare-modal')).toBeNull();
         expect(onViewerOpenChange).toHaveBeenLastCalledWith(false);
@@ -1265,35 +1269,18 @@ describe('MaintenanceView', () => {
         expect(findLoadedImage(listed.id)).toBeUndefined();
     });
 
-    it('updates the active maintenance viewer cache after correcting and restoring an automatic image kind', async () => {
-        maintenanceDataMock.localMissingImages = [
-            createImage({
-                id: 'photo-missing',
-                detectedSourceKind: 'photograph',
-                sourceKind: 'photograph',
-                captureWallTimeMs: 456_789,
-                displayTimestamp: 1,
-            }),
-        ];
+    // useAppActions changes the listed copy; its tests cover what a new kind changes.
+    it('passes image kind changes from the maintenance viewer on', () => {
+        maintenanceDataMock.localMissingImages = [createImage({ id: 'photo-missing' })];
         const onSetImageKind = vi.fn().mockResolvedValue(undefined);
-        const view = renderView({ onSetImageKind });
+        renderView({ onSetImageKind });
 
         fireEvent.click(screen.getByText('Open Missing Viewer'));
         expect(screen.getByTestId('maintenance-viewer').getAttribute('data-kind-editable')).toBe('true');
-
         fireEvent.click(screen.getByText('Set Viewer Other'));
-        await waitFor(() => expect(onSetImageKind).toHaveBeenCalledWith('photo-missing', 'other'));
-        view.rerender(<MaintenanceView {...view.props} />);
-        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-source-kind')).toBe('other');
-        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-source-kind-override')).toBe('other');
-        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-display-timestamp')).toBe('1');
-
+        expect(onSetImageKind).toHaveBeenLastCalledWith('photo-missing', 'other');
         fireEvent.click(screen.getByText('Set Viewer Automatic'));
-        await waitFor(() => expect(onSetImageKind).toHaveBeenLastCalledWith('photo-missing', null));
-        view.rerender(<MaintenanceView {...view.props} />);
-        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-source-kind')).toBe('photograph');
-        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-source-kind-override')).toBe('');
-        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-display-timestamp')).toBe('456789');
+        expect(onSetImageKind).toHaveBeenLastCalledWith('photo-missing', null);
     });
 
     it('does not expose source-kind editing for Removed viewer records', async () => {
