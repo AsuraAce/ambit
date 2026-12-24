@@ -78,6 +78,18 @@ describe('ConfirmDialog', () => {
         expect(onCancel).toHaveBeenCalledOnce();
     });
 
+    it('keeps the Escape that closes it from the viewer behind it', () => {
+        // The image and video viewers listen on the window, and close on Escape once no modal is open.
+        const viewerKeyDown = vi.fn();
+        window.addEventListener('keydown', viewerKeyDown);
+        render(<ConfirmDialog isOpen title="Delete item?" message="Confirm deletion." onConfirm={vi.fn()} onCancel={vi.fn()} />);
+
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Close Dialog' }), { key: 'Escape' });
+        window.removeEventListener('keydown', viewerKeyDown);
+
+        expect(viewerKeyDown).not.toHaveBeenCalled();
+    });
+
     it('blocks dismissal and destructive controls while loading', () => {
         const onCancel = vi.fn();
         render(<ConfirmDialog isOpen isLoading title="Delete item?" message="Confirm deletion." onConfirm={vi.fn()} onCancel={onCancel} />);

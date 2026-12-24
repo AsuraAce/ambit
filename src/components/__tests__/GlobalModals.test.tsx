@@ -105,6 +105,7 @@ const setup = (overrides: Partial<React.ComponentProps<typeof GlobalModals>> = {
         onSettingsSave: vi.fn(),
         onExportConfirm: vi.fn(),
         onDeleteConfirm: vi.fn(),
+        onDeleteCancel: vi.fn(),
         onDeleteCollectionConfirm: vi.fn(),
         onRecoverMetadata: vi.fn(),
         onCollectionAction: vi.fn(),
@@ -210,7 +211,16 @@ describe('GlobalModals', () => {
         (captures.confirms[1].onCancel as () => void)();
         expect(props.onDeleteConfirm).toHaveBeenCalledOnce();
         expect(props.onDeleteCollectionConfirm).toHaveBeenCalledOnce();
-        expect(props.setModals).toHaveBeenCalledTimes(2);
+        // Its own handler, which also forgets the viewer's image (#722).
+        expect(props.onDeleteCancel).toHaveBeenCalledOnce();
+        expect(props.setModals).toHaveBeenCalledOnce();
+    });
+
+    it('asks before removing above an open viewer and the activity dock over it', () => {
+        setup();
+        const layer = captures.confirms[0].zIndex as number;
+        // z-[100] in ImageViewer and VideoViewer, z-[110] in ActivityDock: below them, a click on Confirm hits the viewer (#723).
+        expect(layer).toBeGreaterThan(110);
     });
 
     it('keeps image removal busy until completion and blocks duplicate confirmation', async () => {

@@ -71,6 +71,7 @@ type AppLayoutProbe = {
 type GlobalModalsProbe = {
     filteredImages: AIImage[];
     onExportConfirm: (name: string, folder: string) => void;
+    onDeleteCancel: () => void;
     onDeleteCollectionConfirm: () => void;
     onCollectionAction: (ids: string[], targetId: string, mode: 'add' | 'move', sourceId?: string) => Promise<void>;
     collectionActionIds: string[] | null;
@@ -1823,6 +1824,8 @@ describe('App orchestration', () => {
         act(() => layout.setExportIds(new Set(['one'])));
         requireProbe(captured.globalModals, 'GlobalModals').onExportConfirm('export', 'C:/out');
         expect(mocks.handleExportConfirm).toHaveBeenCalledWith('export', 'C:/out', new Set(['one']));
+        requireProbe(captured.globalModals, 'GlobalModals').onDeleteCancel();
+        expect(mocks.modals.closeModal).toHaveBeenCalledWith('deleteConfirm');
         requireProbe(captured.globalModals, 'GlobalModals').onDeleteCollectionConfirm();
         expect(mocks.deleteCollection).toHaveBeenCalledWith('collection-a');
         requireProbe(captured.globalModals, 'GlobalModals').onCloseExport();

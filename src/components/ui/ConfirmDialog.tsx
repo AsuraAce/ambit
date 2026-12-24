@@ -52,6 +52,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape' && !isLoading) {
                 event.preventDefault();
+                // The dialog is gone before the key reaches the window, where it would also close the viewer behind it.
+                event.stopPropagation();
                 onCancel();
             }
         };

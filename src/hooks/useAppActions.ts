@@ -226,8 +226,8 @@ export const useAppActions = ({
     const requestDeleteForId = React.useCallback(
         (id: string) => {
             if (refuseWriteDuringOwnerSwitch(addToast)) return;
-            setPendingViewerDeleteId(id);
             if (settings.confirmDelete) {
+                setPendingViewerDeleteId(id);
                 openModal('deleteConfirm');
                 return;
             }
