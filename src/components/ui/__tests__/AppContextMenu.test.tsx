@@ -4,7 +4,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { createDefaultAppSettings } from '../../../constants/defaultSettings';
 import type { useAppActions } from '../../../hooks/useAppActions';
 import type { useCollectionOperations } from '../../../hooks/useCollectionOperations';
-import type { useModalManager } from '../../../hooks/useModalManager';
 import { AIImage, AppSettings, Collection, ContextMenuState, FilterState, GeneratorTool, ImageMetadata } from '../../../types';
 import { AppContextMenu } from '../AppContextMenu';
 
@@ -176,13 +175,8 @@ const collectionOperationMocks = {
     resetCollectionThumbnail: vi.fn(),
 };
 
-const modalMocks = {
-    setAddToCollectionMode: vi.fn(),
-    setSourceCollectionId: vi.fn(),
-    openModal: vi.fn(),
-};
-
 const onClose = vi.fn();
+const onAddToCollection = vi.fn();
 const onMoveToCollection = vi.fn();
 const onSetIntermediate = vi.fn();
 const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
@@ -210,9 +204,9 @@ const renderMenu = ({
             actions={actionMocks as unknown as ReturnType<typeof useAppActions>}
             fileOps={{}}
             colOps={collectionOperationMocks as unknown as ReturnType<typeof useCollectionOperations>}
+            onAddToCollection={onAddToCollection}
             onMoveToCollection={onMoveToCollection}
             onSetIntermediate={onSetIntermediate}
-            modals={modalMocks as unknown as ReturnType<typeof useModalManager>}
             filters={filters}
         />
     );
@@ -419,9 +413,7 @@ describe('AppContextMenu', () => {
         await menu.onToggleIntermediate?.();
         menu.onDelete();
 
-        expect(modalMocks.setAddToCollectionMode).toHaveBeenCalledWith('add');
-        expect(modalMocks.setSourceCollectionId).toHaveBeenCalledWith(null);
-        expect(modalMocks.openModal).toHaveBeenCalledWith('addToCollection');
+        expect(onAddToCollection).toHaveBeenCalledOnce();
         expect(onMoveToCollection).toHaveBeenCalledOnce();
         expect(collectionOperationMocks.removeImagesFromCollection).toHaveBeenCalledWith(['C:/library/image.png'], 'collection-1');
         expect(actionMocks.toggleFavorite).toHaveBeenCalledWith('C:/library/image.png');
@@ -497,9 +489,9 @@ describe('AppContextMenu', () => {
                 actions={actionMocks as unknown as ReturnType<typeof useAppActions>}
                 fileOps={{}}
                 colOps={collectionOperationMocks as unknown as ReturnType<typeof useCollectionOperations>}
+                onAddToCollection={onAddToCollection}
                 onMoveToCollection={onMoveToCollection}
                 onSetIntermediate={onSetIntermediate}
-                modals={modalMocks as unknown as ReturnType<typeof useModalManager>}
                 filters={createFilters()}
             />
         );
