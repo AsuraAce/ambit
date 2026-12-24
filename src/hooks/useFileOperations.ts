@@ -5,7 +5,6 @@ import { useImportOps } from './useImportOps';
 import { useExportOps } from './useExportOps';
 import { useThumbnailOps } from './useThumbnailOps';
 import { useMaintenanceOps } from './useMaintenanceOps';
-import type { ActiveImageStateAdapter } from './activeImageState';
 
 interface UseFileOperationsProps {
     images: AIImage[];
@@ -13,7 +12,6 @@ interface UseFileOperationsProps {
     refreshCollections: () => Promise<void>;
     refreshCollectionThumbnails: () => Promise<void>;
     settings: AppSettings;
-    activeImageState?: ActiveImageStateAdapter;
 }
 
 export const useFileOperations = ({
@@ -22,7 +20,6 @@ export const useFileOperations = ({
     refreshCollections,
     refreshCollectionThumbnails,
     settings,
-    activeImageState,
 }: UseFileOperationsProps) => {
     const { isImporting, isRegeneratingThumbnails } = useLibraryStore();
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -42,13 +39,7 @@ export const useFileOperations = ({
         refreshCollectionThumbnails,
     });
 
-    const maintenanceOps = useMaintenanceOps({
-        images,
-        setImages,
-        refreshCollections,
-        settings,
-        activeImageState,
-    });
+    const maintenanceOps = useMaintenanceOps({ setImages, refreshCollections, settings });
 
     return {
         // State

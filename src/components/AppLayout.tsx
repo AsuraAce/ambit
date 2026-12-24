@@ -583,8 +583,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                                 modals.setInitialSettingsTab('intelligence');
                                                 modals.openModal('settings');
                                             }}
-                                            onRecoverMetadata={(targetId, onRecovered) => {
-                                                actions.openMetadataRecovery(targetId, onRecovered);
+                                            onRecoverMetadata={(targetId) => {
+                                                actions.openMetadataRecovery(targetId);
                                             }}
                                             onToggleFavorite={(id) => toggleFavorite(id)}
                                             onTogglePin={actions.handlePinImage}

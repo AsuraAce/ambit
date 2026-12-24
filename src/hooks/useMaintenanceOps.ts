@@ -6,27 +6,23 @@ import { useToast } from './useToast';
 import { imageToAnalysisBase64 } from '../services/imageService';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import {
-    getImagesByIds,
-    refreshFacetCacheForResourcesStrict,
-    removeImagesFromLibrary,
-    updateImageMetadataFields,
-} from '../services/db/imageRepo';
-import { removeImagesFromQueryCaches, updateImagesQueryCaches } from '../utils/imageQueryCache';
+import { getImagesByIds, refreshFacetCacheForResourcesStrict, removeImagesFromLibrary } from '../services/db/imageRepo';
+import { saveMetadataEdit } from '../services/metadataEdits';
+import { removeImagesFromQueryCaches } from '../utils/imageQueryCache';
+import { findLoadedImage } from '../utils/loadedImages';
 import { getEffectiveAiModel, getEffectiveAiThinkingMode, getEffectiveSystemPrompts } from '../utils/settingsUtils';
-import type { ActiveImageStateAdapter } from './activeImageState';
 import { invalidateInvokeReferenceQueries } from '../services/db/invokeReferenceRepo';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
 
+const RECOVERY_FAILED_MESSAGE = 'AI Prompt Recovery failed. Please try again.';
+
 interface UseMaintenanceOpsProps {
-    images: AIImage[];
     setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     refreshCollections: () => Promise<void>;
     settings: AppSettings;
-    activeImageState?: ActiveImageStateAdapter;
 }
 
-export const useMaintenanceOps = ({ images, setImages, refreshCollections, settings, activeImageState }: UseMaintenanceOpsProps) => {
+export const useMaintenanceOps = ({ setImages, refreshCollections, settings }: UseMaintenanceOpsProps) => {
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const [isRecoveringMetadata, setIsRecoveringMetadata] = useState(false);
@@ -91,15 +87,14 @@ export const useMaintenanceOps = ({ images, setImages, refreshCollections, setti
     );
 
     const recoverMetadata = useCallback(
-        async (targetId: string, style: RecoveryStyle): Promise<AIImage | null> => {
-            if (refuseWriteDuringOwnerSwitch(addToast)) return null;
+        async (targetId: string, style: RecoveryStyle): Promise<boolean> => {
+            if (refuseWriteDuringOwnerSwitch(addToast)) return false;
             setIsRecoveringMetadata(true);
             try {
-                const img =
-                    activeImageState?.getImage(targetId) ?? images.find((i) => i.id === targetId) ?? (await getImagesByIds([targetId]))[0];
+                const img = findLoadedImage(targetId) ?? (await getImagesByIds([targetId]))[0];
                 if (!img) {
                     addToast('Prompt Recovery could not find this image in the library.', 'error');
-                    return null;
+                    return false;
                 }
 
                 const base64 = await imageToAnalysisBase64(img.id);
@@ -115,36 +110,23 @@ export const useMaintenanceOps = ({ images, setImages, refreshCollections, setti
                     effectiveSystemPrompts,
                     effectiveAiThinkingMode
                 );
-                const recoveredPrompt = recoveredMeta.positivePrompt ?? '';
-
-                const updatedImg = {
-                    ...img,
-                    metadata: {
-                        ...img.metadata,
-                        positivePrompt: recoveredPrompt,
-                    },
-                    originalMetadata: img.originalMetadata,
-                };
-
-                await updateImageMetadataFields(img.id, { positivePrompt: recoveredPrompt });
-                if (activeImageState) {
-                    activeImageState.updateImage(img.id, () => updatedImg);
-                } else {
-                    setImages((prev) => prev.map((pImg) => (pImg.id === img.id ? updatedImg : pImg)));
-                }
-                updateImagesQueryCaches(queryClient, (cachedImage) => (cachedImage.id === img.id ? updatedImg : cachedImage));
-
-                addToast('Metadata recovered successfully!', 'success');
-                return updatedImg;
+                // The image may have been edited or reverted during the wait, so start from what is shown now (#677).
+                return await saveMetadataEdit(findLoadedImage(img.id) ?? img, 'positivePrompt', addToast, {
+                    updates: { positivePrompt: recoveredMeta.positivePrompt ?? '' },
+                    sourceFields: ['positivePrompt'],
+                    keepsOriginal: false,
+                    savedMessage: 'Metadata recovered successfully!',
+                    failedMessage: RECOVERY_FAILED_MESSAGE,
+                });
             } catch (e) {
                 console.error(e);
-                addToast('AI Prompt Recovery failed. Please try again.', 'error');
-                return null;
+                addToast(RECOVERY_FAILED_MESSAGE, 'error');
+                return false;
             } finally {
                 setIsRecoveringMetadata(false);
             }
         },
-        [images, effectiveAiModel, effectiveAiThinkingMode, effectiveSystemPrompts, setImages, addToast, queryClient, activeImageState]
+        [effectiveAiModel, effectiveAiThinkingMode, effectiveSystemPrompts, addToast]
     );
 
     return {

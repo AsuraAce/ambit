@@ -1,84 +1,35 @@
-import { useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AIImage, GeneratorTool, type ImageMetadata, type VideoGenerationMode, type VideoMetadataField } from '../types';
+import { AIImage, GeneratorTool, type VideoGenerationMode } from '../types';
 import { useToast } from './useToast';
 import {
     deleteRemovedImagesFromDisk,
-    getImagesByIds,
     rebuildFacetCache,
     rebuildFacetCacheIncremental,
     refreshFacetCacheForResourcesStrict,
     removeImagesFromLibrary,
     restoreRemovedImages,
-    revertImageMetadata,
     toggleImageIntermediate,
-    updateImageMetadataFields,
     updateImageNotesCol,
 } from '../services/db/imageRepo';
+import { revertMetadata, saveMetadataEdit } from '../services/metadataEdits';
 import { useCollectionStore } from '../stores/collectionStore';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useSearchStore } from '../stores/searchStore';
 import { removeImagesFromQueryCaches, updateImagesQueryCaches } from '../utils/imageQueryCache';
-import { beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
-import type { ActiveImageStateAdapter } from './activeImageState';
+import { beginImageFieldWrite } from '../utils/imageFieldWrites';
+import { findLoadedImage, updateLoadedImage } from '../utils/loadedImages';
 import { invalidateInvokeReferenceQueries } from '../services/db/invokeReferenceRepo';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution, ExactDuplicateResolutionResult } from '../bindings';
 import { assertNoOwnerSwitchPending, refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
 
 interface UseAppHandlersProps {
-    images: AIImage[];
     setImages: (update: AIImage[] | ((prev: AIImage[]) => AIImage[])) => void;
     // WatcherContext's refresh catches and logs its own failures, so call sites fire and forget.
     refreshMaintenanceCounts: () => Promise<void>;
     refreshHiddenAvailability: () => Promise<void>;
-    activeImageState?: ActiveImageStateAdapter;
 }
 
-interface MetadataEdit {
-    updates: Partial<ImageMetadata>;
-    /** The fields marked as set by the user. */
-    sourceFields: VideoMetadataField[];
-    /** Names the field in the message about a failed save. */
-    label: string;
-    /** Whether the edit keeps the metadata it started from for "Revert to original". */
-    keepsOriginal?: boolean;
-}
-
-/** The metadata edits and reverts of one image that are still running. */
-interface MetadataWrites {
-    running: number;
-    /** Counts every write started, so a read can tell that a newer one overtook it. */
-    started: number;
-    /** A revert landed and the image has not been read back since. */
-    reverted: boolean;
-}
-
-// An undefined value removes its key: the viewers let a key on the gallery row, even an undefined one,
-// hide the value in the full record.
-const patchKeys = <T extends object>(target: T | undefined, patch: Partial<T>): T => {
-    const patched = { ...target, ...patch } as T;
-    for (const key of Object.keys(patch) as (keyof T)[]) {
-        if (patch[key] === undefined) Reflect.deleteProperty(patched, key);
-    }
-    return patched;
-};
-
-const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AIImage => {
-    const metadata = patchKeys(image.metadata, value.metadata);
-    if (Object.keys(value.fieldSources).length > 0) {
-        metadata.fieldSources = patchKeys(metadata.fieldSources, value.fieldSources);
-        if (Object.keys(metadata.fieldSources).length === 0) delete metadata.fieldSources;
-    }
-    return { ...image, metadata };
-};
-
-export const useAppHandlers = ({
-    images,
-    setImages,
-    refreshMaintenanceCounts,
-    refreshHiddenAvailability,
-    activeImageState,
-}: UseAppHandlersProps) => {
+export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHiddenAvailability }: UseAppHandlersProps) => {
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const incrementFacetCacheVersion = useLibraryStore((state) => state.incrementFacetCacheVersion);
@@ -90,18 +41,6 @@ export const useAppHandlers = ({
             .then(() => incrementFacetCacheVersion())
             .catch((error) => console.error('Failed to refresh facet cache', error));
     };
-    const getImage = (id: string) => activeImageState?.getImage(id) ?? images.find((image) => image.id === id);
-    const updateImage = (id: string, updater: (image: AIImage) => AIImage) => {
-        const update = (image: AIImage) => (image.id === id ? updater(image) : image);
-        if (activeImageState) {
-            activeImageState.updateImage(id, updater);
-        } else {
-            setImages((prev) => prev.map(update));
-        }
-        // The gallery takes its rows from these caches again whenever one changes, so a change
-        // missing here would disappear from it (#672).
-        updateImagesQueryCaches(queryClient, update);
-    };
 
     const refreshFacet = (facet: 'checkpoints' | 'tools') => {
         rebuildFacetCacheIncremental(facet)
@@ -109,139 +48,43 @@ export const useAppHandlers = ({
             .catch((error) => console.error('Failed to refresh facet cache', error));
     };
 
-    const metadataWritesRef = useRef(new Map<string, MetadataWrites>());
-
-    const runMetadataWrite = async (id: string, write: () => Promise<void>, isRevert = false): Promise<void> => {
-        const writes = metadataWritesRef.current.get(id) ?? { running: 0, started: 0, reverted: false };
-        metadataWritesRef.current.set(id, writes);
-        writes.running += 1;
-        writes.started += 1;
-        try {
-            await write();
-            if (isRevert) writes.reverted = true;
-        } finally {
-            writes.running -= 1;
-            if (writes.running === 0 && !writes.reverted) metadataWritesRef.current.delete(id);
-        }
-    };
-
-    // A revert replaces every metadata field, so the screen cannot tell what an edit that overlapped it left
-    // behind. The last of them to end reads the image back instead (#672). Returns false if that read failed.
-    const showRevertedImage = async (id: string): Promise<boolean> => {
-        const writes = metadataWritesRef.current.get(id);
-        if (!writes?.reverted || writes.running > 0) return true;
-
-        const { started } = writes;
-        const revertedImage = await getImagesByIds([id]).then(
-            ([image]) => image,
-            (error) => {
-                console.error('[Metadata] Failed to read the reverted image', error);
-                return undefined;
-            }
-        );
-        if (writes.started !== started) return true;
-        metadataWritesRef.current.delete(id);
-        if (!revertedImage) {
-            addToast('Metadata reverted, but the image could not be refreshed.', 'warning');
-            return false;
-        }
-
-        // The revert leaves these fields alone, and a change to them may still be on its way to the database.
-        updateImage(id, (current) => ({
-            ...revertedImage,
-            stack: current.stack,
-            isFavorite: current.isFavorite,
-            isPinned: current.isPinned,
-            userMasked: current.userMasked,
-            notes: current.notes,
-        }));
-        return true;
-    };
-
-    // Shows a metadata edit at once and saves it. A failed save puts back only what this edit changed (#498).
-    const saveMetadataEdit = async (img: AIImage, field: MetadataEditField, edit: MetadataEdit): Promise<boolean> => {
-        const { updates, sourceFields, label, keepsOriginal = true } = edit;
-        const { id, metadata } = img;
-        const next: MetadataEditValue = {
-            metadata: updates,
-            fieldSources: Object.fromEntries(sourceFields.map((key) => [key, 'user_override'])),
-        };
-        const previous: MetadataEditValue = {
-            metadata: Object.fromEntries(Object.keys(updates).map((key) => [key, metadata[key as keyof ImageMetadata]])),
-            fieldSources: Object.fromEntries(sourceFields.map((key) => [key, metadata.fieldSources?.[key]])),
-        };
-        const originalMetadata = img.originalMetadata || { ...metadata };
-
-        updateImage(id, (current) => ({
-            ...applyMetadataEdit(current, next),
-            ...(keepsOriginal ? { originalMetadata: current.originalMetadata || originalMetadata } : {}),
-        }));
-        // Recorded after the optimistic update, so a throw there leaves no unsettled write behind.
-        const write = beginImageFieldWrite(field, [{ id, previous, next }]);
-        const originalWrite = beginImageFieldWrite(
-            'originalMetadata',
-            keepsOriginal ? [{ id, previous: img.originalMetadata, next: originalMetadata }] : []
-        );
-        try {
-            await runMetadataWrite(id, () => updateImageMetadataFields(id, { ...updates }));
-        } catch (error) {
-            console.error(`[Metadata] Failed to save the ${label}`, error);
-            const revert = write.settle([id]).get(id);
-            const originalRevert = originalWrite.settle([id]).get(id);
-            if (revert || originalRevert) {
-                updateImage(id, (current) => ({
-                    ...(revert ? applyMetadataEdit(current, revert[field]) : current),
-                    ...originalRevert,
-                }));
-            }
-            addToast(`Failed to save the ${label}`, 'error');
-            await showRevertedImage(id);
-            return false;
-        }
-        write.settle();
-        originalWrite.settle();
-        addToast('Updated', 'success');
-        await showRevertedImage(id);
-        return true;
-    };
-
     const handleUpdatePrompt = async (id: string, prompt: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = getImage(id);
+        const img = findLoadedImage(id);
         if (!img) return;
         if ((img.metadata.positivePrompt ?? '') === prompt) return;
 
-        await saveMetadataEdit(img, 'positivePrompt', {
+        await saveMetadataEdit(img, 'positivePrompt', addToast, {
             updates: { positivePrompt: prompt },
             sourceFields: ['positivePrompt'],
-            label: 'prompt',
+            failedMessage: 'Failed to save the prompt',
         });
     };
 
     const handleUpdateNegativePrompt = async (id: string, negativePrompt: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = getImage(id);
+        const img = findLoadedImage(id);
         if (!img) return;
         if ((img.metadata.negativePrompt ?? '') === negativePrompt) return;
 
-        await saveMetadataEdit(img, 'negativePrompt', {
+        await saveMetadataEdit(img, 'negativePrompt', addToast, {
             updates: { negativePrompt },
             sourceFields: ['negativePrompt'],
-            label: 'negative prompt',
+            failedMessage: 'Failed to save the negative prompt',
         });
     };
 
     const handleUpdateModel = async (id: string, model: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = getImage(id);
+        const img = findLoadedImage(id);
         if (!img) return;
         const normalizedModel = model.trim();
         if (!normalizedModel || (img.metadata.overrideModel || img.metadata.model) === normalizedModel) return;
 
-        const saved = await saveMetadataEdit(img, 'overrideModel', {
+        const saved = await saveMetadataEdit(img, 'overrideModel', addToast, {
             updates: { overrideModel: normalizedModel },
             sourceFields: ['model', 'overrideModel'],
-            label: 'model',
+            failedMessage: 'Failed to save the model',
         });
         // Ensure filter panel is updated
         if (saved) refreshFacet('checkpoints');
@@ -249,25 +92,29 @@ export const useAppHandlers = ({
 
     const handleUpdateTool = async (id: string, tool: GeneratorTool) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = getImage(id);
+        const img = findLoadedImage(id);
         if (!img) return;
         if (img.metadata.tool === tool) return;
 
-        const saved = await saveMetadataEdit(img, 'tool', { updates: { tool }, sourceFields: ['tool'], label: 'generator' });
+        const saved = await saveMetadataEdit(img, 'tool', addToast, {
+            updates: { tool },
+            sourceFields: ['tool'],
+            failedMessage: 'Failed to save the generator',
+        });
         // Ensure filter panel is updated
         if (saved) refreshFacet('tools');
     };
 
     const handleUpdateVideoGenerationMode = async (id: string, generationMode: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = getImage(id);
+        const img = findLoadedImage(id);
         if (!img) return;
         if ((img.metadata.generationMode ?? 'unknown') === generationMode) return;
 
-        await saveMetadataEdit(img, 'generationMode', {
+        await saveMetadataEdit(img, 'generationMode', addToast, {
             updates: { generationMode: generationMode as VideoGenerationMode, generationType: generationMode },
             sourceFields: ['generationMode', 'generationType'],
-            label: 'generation mode',
+            failedMessage: 'Failed to save the generation mode',
             keepsOriginal: false,
         });
     };
@@ -438,11 +285,11 @@ export const useAppHandlers = ({
 
     const handleUpdateNotes = async (id: string, notes: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = getImage(id);
+        const img = findLoadedImage(id);
         if (!img) return;
         if ((img.notes ?? '') === notes) return;
 
-        updateImage(id, (current) => ({ ...current, notes }));
+        updateLoadedImage(id, (current) => ({ ...current, notes }));
         // Recorded after the optimistic update, so a throw there leaves no unsettled write behind.
         const write = beginImageFieldWrite('notes', [{ id, previous: img.notes, next: notes }]);
         try {
@@ -453,7 +300,7 @@ export const useAppHandlers = ({
             console.error('[Notes] Failed to persist notes', error);
             // Revert only the notes, so other changes to the image meanwhile stay (#492).
             const revert = write.settle([id]).get(id);
-            if (revert) updateImage(id, (current) => ({ ...current, ...revert }));
+            if (revert) updateLoadedImage(id, (current) => ({ ...current, ...revert }));
             addToast('Failed to save notes', 'error');
         }
     };
@@ -497,16 +344,7 @@ export const useAppHandlers = ({
 
     const handleRevertMetadata = async (id: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        try {
-            await runMetadataWrite(id, () => revertImageMetadata(id), true);
-        } catch (error) {
-            console.error('[Metadata] Failed to revert to the original', error);
-            addToast('Failed to revert to the original', 'error');
-            // An earlier revert may have landed and left the reading back to this one.
-            await showRevertedImage(id);
-            return;
-        }
-        if (!(await showRevertedImage(id))) return;
+        if (!(await revertMetadata(id, addToast))) return;
 
         // Revert can change tools and models, so we rebuild both incrementally
         Promise.all([rebuildFacetCacheIncremental('tools'), rebuildFacetCacheIncremental('checkpoints')])

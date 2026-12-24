@@ -979,7 +979,7 @@ describe('useAppActions', () => {
         expect(mockAddToast).toHaveBeenCalledWith('Prompt Recovery is unavailable in this runtime.', 'error');
         unavailable.unmount();
 
-        const recoverMetadata = vi.fn(async (id: string) => mockStoreImages.find((image) => image.id === id) as AIImage);
+        const recoverMetadata = vi.fn().mockResolvedValue(true);
         const byIndex = renderHook(() =>
             useAppActions({
                 ...props,
@@ -994,7 +994,6 @@ describe('useAppActions', () => {
         expect(mockModalManager.closeModal).toHaveBeenCalledWith('recovery');
         byIndex.unmount();
 
-        recoverMetadata.mockClear();
         const bySelection = renderHook(() =>
             useAppActions({
                 ...props,
@@ -1007,12 +1006,10 @@ describe('useAppActions', () => {
         expect(recoverMetadata).toHaveBeenCalledWith('1', 'sdxl');
     });
 
-    it('recovers an explicit Maintenance target and publishes the updated image', async () => {
+    it('recovers an explicit Maintenance target', async () => {
         mockSettings = { ...mockSettings, enableAI: true };
         mockGeminiApiKey = 'key';
-        const recoveredImage = { ...mockStoreImages[0], id: 'maintenance-image' } as AIImage;
-        const recoverMetadata = vi.fn().mockResolvedValue(recoveredImage);
-        const onRecovered = vi.fn();
+        const recoverMetadata = vi.fn().mockResolvedValue(true);
         const { result } = renderHook(() =>
             useAppActions({
                 ...props,
@@ -1021,20 +1018,18 @@ describe('useAppActions', () => {
             })
         );
 
-        act(() => result.current.openMetadataRecovery('maintenance-image', onRecovered));
+        act(() => result.current.openMetadataRecovery('maintenance-image'));
         await act(async () => result.current.executeMetadataRecovery('generic'));
 
         expect(mockModalManager.openModal).toHaveBeenCalledWith('recovery');
         expect(recoverMetadata).toHaveBeenCalledWith('maintenance-image', 'generic');
-        expect(onRecovered).toHaveBeenCalledWith(recoveredImage);
         expect(mockModalManager.closeModal).toHaveBeenCalledWith('recovery');
     });
 
     it('keeps recovery retryable when the operation fails', async () => {
         mockSettings = { ...mockSettings, enableAI: true };
         mockGeminiApiKey = 'key';
-        const recoverMetadata = vi.fn().mockResolvedValue(null);
-        const onRecovered = vi.fn();
+        const recoverMetadata = vi.fn().mockResolvedValue(false);
         const { result } = renderHook(() =>
             useAppActions({
                 ...props,
@@ -1042,10 +1037,9 @@ describe('useAppActions', () => {
             })
         );
 
-        act(() => result.current.openMetadataRecovery('maintenance-image', onRecovered));
+        act(() => result.current.openMetadataRecovery('maintenance-image'));
         await act(async () => result.current.executeMetadataRecovery('generic'));
 
-        expect(onRecovered).not.toHaveBeenCalled();
         expect(mockModalManager.closeModal).not.toHaveBeenCalledWith('recovery');
     });
 

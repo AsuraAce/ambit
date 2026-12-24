@@ -61,6 +61,7 @@ import { pickLibraryFiles } from './services/assetScope';
 import { getImageWithFullMetadata } from './services/db/imageRepo';
 import { INVOKE_REFERENCE_QUERY_KEY } from './services/db/invokeReferenceRepo';
 import type { ActiveImageStateAdapter } from './hooks/activeImageState';
+import { changeImages, useLoadedImages, type LoadedImageHolder } from './utils/loadedImages';
 import { getEffectiveMaskedKeywords, isImageMasked } from './utils/maskingUtils';
 import { useLibraryModelOptions } from './features/viewer/hooks/useLibraryModelOptions';
 import { startupDiagnostics } from './utils/startupDiagnostics';
@@ -243,34 +244,32 @@ export default function App() {
             return snapshot;
         });
     }, []);
-    const activeImageState = React.useMemo<ActiveImageStateAdapter>(
+    const viewerImageHolder = React.useMemo<LoadedImageHolder>(
         () => ({
-            getImage: (imageId) =>
-                images.find((image) => image.id === imageId) ??
+            find: (imageId) =>
                 viewerSessionImages?.find((image) => image.id === imageId) ??
                 (directViewerImage?.id === imageId ? directViewerImage : undefined),
-            updateImage: (imageId, updater) => {
-                setImages((previous) => {
-                    let changed = false;
-                    const next = previous.map((image) => {
-                        if (image.id !== imageId) return image;
-                        changed = true;
-                        return updater(image);
-                    });
-                    return changed ? next : previous;
-                });
+            update: (change) => {
                 setViewerSessionImages((previous) => {
                     if (!previous) return previous;
-                    let changed = false;
-                    const next = previous.map((image) => {
-                        if (image.id !== imageId) return image;
-                        changed = true;
-                        return updater(image);
-                    });
-                    if (changed) viewerSessionImagesRef.current = next;
-                    return changed ? next : previous;
+                    const next = changeImages(previous, change);
+                    if (next !== previous) viewerSessionImagesRef.current = next;
+                    return next;
                 });
-                setDirectViewerImage((previous) => (previous?.id === imageId ? updater(previous) : previous));
+                setDirectViewerImage((previous) => previous && change(previous));
+            },
+        }),
+        [directViewerImage, viewerSessionImages]
+    );
+    useLoadedImages('viewer', viewerImageHolder);
+    // For the favorite, pin and delete actions, which do not go through updateLoadedImage yet (#711).
+    const activeImageState = React.useMemo<ActiveImageStateAdapter>(
+        () => ({
+            getImage: (imageId) => images.find((image) => image.id === imageId) ?? viewerImageHolder.find(imageId),
+            updateImage: (imageId, updater) => {
+                const change = (image: AIImage) => (image.id === imageId ? updater(image) : image);
+                setImages((previous) => changeImages(previous, change));
+                viewerImageHolder.update(change);
             },
             removeImage: (imageId) => {
                 setDirectViewerImage((previous) => (previous?.id === imageId ? null : previous));
@@ -282,7 +281,7 @@ export default function App() {
                 }
             },
         }),
-        [directViewerImage, images, setImages, viewerSessionImages, setSelectedImageIndex, setViewingImageId]
+        [images, setImages, viewerImageHolder, setSelectedImageIndex, setViewingImageId]
     );
     // const images = useSearchStore(s => s.images);
     // const setImages = useSearchStore(s => s.setImages);
@@ -346,7 +345,7 @@ export default function App() {
     const refreshCollectionThumbnails = useCollectionStore((s) => s.refreshCollectionThumbnails);
     const { refreshMaintenanceCounts } = useWatchers();
 
-    const handlers = useAppHandlers({ images, setImages, refreshMaintenanceCounts, refreshHiddenAvailability, activeImageState });
+    const handlers = useAppHandlers({ setImages, refreshMaintenanceCounts, refreshHiddenAvailability });
 
     const [availableTags, setAvailableTags] = useState<string[]>([]);
     const { toggleAiSearch, submitSearch, inputRef, isAiSearchEnabled, isSearchingAi } = useAiSearchLogic({
@@ -367,7 +366,6 @@ export default function App() {
         refreshCollections,
         refreshCollectionThumbnails,
         settings,
-        activeImageState,
     });
 
     const colOps = useCollectionOperations({
