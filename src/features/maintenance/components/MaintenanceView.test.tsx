@@ -785,6 +785,22 @@ describe('MaintenanceView', () => {
         expect(onRemoveFromLibrary).toHaveBeenNthCalledWith(2, ['missing-scan']);
     });
 
+    // The library may no longer have a scanned image, for example after switching the InvokeAI owner.
+    it.each([
+        ['purging', ['Purge Missing']],
+        ['deleting the selection', ['Select All Missing', 'Delete Missing']],
+        ['viewer cleanup', ['Open Missing Viewer', 'Viewer Cleanup']],
+    ])('drops a scanned image that was not in the library anymore after %s', async (_name, clicks) => {
+        imageRepoMock.getImagesByIds.mockResolvedValue([createImage({ id: 'missing-scan', isMissing: true })]);
+        renderView({ onRemoveFromLibrary: vi.fn().mockResolvedValue(undefined) });
+        fireEvent.click(await screen.findByText('Scan Missing'));
+        await waitFor(() => expect(screen.getByTestId('missing-count').textContent).toBe('1'));
+
+        clicks.forEach((label) => fireEvent.click(screen.getByText(label)));
+
+        await waitFor(() => expect(screen.getByTestId('missing-count').textContent).toBe('0'));
+    });
+
     it('purges the complete missing result and clears it immediately', async () => {
         maintenanceDataMock.localMissingImages = [
             createImage({ id: 'missing-a', isMissing: true }),

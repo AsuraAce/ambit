@@ -413,6 +413,21 @@ describe('useMaintenanceOps metadata recovery', () => {
         views.close();
     });
 
+    it('takes out only the images that were really removed', async () => {
+        const removeAll = imageRepoMocks.removeImagesFromLibrary.getMockImplementation();
+        imageRepoMocks.removeImagesFromLibrary.mockImplementationOnce(() => removeAll?.([image.id]));
+        const queryClient = new QueryClient();
+        const views = openEveryView(queryClient, [image, { ...image, id: 'other' }]);
+        const { result } = renderHook(() => useMaintenanceOps({ refreshCollections: vi.fn(), settings }), {
+            wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+        });
+
+        await act(async () => result.current.deleteImages([image.id, 'other']));
+
+        for (const images of Object.values(views.shown())) expect(images.map((item) => item.id)).toEqual(['other']);
+        views.close();
+    });
+
     it('keeps an image in every open view when it could not be removed', async () => {
         const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         imageRepoMocks.removeImagesFromLibrary.mockRejectedValueOnce(new Error('write failed'));

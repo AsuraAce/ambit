@@ -396,6 +396,12 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         }
     };
 
+    // Refreshing Missing does not reload what a scan found, so a scanned image the library no longer has
+    // would stay listed for good.
+    const dropScannedMissing = useCallback((ids: string[]) => {
+        setFetchedMissingImages((previous) => withoutImages(previous, new Set(ids)));
+    }, []);
+
     const handleDeleteSelected = async () => {
         const ids = Array.from(selectedIds);
         if (ids.length === 0) return;
@@ -421,6 +427,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             return;
         }
 
+        dropScannedMissing(ids);
         clearSelection();
 
         const scope: 'global' | 'filtered' = activeTab === 'untagged' ? untaggedScope : 'global';
@@ -474,6 +481,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             console.error('[Maintenance] Missing-image purge failed', error);
             return;
         }
+        dropScannedMissing(ids);
         try {
             await refreshData('missing', false);
         } catch (error) {
@@ -489,6 +497,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             console.error('[Maintenance] Viewer cleanup failed', error);
             return;
         }
+        dropScannedMissing([id]);
         setViewerRevealGrantId(null);
         setViewingImageId(null);
 
@@ -512,6 +521,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         }
     }, [
         activeTab,
+        dropScannedMissing,
         includeUpgradeable,
         intermediatesScope,
         onRemoveFromLibrary,

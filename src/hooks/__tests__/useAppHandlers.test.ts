@@ -895,6 +895,17 @@ describe('useAppHandlers', () => {
             errorSpy.mockRestore();
         });
 
+        it.each([
+            ['the library', (h: Handlers) => h.handleRemoveFromLibrary(['img1', 'kept']), mockRemoveImagesFromLibrary],
+            ['disk', (h: Handlers) => h.handleDeleteFile(['img1', 'kept']), mockDeleteRemovedImagesFromDisk],
+        ])('takes out only the images that were really removed from %s', async (_name, remove, write) => {
+            const removeAll = write.getMockImplementation();
+            write.mockImplementationOnce(() => removeAll?.(['img1']));
+            const { result } = renderHandlers();
+            await act(async () => remove(result.current));
+            for (const images of Object.values(views.shown())) expect(images.map((image) => image.id)).toEqual(['kept']);
+        });
+
         it('shows the flags the kept duplicate took over', async () => {
             const { result } = renderHandlers();
             await act(async () => result.current.handleResolveDuplicate([{ keepId: 'kept', removeIds: ['img1'] }]));

@@ -184,8 +184,8 @@ describe('thumbnailService', () => {
         mocks.repairThumbnailBatch.mockResolvedValue(
             nativeRepairResult(
                 [
-                    { id: 'C:/library/a.png', thumbnailPath: 'thumb-a.webp' },
-                    { id: 'C:/library/c.png', thumbnailPath: 'thumb-c.webp' },
+                    { id: 'C:/library/a.png', thumbnailPath: 'C:\\thumbs\\a.webp' },
+                    { id: 'C:/library/c.png', thumbnailPath: 'C:\\thumbs\\c.webp' },
                 ],
                 { requested: 3, checked: 3 }
             )
@@ -211,8 +211,8 @@ describe('thumbnailService', () => {
         expect(mocks.updateThumbnailPathsBatch).not.toHaveBeenCalled();
         expect(mocks.beginThumbnailRepairOperation).toHaveBeenCalledWith(expect.stringMatching(/^thumbnail-repair-/));
         expect(mocks.finishThumbnailRepairOperation).toHaveBeenCalledWith(7);
-        // Cards can only load the converted URL, not the file path.
-        expect(updates.map((image) => image.thumbnailUrl)).toEqual(['asset://thumb-a.webp', 'asset://thumb-c.webp']);
+        // Cards cannot load a file path; the URL must match the one a reload gives, or the thumbnail loads twice.
+        expect(updates.map((image) => image.thumbnailUrl)).toEqual(['asset://C:/thumbs/a.webp', 'asset://C:/thumbs/c.webp']);
         expect(progress).toEqual([[3, 3]]);
     });
 
