@@ -557,6 +557,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                             images={images}
                                             onResolveDuplicate={handlers.handleResolveDuplicate}
                                             onRestoreImages={handlers.handleRestoreImages}
+                                            onSetIntermediate={handlers.handleSetIntermediate}
                                             onRemoveFromLibrary={handlers.handleRemoveFromLibrary}
                                             onDeleteFile={handlers.handleDeleteFile}
                                             onEmptyTrash={handlers.handleEmptyTrash}

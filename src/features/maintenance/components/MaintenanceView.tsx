@@ -19,7 +19,7 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { useSelection } from '../../../hooks/useSelection';
 import { useLibraryStore } from '../../../stores/libraryStore';
 import { useLibraryContext } from '../../../contexts/LibraryContext';
-import { getImagesByIds, getRemovedImagesByIds, toggleImageIntermediate } from '../../../services/db/imageRepo';
+import { getImagesByIds, getRemovedImagesByIds } from '../../../services/db/imageRepo';
 import { regenerateAllUnoptimized } from '../../../services/thumbnailService';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution } from '../../../bindings';
 import { isImageMasked } from '../../../utils/maskingUtils';
@@ -34,6 +34,7 @@ interface MaintenanceViewProps {
     images: AIImage[];
     onResolveDuplicate: (resolutions: ExactDuplicateResolution[]) => Promise<void>;
     onRestoreImages: (ids: string[]) => Promise<void>;
+    onSetIntermediate: (ids: string[], isIntermediate: boolean) => Promise<boolean>;
     onRemoveFromLibrary: (ids: string[]) => Promise<void>;
     onDeleteFile: (ids: string[]) => Promise<DeleteRemovedImagesResult>;
     onEmptyTrash: () => Promise<void>;
@@ -69,6 +70,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     images,
     onResolveDuplicate,
     onRestoreImages,
+    onSetIntermediate,
     onRemoveFromLibrary,
     onDeleteFile,
     onRegenerateThumbnails,
@@ -637,11 +639,11 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         const ids = Array.from(selectedIds);
         if (ids.length === 0) return;
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        for (const id of ids) {
-            await toggleImageIntermediate(id, false);
-        }
-        await refreshData('intermediates', false, { scope: intermediatesScope });
+        await onSetIntermediate(ids, false);
+        // Clear even when some images failed: the saved ones leave this list, and a selection the user
+        // cannot see would still be deleted by the Delete button.
         clearSelection();
+        await refreshData('intermediates', false, { scope: intermediatesScope });
     };
 
     // --- Scopes ---

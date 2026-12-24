@@ -27,8 +27,26 @@ const mockRebuildFacetCacheIncremental = vi.fn();
 const mockRefreshFacetCacheForResourcesStrict = vi.fn();
 const mockIncrementFacetCacheVersion = vi.fn();
 const mockResolveExactDuplicateGroups = vi.fn();
+const mockToggleImageIntermediate = vi.fn();
+const mockRefreshCollections = vi.fn();
+
+const mockRefreshSmartCounts = vi.fn();
+const mockFilters: { collectionId: string | null } = { collectionId: null };
+
+vi.mock('../../stores/collectionStore', () => {
+    const state = {
+        refreshCollections: (...args: unknown[]) => mockRefreshCollections(...args),
+        refreshSmartCounts: (...args: unknown[]) => mockRefreshSmartCounts(...args),
+    };
+    return { useCollectionStore: (selector: (value: typeof state) => unknown) => selector(state) };
+});
+
+vi.mock('../../stores/searchStore', () => ({
+    useSearchStore: { getState: () => ({ filters: mockFilters }) },
+}));
 
 vi.mock('../../services/db/imageRepo', () => ({
+    toggleImageIntermediate: (...args: unknown[]) => mockToggleImageIntermediate(...args),
     updateImageMetadataFields: (...args: any[]) => mockUpdateImageMetadataFields(...args),
     removeImagesFromLibrary: (...args: any[]) => mockRemoveImagesFromLibrary(...args),
     restoreRemovedImages: (...args: any[]) => mockRestoreRemovedImages(...args),
@@ -115,6 +133,10 @@ describe('useAppHandlers', () => {
         mockRemoveImagesFromLibrary.mockImplementation(async (ids: string[]) => lifecycleResult(ids));
         mockRestoreRemovedImages.mockImplementation(async (ids: string[]) => lifecycleResult(ids));
         mockRefreshHiddenAvailability.mockResolvedValue(undefined);
+        mockToggleImageIntermediate.mockResolvedValue(undefined);
+        mockRefreshCollections.mockResolvedValue(undefined);
+        mockRefreshSmartCounts.mockResolvedValue(undefined);
+        mockFilters.collectionId = null;
         mockResolveExactDuplicateGroups.mockResolvedValue({
             resolvedGroups: 1,
             removedIds: ['img2'],
@@ -319,6 +341,88 @@ describe('useAppHandlers', () => {
             }
         }
     );
+
+    // The mark lives only in the database, which nothing watches, so every view that depends on it must be
+    // told to read again (#703).
+    it.each([true, false])('updates the gallery and counts when the intermediate mark becomes %s', async (isIntermediate) => {
+        let marked = !isIntermediate;
+        mockToggleImageIntermediate.mockImplementation(async (_id: string, next: boolean) => {
+            marked = next;
+        });
+        const readGallery = () => (marked ? [] : ['img1']);
+        const subscriptions = [['images', 'gallery'], ['libraryStats'], ['parameterRanges']].map((queryKey) =>
+            new QueryObserver(queryClient, {
+                queryKey,
+                queryFn: async () => readGallery(),
+                initialData: readGallery(),
+                staleTime: Infinity,
+            }).subscribe(() => undefined)
+        );
+        const { result } = renderHandlers();
+
+        try {
+            await act(async () => {
+                await expect(result.current.handleSetIntermediate(['img1'], isIntermediate)).resolves.toBe(true);
+            });
+
+            expect(mockToggleImageIntermediate).toHaveBeenCalledWith('img1', isIntermediate);
+            const expected = isIntermediate ? [] : ['img1'];
+            await vi.waitFor(() => {
+                expect(queryClient.getQueryData(['images', 'gallery'])).toEqual(expected);
+                expect(queryClient.getQueryData(['libraryStats'])).toEqual(expected);
+                expect(queryClient.getQueryData(['parameterRanges'])).toEqual(expected);
+            });
+            expect(mockRefreshHiddenAvailability).toHaveBeenCalledOnce();
+            expect(mockRefreshMaintenanceCounts).toHaveBeenCalledOnce();
+            expect(mockRefreshCollections).toHaveBeenCalledOnce();
+        } finally {
+            subscriptions.forEach((unsubscribe) => unsubscribe());
+        }
+    });
+
+    // refreshCollections leaves archived and prompt-search smart collections uncounted.
+    it('recounts the open collection after the intermediate mark changes', async () => {
+        const { result } = renderHandlers();
+
+        await act(async () => {
+            await result.current.handleSetIntermediate(['img1'], true);
+        });
+        expect(mockRefreshSmartCounts).not.toHaveBeenCalled();
+
+        mockFilters.collectionId = 'smart-1';
+        await act(async () => {
+            await result.current.handleSetIntermediate(['img1'], false);
+        });
+        expect(mockRefreshSmartCounts).toHaveBeenCalledWith({
+            collectionIds: ['smart-1'],
+            includeArchived: true,
+            includePromptSearch: true,
+            markPending: true,
+        });
+    });
+
+    it('reports a failed intermediate mark and still refreshes for the images saved before it', async () => {
+        const failure = new Error('database is locked');
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { result } = renderHandlers();
+
+        try {
+            mockToggleImageIntermediate.mockRejectedValueOnce(failure);
+            await act(async () => {
+                await expect(result.current.handleSetIntermediate(['img1'], true)).resolves.toBe(false);
+            });
+            expect(mockAddToast).toHaveBeenCalledWith('Failed to update the intermediate mark', 'error');
+            expect(mockRefreshMaintenanceCounts).not.toHaveBeenCalled();
+
+            mockToggleImageIntermediate.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
+            await act(async () => {
+                await expect(result.current.handleSetIntermediate(['img1', 'img2'], false)).resolves.toBe(false);
+            });
+            expect(mockRefreshMaintenanceCounts).toHaveBeenCalledOnce();
+        } finally {
+            errorSpy.mockRestore();
+        }
+    });
 
     it('should handle delete file for removed items', async () => {
         const queryKey = ['images', { scope: 'stale-library' }] as const;
@@ -1154,6 +1258,7 @@ describe('useAppHandlers', () => {
             expect(mockRestoreRemovedImages).not.toHaveBeenCalled();
             expect(mockDeleteRemovedImagesFromDisk).not.toHaveBeenCalled();
             expect(mockResolveExactDuplicateGroups).not.toHaveBeenCalled();
+            expect(mockToggleImageIntermediate).not.toHaveBeenCalled();
         };
 
         it.each([
@@ -1163,6 +1268,7 @@ describe('useAppHandlers', () => {
             ['handleUpdateTool', (h: Handlers) => h.handleUpdateTool('img1', GeneratorTool.COMFYUI)],
             ['handleUpdateVideoGenerationMode', (h: Handlers) => h.handleUpdateVideoGenerationMode('img1', 'i2v')],
             ['handleUpdateNotes', (h: Handlers) => h.handleUpdateNotes('img1', 'a note')],
+            ['handleSetIntermediate', (h: Handlers) => h.handleSetIntermediate(['img1'], true)],
             ['handleRevertMetadata', (h: Handlers) => h.handleRevertMetadata('img1')],
         ])('%s refuses with a notice and edits nothing', async (_name, run) => {
             const { result } = renderHandlers();

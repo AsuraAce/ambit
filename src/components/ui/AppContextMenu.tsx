@@ -9,13 +9,11 @@ import { AIImage, ContextMenuState, FilterState, getDetectedSourceKind, getEffec
 import { useQueryClient } from '@tanstack/react-query';
 import { isBrowserMockMode } from '../../services/runtime';
 import { isOsOpenUnavailable, openFileInDefaultApp, showPathInFolder } from '../../services/osOpen';
-import { toggleImageIntermediate } from '../../services/db/imageRepo';
 import { copyImageToClipboard } from '../../services/imageClipboard';
 import { invoke } from '@tauri-apps/api/core';
 import type { useAppActions } from '../../hooks/useAppActions';
 import type { useCollectionOperations } from '../../hooks/useCollectionOperations';
 import type { useModalManager } from '../../hooks/useModalManager';
-import { refuseWriteDuringOwnerSwitch } from '../../services/invoke/ownerSwitchGuard';
 import { isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../../stores/invokeOwnerScopeStore';
 
 interface AppContextMenuProps {
@@ -26,6 +24,7 @@ interface AppContextMenuProps {
     fileOps: unknown;
     colOps: ReturnType<typeof useCollectionOperations>;
     onMoveToCollection: () => void;
+    onSetIntermediate: (ids: string[], isIntermediate: boolean) => Promise<boolean>;
     modals: ReturnType<typeof useModalManager>;
     filters: FilterState;
 }
@@ -38,6 +37,7 @@ export const AppContextMenu: React.FC<AppContextMenuProps> = ({
     fileOps: _fileOps,
     colOps,
     onMoveToCollection,
+    onSetIntermediate,
     modals,
     filters,
 }) => {
@@ -187,13 +187,9 @@ export const AppContextMenu: React.FC<AppContextMenuProps> = ({
             onToggleIntermediate={
                 canToggleIntermediate
                     ? async () => {
-                          if (contextMenu.imageId && !refuseWriteDuringOwnerSwitch(addToast)) {
-                              await toggleImageIntermediate(contextMenu.imageId, !activeImage?.metadata?.isIntermediate);
-                              // We might need to refresh state here, but let's assume watchers handle it
-                              addToast(
-                                  activeImage?.metadata?.isIntermediate ? 'Unmarked as intermediate' : 'Marked as intermediate',
-                                  'info'
-                              );
+                          const isIntermediate = !activeImage?.metadata?.isIntermediate;
+                          if (contextMenu.imageId && (await onSetIntermediate([contextMenu.imageId], isIntermediate))) {
+                              addToast(isIntermediate ? 'Marked as intermediate' : 'Unmarked as intermediate', 'info');
                           }
                           onClose();
                       }
