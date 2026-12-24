@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.18.0](https://github.com/AsuraAce/ambit/compare/v0.17.0...v0.18.0) (2026-12-24)
+
+
+### Before you update
+
+**No going back to an older version:** Once Ambit 0.18.0 has opened your library, Ambit 0.17.0 and older can no longer open it. Your images and library data are kept.
+
+
+### Features
+
+* **viewer:** line up the nodes in the workflow graph's Tidy layout ([#682](https://github.com/AsuraAce/ambit/issues/682)) ([06b9171](https://github.com/AsuraAce/ambit/commit/06b9171d8d4c110f32ae04f985e8482c375be94c))
+* **viewer:** open the workflow graph from a small picture in the Workflow tab ([#662](https://github.com/AsuraAce/ambit/issues/662)) ([28f0475](https://github.com/AsuraAce/ambit/commit/28f0475c64e932b53f69da613d25fc4049a05e03))
+
+
+### Bug Fixes
+
+* **collections:** act on the right-clicked image in the collection dialog ([#709](https://github.com/AsuraAce/ambit/issues/709)) ([28b4416](https://github.com/AsuraAce/ambit/commit/28b44166da8c29a9a57739c9a030a7aaf59de54f))
+* **collections:** count only visible images in privacy hide mode ([#652](https://github.com/AsuraAce/ambit/issues/652)) ([649ac0a](https://github.com/AsuraAce/ambit/commit/649ac0a47329bb635246e40c7305c9f776804252))
+* **deps:** update serde_json to 1.0.157 for security advisories ([#705](https://github.com/AsuraAce/ambit/issues/705)) ([7538552](https://github.com/AsuraAce/ambit/commit/753855245ed9a2f831c861e69fdcac9da238dfc2))
+* **deps:** update ws and protobufjs for security advisories ([#653](https://github.com/AsuraAce/ambit/issues/653)) ([0a3b47b](https://github.com/AsuraAce/ambit/commit/0a3b47bc35c66e04013b24f44119a22176b1ab78))
+* **export:** keep earlier zips when the archive name is taken ([#669](https://github.com/AsuraAce/ambit/issues/669)) ([92e4826](https://github.com/AsuraAce/ambit/commit/92e4826dbd73d3a2e281f5f291a57dbbcd928a7a)), closes [#628](https://github.com/AsuraAce/ambit/issues/628)
+* **export:** keep same-named images in one zip ([#670](https://github.com/AsuraAce/ambit/issues/670)) ([3abfde9](https://github.com/AsuraAce/ambit/commit/3abfde9eaf4f1c226210f272d7dbd87e53145da1))
+* **library:** keep the intermediate mark on an image reverted to its original ([#698](https://github.com/AsuraAce/ambit/issues/698)) ([c36a9b1](https://github.com/AsuraAce/ambit/commit/c36a9b1b3e6c04a6f4ebda98760b6599f4da36c0)), closes [#696](https://github.com/AsuraAce/ambit/issues/696)
+* **library:** refresh the gallery after changing the intermediate mark ([#704](https://github.com/AsuraAce/ambit/issues/704)) ([cbdb108](https://github.com/AsuraAce/ambit/commit/cbdb108b5713f7715756754e2dfd771a9d58fd19))
+* **library:** stop offering the intermediate mark for videos ([#702](https://github.com/AsuraAce/ambit/issues/702)) ([a93e083](https://github.com/AsuraAce/ambit/commit/a93e08307827c3438dc6ce3059703729235a21f6))
+* **metadata:** keep a manual intermediate mark through refreshes ([#701](https://github.com/AsuraAce/ambit/issues/701)) ([ca68326](https://github.com/AsuraAce/ambit/commit/ca6832671e4aafee72c88c6b5a2219a44b6bd3c7)), closes [#699](https://github.com/AsuraAce/ambit/issues/699)
+* **metadata:** keep edited prompts, models and generators through refreshes ([#691](https://github.com/AsuraAce/ambit/issues/691)) ([5b3bbf1](https://github.com/AsuraAce/ambit/commit/5b3bbf120cff3418e469513517b60a5d3138b5a4))
+* **privacy:** stats and facets read as loading after a privacy-scope change ([#648](https://github.com/AsuraAce/ambit/issues/648)) ([1eeb8f3](https://github.com/AsuraAce/ambit/commit/1eeb8f3f202f78e2fc01e1053e8c3e6451286da5))
+* **privacy:** viewer model options offer only checkpoint names from visible images ([#651](https://github.com/AsuraAce/ambit/issues/651)) ([9ac08c5](https://github.com/AsuraAce/ambit/commit/9ac08c5f8fd69aef5a1930aa985a346eef2fe168))
+* **thumbnails:** make thumbnails for images old versions marked damaged ([#697](https://github.com/AsuraAce/ambit/issues/697)) ([6cde3fc](https://github.com/AsuraAce/ambit/commit/6cde3fc825a9ef2f4a0c0cde6d5988e308af2afd)), closes [#620](https://github.com/AsuraAce/ambit/issues/620)
+* **viewer:** close the viewer after stepping from an image to a video ([#664](https://github.com/AsuraAce/ambit/issues/664)) ([4a82bc8](https://github.com/AsuraAce/ambit/commit/4a82bc8b249959943f9c8ce372944b5019d63b0d))
+* **viewer:** close three gaps around edited prompts ([#695](https://github.com/AsuraAce/ambit/issues/695)) ([dde8991](https://github.com/AsuraAce/ambit/commit/dde8991749283e8be507d0b678b7c8e623a53286))
+* **viewer:** fade in the workflow picture and show a hand cursor on it ([#666](https://github.com/AsuraAce/ambit/issues/666)) ([71e128c](https://github.com/AsuraAce/ambit/commit/71e128c1420664b63193a5dc045563421e1be39c)), closes [#640](https://github.com/AsuraAce/ambit/issues/640)
+* **viewer:** keep an edited prompt's header on one line with one pencil ([#689](https://github.com/AsuraAce/ambit/issues/689)) ([31849b4](https://github.com/AsuraAce/ambit/commit/31849b4065e3590ab0652f0b9ea70a90c8f3c244))
+* **viewer:** keep Enter from opening the gallery card behind the viewer ([#674](https://github.com/AsuraAce/ambit/issues/674)) ([e001baf](https://github.com/AsuraAce/ambit/commit/e001baf83a435f95405794676f3f54ea969b23b3)), closes [#668](https://github.com/AsuraAce/ambit/issues/668)
+* **viewer:** keep Space and the arrow keys working on a video opened from the gallery ([#667](https://github.com/AsuraAce/ambit/issues/667)) ([0effb12](https://github.com/AsuraAce/ambit/commit/0effb1294b1e5d7246c40d784f7ec29d24ab79d2)), closes [#544](https://github.com/AsuraAce/ambit/issues/544)
+* **viewer:** keep the screen in step with a metadata revert ([#681](https://github.com/AsuraAce/ambit/issues/681)) ([f5e3b69](https://github.com/AsuraAce/ambit/commit/f5e3b69031707666bdd88354e386e7dcb81e715d)), closes [#672](https://github.com/AsuraAce/ambit/issues/672)
+* **viewer:** keep the stored original prompt when a second field is edited ([#694](https://github.com/AsuraAce/ambit/issues/694)) ([aa5c5ea](https://github.com/AsuraAce/ambit/commit/aa5c5ea059f13c48d23ff370ba5c640a64b2ede8))
+* **viewer:** keep the Workflow panel private, stable and scrolled to the followed node ([#657](https://github.com/AsuraAce/ambit/issues/657)) ([4c01ce5](https://github.com/AsuraAce/ambit/commit/4c01ce55d1cd94e3e6197bd5732be8d42440a824))
+* **viewer:** save edited prompts, models and generators ([#685](https://github.com/AsuraAce/ambit/issues/685)) ([9dc292b](https://github.com/AsuraAce/ambit/commit/9dc292bb21eea01fc7657a9115995fcde23abf96)), closes [#282](https://github.com/AsuraAce/ambit/issues/282)
+* **viewer:** show the original model after a revert ([#706](https://github.com/AsuraAce/ambit/issues/706)) ([e193965](https://github.com/AsuraAce/ambit/commit/e193965c6185d6b7204bcbf56a9844db20b71090))
+* **viewer:** tidy the workflow graph's pills, layers and scrollbar, and show tables in notes ([#660](https://github.com/AsuraAce/ambit/issues/660)) ([0a10625](https://github.com/AsuraAce/ambit/commit/0a106254717862f12df68158320ac0e34948d45f))
+* **viewer:** undo a metadata edit that could not be saved ([#673](https://github.com/AsuraAce/ambit/issues/673)) ([4dfa995](https://github.com/AsuraAce/ambit/commit/4dfa9953968e52b2175e75ea31aebe33e09ab9a3)), closes [#498](https://github.com/AsuraAce/ambit/issues/498)
+* **workflow:** clear the graph's dimming when the floating image is hidden ([#675](https://github.com/AsuraAce/ambit/issues/675)) ([ed1b802](https://github.com/AsuraAce/ambit/commit/ed1b802baf00f290cd6534229f628b42946357be))
+
+
+### Performance Improvements
+
+* **metadata:** look up subgraph output links by map in the workflow normalizer ([#659](https://github.com/AsuraAce/ambit/issues/659)) ([7f9b120](https://github.com/AsuraAce/ambit/commit/7f9b12013f45fa468d67607ae656bd62546f83b9))
+
 ## [0.17.0](https://github.com/AsuraAce/ambit/compare/v0.16.2...v0.17.0) (2026-11-29)
 
 
