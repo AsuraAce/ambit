@@ -109,6 +109,16 @@ describe('useGlobalShortcuts', () => {
         expect(mockActions.openImport).not.toHaveBeenCalled();
     });
 
+    it('does not open Help or the command palette behind an open modal', () => {
+        renderHook(() => useGlobalShortcuts({ ...defaultProps, isModalOpen: true }));
+
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '?' }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
+
+        expect(mockActions.toggleShortcuts).not.toHaveBeenCalled();
+        expect(mockActions.toggleCommandPalette).not.toHaveBeenCalled();
+    });
+
     it('should trigger select all on "Ctrl+A"', () => {
         const images = [{ id: '1' }, { id: '2' }] as unknown as AIImage[];
         renderHook(() => useGlobalShortcuts({ ...defaultProps, filteredImages: images }));

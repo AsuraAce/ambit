@@ -77,15 +77,16 @@ export const useGlobalShortcuts = ({
             // The workflow graph owns the keyboard while it is open; only the privacy toggle still reaches the app.
             if (isWorkflowGraphOpen() && !(e.shiftKey && key === 'h')) return;
 
-            // 2. Global Toggles (work even if modals are open, sometimes)
+            // 2. Global Toggles
+            // Help and the palette open below some modals, where they would take the focus unseen: only one modal at a time.
             if (e.key === '?') {
-                toggleShortcuts();
+                if (!isModalOpen) toggleShortcuts();
                 return;
             }
 
             if (hasPrimaryModifier && key === 'k') {
                 e.preventDefault();
-                toggleCommandPalette();
+                if (!isModalOpen) toggleCommandPalette();
                 return;
             }
 
