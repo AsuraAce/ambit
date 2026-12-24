@@ -643,6 +643,32 @@ describe('VideoViewer', () => {
         expect(screen.getByRole('button', { name: 'Revert user overrides' })).toBeTruthy();
     });
 
+    // The gallery row does not say that the video was edited; only the full record read on opening does (#676).
+    it('stops showing an edit made before the viewer opened once it is reverted', async () => {
+        const edited: VideoAsset = {
+            ...video,
+            metadata: {
+                ...video.metadata,
+                overrideModel: 'edited.safetensors',
+                fieldSources: { overrideModel: 'user_override' },
+            },
+        };
+        const row: VideoAsset = { ...video, metadata: { ...video.metadata, fieldSources: undefined } };
+        mocks.getImageWithFullMetadata.mockResolvedValue(edited);
+        const { props } = setup(false, row);
+        fireEvent.click(screen.getByRole('tab', { name: 'Metadata' }));
+        const revert = await screen.findByRole('button', { name: 'Revert user overrides' });
+        expect(screen.getAllByText('edited').length).toBeGreaterThan(0);
+
+        vi.mocked(props.onRevertMetadata!).mockImplementation(async () => {
+            mocks.getImageWithFullMetadata.mockResolvedValue(video);
+        });
+        fireEvent.click(revert);
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Revert user overrides' })).toBeNull());
+        expect(screen.queryByText('edited')).toBeNull();
+    });
+
     it('loads persisted collection membership when the viewer opens', async () => {
         mocks.getCollectionsForImage.mockResolvedValueOnce(['collection-1']);
         setup();

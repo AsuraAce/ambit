@@ -49,7 +49,7 @@ interface MaintenanceViewProps {
     onUpdateGenerationMode?: (id: string, mode: VideoGenerationMode) => void;
     onSetImageKind?: (id: string, sourceKindOverride: SourceKind | null) => void | Promise<void>;
     onUpdateNotes?: (id: string, notes: string) => void;
-    onRevertMetadata?: (id: string) => void;
+    onRevertMetadata?: (id: string) => void | Promise<void>;
     onSearch: (term: string) => void;
     onOpenSettings: () => void;
     onRecoverMetadata?: (targetId: string, onRecovered: (image: AIImage) => void) => void;

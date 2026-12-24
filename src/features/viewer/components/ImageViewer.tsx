@@ -45,7 +45,8 @@ interface ImageViewerProps {
     onToggleFavorite?: (id: string) => void;
     onTogglePin?: (id: string, isPinned: boolean) => void;
     onRecoverMetadata?: () => void;
-    onRevertMetadata?: (imageId: string) => void;
+    /** Settles once the revert is saved; the viewer then reads the full record again. */
+    onRevertMetadata?: (imageId: string) => void | Promise<void>;
     onOpenSettings: () => void;
     onDelete?: (id: string) => void;
     isOpen: boolean;
@@ -160,6 +161,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     const mediaExposureBlocked = privacyExposureBlocked || itemExposureBlocked;
     const collections = useCollectionStore((s) => s.collections);
     const [fullImage, setFullImage] = useState<AIImage | null>(null);
+    const [reverts, setReverts] = useState(0);
     // On mount the metadata state starts where the reset below would put it.
     const [isLoadingFull, setIsLoadingFull] = useState(() => !mediaExposureBlocked && !ownerSwitchPending);
     const [settledMetadataId, setSettledMetadataId] = useState<string | null>(() =>
@@ -226,7 +228,16 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [image.id, activeVersionId, mediaExposureBlocked, ownerSwitchPending]);
+    }, [image.id, activeVersionId, mediaExposureBlocked, ownerSwitchPending, reverts]);
+
+    // The gallery row cannot say that an edit is gone, so the full record from before the revert would keep
+    // showing it (#676). That record stays on screen until the new one arrives.
+    const handleRevertMetadata =
+        onRevertMetadata &&
+        (async (imageId: string) => {
+            await onRevertMetadata(imageId);
+            setReverts((count) => count + 1);
+        });
 
     const versions = useMemo(() => {
         if (!image.stack || image.stack.length === 0) return [];
@@ -631,7 +642,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                     onSearch={onSearch}
                     onClose={onClose}
                     onRecoverMetadata={onRecoverMetadata}
-                    onRevertMetadata={onRevertMetadata}
+                    onRevertMetadata={handleRevertMetadata}
                     onAIAnalysis={() => ai.analyzePrompt(displayImage.metadata.positivePrompt, onOpenSettings)}
                     onGenerateVariations={() => ai.generateVariations(displayImage.metadata.positivePrompt, onOpenSettings)}
                     isAnalyzing={ai.isAnalyzing}

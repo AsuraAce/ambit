@@ -55,7 +55,8 @@ interface VideoViewerProps {
     onUpdateModel?: (id: string, model: string) => void;
     onUpdateTool?: (id: string, tool: GeneratorTool) => void;
     onUpdateGenerationMode?: (id: string, mode: VideoGenerationMode) => void;
-    onRevertMetadata?: (id: string) => void;
+    /** Settles once the revert is saved; the viewer then reads the full record again. */
+    onRevertMetadata?: (id: string) => void | Promise<void>;
     onSearch?: (term: string) => void;
     onSetCollectionMembership?: (assetId: string, collectionId: string, shouldBelong: boolean) => Promise<boolean>;
     modelOptions?: readonly string[];
@@ -105,6 +106,7 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
     const [positivePromptState, setPositivePromptState] = React.useState({ videoId: video.id, value: video.metadata.positivePrompt });
     const [negativePromptState, setNegativePromptState] = React.useState({ videoId: video.id, value: video.metadata.negativePrompt });
     const [fullVideo, setFullVideo] = React.useState<VideoAsset | null>(null);
+    const [reverts, setReverts] = React.useState(0);
     const ownerSwitchPending = useInvokeOwnerScopeStore(isOwnerSwitchPending);
     const playbackStatus = playbackState.videoId === video.id ? playbackState.status : video.playbackStatus;
     const playbackUrl = playbackState.videoId === video.id ? playbackState.url : null;
@@ -179,7 +181,16 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [fullVideoBlocked, ownerSwitchPending, video.id]);
+    }, [fullVideoBlocked, ownerSwitchPending, video.id, reverts]);
+
+    // The gallery row cannot say that an edit is gone, so the full record from before the revert would keep
+    // showing it (#676). That record stays on screen until the new one arrives.
+    const handleRevertMetadata =
+        onRevertMetadata &&
+        (async () => {
+            await onRevertMetadata(video.id);
+            setReverts((count) => count + 1);
+        });
 
     const metadataVideo = React.useMemo<VideoAsset>(() => {
         if (fullVideo?.id !== video.id) return video;
@@ -651,10 +662,10 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
                                 ))}
                             </section>
                         )}
-                        {onRevertMetadata && hasUserOverrides ? (
+                        {handleRevertMetadata && hasUserOverrides ? (
                             <button
                                 type="button"
-                                onClick={() => onRevertMetadata(video.id)}
+                                onClick={() => void handleRevertMetadata()}
                                 className="w-full rounded-lg border border-gray-200 px-3 py-2 font-bold hover:bg-gray-100 dark:border-white/10 dark:hover:bg-white/10"
                             >
                                 Revert user overrides

@@ -467,6 +467,29 @@ describe('ImageViewer full metadata loading', () => {
         expect(captures.sidebar?.promptValue).toBe('newer text');
     });
 
+    // The gallery row does not say that the model was edited; only the full record read on opening does (#676).
+    it('shows the original model after reverting an edit made before the viewer opened', async () => {
+        const original: AIImage = { ...lightImage, metadata: { ...lightImage.metadata, model: 'original-model' } };
+        const edited: AIImage = {
+            ...original,
+            metadata: { ...original.metadata, model: 'edited-model', overrideModel: 'edited-model' },
+            originalMetadata: original.metadata,
+        };
+        const shownMetadata = () => (captures.sidebar?.image as AIImage).metadata;
+        mockGetImageWithFullMetadata.mockResolvedValue(edited);
+        const onRevertMetadata = vi.fn(async () => {
+            mockGetImageWithFullMetadata.mockResolvedValue({ ...original, originalMetadata: original.metadata });
+        });
+        renderViewer({ onRevertMetadata });
+        await waitFor(() => expect(shownMetadata().overrideModel).toBe('edited-model'));
+
+        await act(async () => (captures.sidebar?.onRevertMetadata as (id: string) => Promise<void>)(lightImage.id));
+
+        await waitFor(() => expect(shownMetadata().overrideModel).toBeUndefined());
+        expect(shownMetadata().model).toBe('original-model');
+        expect(onRevertMetadata).toHaveBeenCalledWith(lightImage.id);
+    });
+
     it('keeps an Automatic kind reset authoritative over stale full metadata', async () => {
         const staleFullImage: AIImage = {
             ...lightImage,
