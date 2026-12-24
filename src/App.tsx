@@ -1456,6 +1456,7 @@ export default function App() {
                 fileOps={fileOps}
                 colOps={colOps}
                 onMoveToCollection={onMoveToCollection}
+                onSetIntermediate={handlers.handleSetIntermediate}
                 modals={modals}
                 filters={filters}
             />

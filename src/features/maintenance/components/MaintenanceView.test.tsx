@@ -33,7 +33,6 @@ const maintenanceDataMock = vi.hoisted(() => ({
 const imageRepoMock = vi.hoisted(() => ({
     getImagesByIds: vi.fn().mockResolvedValue([]),
     getRemovedImagesByIds: vi.fn().mockResolvedValue([]),
-    toggleImageIntermediate: vi.fn().mockResolvedValue(undefined),
 }));
 
 const thumbnailServiceMock = vi.hoisted(() => ({
@@ -458,7 +457,6 @@ vi.mock('../../../features/viewer/components/CompareModal', () => ({
 vi.mock('../../../services/db/imageRepo', () => ({
     getImagesByIds: imageRepoMock.getImagesByIds,
     getRemovedImagesByIds: imageRepoMock.getRemovedImagesByIds,
-    toggleImageIntermediate: imageRepoMock.toggleImageIntermediate,
 }));
 
 vi.mock('../../../services/thumbnailService', () => ({
@@ -473,6 +471,7 @@ const createProps = (): React.ComponentProps<typeof MaintenanceView> => ({
     images: [],
     onResolveDuplicate: vi.fn().mockResolvedValue(undefined),
     onRestoreImages: vi.fn().mockResolvedValue(undefined),
+    onSetIntermediate: vi.fn().mockResolvedValue(true),
     onRemoveFromLibrary: vi.fn().mockResolvedValue(undefined),
     onDeleteFile: vi.fn().mockResolvedValue({
         clearedIds: [],
@@ -525,7 +524,6 @@ describe('MaintenanceView', () => {
         imageRepoMock.getRemovedImagesByIds.mockImplementation(async (ids: string[]) =>
             maintenanceDataMock.localDeletedImages.filter((image) => ids.includes(image.id))
         );
-        imageRepoMock.toggleImageIntermediate.mockResolvedValue(undefined);
         thumbnailServiceMock.regenerateAllUnoptimized.mockResolvedValue(0);
         thumbnailConsumerRefreshMock.refreshThumbnailConsumers.mockResolvedValue(undefined);
         useLibraryStore.setState(useLibraryStore.getInitialState(), true);
@@ -954,7 +952,7 @@ describe('MaintenanceView', () => {
             thumbnailWarningIds: [],
             notFoundIds: [],
         });
-        renderView({ onRemoveFromLibrary, onDeleteFile });
+        const { props } = renderView({ onRemoveFromLibrary, onDeleteFile });
 
         fireEvent.click(screen.getByText('Tab untagged'));
         fireEvent.click(await screen.findByText('Filter Untagged'));
@@ -966,10 +964,10 @@ describe('MaintenanceView', () => {
         fireEvent.click(screen.getByText('Tab intermediates'));
         fireEvent.click(await screen.findByText('Filter Intermediates'));
         fireEvent.click(screen.getByText('Unmark Intermediates'));
-        expect(imageRepoMock.toggleImageIntermediate).not.toHaveBeenCalled();
+        expect(props.onSetIntermediate).not.toHaveBeenCalled();
         fireEvent.click(screen.getByText('Select All Intermediates'));
         fireEvent.click(screen.getByText('Unmark Intermediates'));
-        await waitFor(() => expect(imageRepoMock.toggleImageIntermediate).toHaveBeenCalledWith('intermediate-a', false));
+        await waitFor(() => expect(props.onSetIntermediate).toHaveBeenCalledWith(['intermediate-a'], false));
         expect(maintenanceDataMock.refreshData).toHaveBeenCalledWith('intermediates', false, { scope: 'filtered' });
 
         fireEvent.click(screen.getByText('Select All Intermediates'));

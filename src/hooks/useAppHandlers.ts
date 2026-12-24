@@ -11,9 +11,11 @@ import {
     removeImagesFromLibrary,
     restoreRemovedImages,
     revertImageMetadata,
+    toggleImageIntermediate,
     updateImageMetadataFields,
     updateImageNotesCol,
 } from '../services/db/imageRepo';
+import { useCollectionStore } from '../stores/collectionStore';
 import { useLibraryStore } from '../stores/libraryStore';
 import { removeImagesFromQueryCaches, updateImagesQueryCaches } from '../utils/imageQueryCache';
 import { beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
@@ -79,6 +81,7 @@ export const useAppHandlers = ({
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const incrementFacetCacheVersion = useLibraryStore((state) => state.incrementFacetCacheVersion);
+    const refreshCollections = useCollectionStore((state) => state.refreshCollections);
 
     const refreshFacets = () => {
         void rebuildFacetCache()
@@ -453,6 +456,34 @@ export const useAppHandlers = ({
         }
     };
 
+    /** Returns whether every image was saved. The views that depend on the mark refresh in the background. */
+    const handleSetIntermediate = async (ids: string[], isIntermediate: boolean): Promise<boolean> => {
+        if (refuseWriteDuringOwnerSwitch(addToast)) return false;
+        let written = 0;
+        try {
+            for (const id of ids) {
+                await toggleImageIntermediate(id, isIntermediate);
+                written += 1;
+            }
+        } catch (error) {
+            console.error('[Intermediate] Failed to update the intermediate mark', error);
+            addToast('Failed to update the intermediate mark', 'error');
+        }
+        if (written > 0) {
+            // The mark hides an image from the gallery, its counts and smart collections, and no watcher sees
+            // a change that is only in the database (#703).
+            void refreshMaintenanceCounts();
+            void Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['images'] }),
+                queryClient.invalidateQueries({ queryKey: ['libraryStats'] }),
+                queryClient.invalidateQueries({ queryKey: ['parameterRanges'] }),
+                refreshHiddenAvailability(),
+                refreshCollections(true),
+            ]).catch((error) => console.error('[Intermediate] Failed to refresh dependent views', error));
+        }
+        return written === ids.length;
+    };
+
     const handleRevertMetadata = async (id: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
         try {
@@ -481,6 +512,7 @@ export const useAppHandlers = ({
         handleUpdateTool,
         handleUpdateVideoGenerationMode,
         handleUpdateNotes,
+        handleSetIntermediate,
         handleRevertMetadata,
         handleGroupImages,
         handleResolveDuplicate,

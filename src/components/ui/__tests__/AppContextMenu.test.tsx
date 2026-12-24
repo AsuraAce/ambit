@@ -61,7 +61,6 @@ const osMocks = vi.hoisted(() => ({
     openFileInDefaultApp: vi.fn(),
     isOsOpenUnavailable: vi.fn(),
 }));
-const imageRepoMocks = vi.hoisted(() => ({ toggleImageIntermediate: vi.fn() }));
 const imageClipboardMocks = vi.hoisted(() => ({ copyImageToClipboard: vi.fn() }));
 const tauriMocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 const queryMocks = vi.hoisted(() => ({ invalidateQueries: vi.fn() }));
@@ -96,7 +95,6 @@ vi.mock('../../../services/runtime', () => ({
 
 vi.mock('../../../services/osOpen', () => osMocks);
 
-vi.mock('../../../services/db/imageRepo', () => imageRepoMocks);
 vi.mock('../../../services/imageClipboard', () => imageClipboardMocks);
 
 vi.mock('@tauri-apps/api/core', () => tauriMocks);
@@ -186,6 +184,7 @@ const modalMocks = {
 
 const onClose = vi.fn();
 const onMoveToCollection = vi.fn();
+const onSetIntermediate = vi.fn();
 const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
 const clipboardWrite = vi.fn();
 
@@ -212,6 +211,7 @@ const renderMenu = ({
             fileOps={{}}
             colOps={collectionOperationMocks as unknown as ReturnType<typeof useCollectionOperations>}
             onMoveToCollection={onMoveToCollection}
+            onSetIntermediate={onSetIntermediate}
             modals={modalMocks as unknown as ReturnType<typeof useModalManager>}
             filters={filters}
         />
@@ -234,7 +234,7 @@ describe('AppContextMenu', () => {
         osMocks.showPathInFolder.mockResolvedValue({ status: 'ok' });
         osMocks.openFileInDefaultApp.mockResolvedValue({ status: 'ok' });
         osMocks.isOsOpenUnavailable.mockImplementation((error: string) => error.includes('unavailable'));
-        imageRepoMocks.toggleImageIntermediate.mockResolvedValue(undefined);
+        onSetIntermediate.mockResolvedValue(true);
         collectionOperationMocks.setCollectionThumbnail.mockResolvedValue(undefined);
         collectionOperationMocks.resetCollectionThumbnail.mockResolvedValue(undefined);
         queryMocks.invalidateQueries.mockResolvedValue(undefined);
@@ -387,13 +387,23 @@ describe('AppContextMenu', () => {
     });
 
     it('still unmarks a video that was marked as intermediate before', async () => {
-        // toggleImageIntermediate stores the mark as the number 1, and full rows pass it on unconverted.
+        // The database stores the mark as the number 1, and full rows pass it on unconverted.
         const storedMark = 1 as unknown as boolean;
         renderMenu({ images: [createImage({ mediaType: 'video' } as Partial<AIImage>, { isIntermediate: storedMark })] });
 
         await requireMenu().onToggleIntermediate?.();
 
-        expect(imageRepoMocks.toggleImageIntermediate).toHaveBeenCalledWith('C:/library/image.png', false);
+        expect(onSetIntermediate).toHaveBeenCalledWith(['C:/library/image.png'], false);
+    });
+
+    it('does not report an intermediate mark that was not saved', async () => {
+        onSetIntermediate.mockResolvedValue(false);
+        renderMenu();
+
+        await requireMenu().onToggleIntermediate?.();
+
+        expect(toastMocks.addToast).not.toHaveBeenCalled();
+        expect(onClose).toHaveBeenCalledOnce();
     });
 
     it('routes collection and image mutations to their owning hooks', async () => {
@@ -417,7 +427,7 @@ describe('AppContextMenu', () => {
         expect(actionMocks.toggleFavorite).toHaveBeenCalledWith('C:/library/image.png');
         expect(actionMocks.handlePinImage).toHaveBeenCalledWith('C:/library/image.png', false);
         expect(actionMocks.handleBulkMask).toHaveBeenCalledWith('C:/library/image.png', false);
-        expect(imageRepoMocks.toggleImageIntermediate).toHaveBeenCalledWith('C:/library/image.png', true);
+        expect(onSetIntermediate).toHaveBeenCalledWith(['C:/library/image.png'], true);
         expect(toastMocks.addToast).toHaveBeenCalledWith('Marked as intermediate', 'info');
         expect(actionMocks.requestDeleteForId).toHaveBeenCalledWith('C:/library/image.png');
     });
@@ -488,6 +498,7 @@ describe('AppContextMenu', () => {
                 fileOps={{}}
                 colOps={collectionOperationMocks as unknown as ReturnType<typeof useCollectionOperations>}
                 onMoveToCollection={onMoveToCollection}
+                onSetIntermediate={onSetIntermediate}
                 modals={modalMocks as unknown as ReturnType<typeof useModalManager>}
                 filters={createFilters()}
             />
@@ -525,7 +536,7 @@ describe('AppContextMenu', () => {
         expect(menu.onUnsetThumbnail).toBeUndefined();
         expect(menu.modelsForThumbnail).toEqual([]);
         expect(actionMocks.handlePinImage).not.toHaveBeenCalled();
-        expect(imageRepoMocks.toggleImageIntermediate).not.toHaveBeenCalled();
+        expect(onSetIntermediate).not.toHaveBeenCalled();
         expect(tauriMocks.invoke).not.toHaveBeenCalled();
     });
 
@@ -558,7 +569,7 @@ describe('AppContextMenu', () => {
         await menu.onToggleIntermediate?.();
 
         expect(clipboardWriteText).toHaveBeenCalledWith('Steps: ?, Sampler: ?, CFG scale: ?, Seed: ?, Size: 1024x768, Model: ?');
-        expect(imageRepoMocks.toggleImageIntermediate).toHaveBeenCalledWith('C:/library/image.png', false);
+        expect(onSetIntermediate).toHaveBeenCalledWith(['C:/library/image.png'], false);
         expect(toastMocks.addToast).toHaveBeenCalledWith('Unmarked as intermediate', 'info');
         expect(menu.modelsForThumbnail).toEqual([]);
     });
@@ -593,7 +604,7 @@ describe('AppContextMenu', () => {
 
         expect(collectionOperationMocks.removeImagesFromCollection).not.toHaveBeenCalled();
         expect(actionMocks.toggleFavorite).not.toHaveBeenCalled();
-        expect(imageRepoMocks.toggleImageIntermediate).not.toHaveBeenCalled();
+        expect(onSetIntermediate).not.toHaveBeenCalled();
         expect(actionMocks.requestDeleteForId).not.toHaveBeenCalled();
         expect(osMocks.showPathInFolder).not.toHaveBeenCalled();
         expect(osMocks.openFileInDefaultApp).not.toHaveBeenCalled();
