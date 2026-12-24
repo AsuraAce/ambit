@@ -72,6 +72,7 @@ type GlobalModalsProbe = {
     onExportConfirm: (name: string, folder: string) => void;
     onDeleteCollectionConfirm: () => void;
     onCollectionAction: (ids: string[], targetId: string, mode: 'add' | 'move', sourceId?: string) => Promise<void>;
+    collectionActionIds: string[] | null;
     onCloseExport: () => void;
     onSettingsSave: React.Dispatch<React.SetStateAction<AppSettings>>;
     onInvokeSync: () => void | Promise<void>;
@@ -135,6 +136,7 @@ type ViewerProbe = {
 
 type ContextMenuProbe = {
     onClose: () => void;
+    onAddToCollection: () => void;
     onMoveToCollection: () => void;
 };
 
@@ -220,7 +222,7 @@ const mocks = vi.hoisted(() => ({
         onPersisted?.();
         return true;
     }),
-    moveImagesBetweenCollections: vi.fn().mockResolvedValue(undefined),
+    moveImagesBetweenCollections: vi.fn().mockResolvedValue(true),
     addImagesToCollection: vi.fn().mockResolvedValue(true),
     deleteCollection: vi.fn().mockResolvedValue(undefined),
     updateCollectionFilters: vi.fn().mockResolvedValue(undefined),
@@ -1853,6 +1855,59 @@ describe('App orchestration', () => {
         expect(mocks.addToast).not.toHaveBeenCalledWith(expect.stringContaining('from collection'), 'info');
     });
 
+    it.each([
+        { action: 'onAddToCollection' as const, selected: [] as string[], clicked: 'two', expected: ['two'] },
+        { action: 'onAddToCollection' as const, selected: ['one'], clicked: 'two', expected: ['two'] },
+        { action: 'onMoveToCollection' as const, selected: ['one'], clicked: 'two', expected: ['two'] },
+        { action: 'onAddToCollection' as const, selected: ['one', 'two'], clicked: 'two', expected: null },
+    ])(
+        '$action on "$clicked" with $selected selected acts on $expected (null = the selection)',
+        ({ action, selected, clicked, expected }) => {
+            mocks.filters = createDefaultFilters({ collectionId: 'collection-a' });
+            mocks.selectedIds = new Set(selected);
+            render(<App />);
+
+            act(() => requireProbe(captured.appLayout, 'AppLayout').handlers.setContextMenu({ x: 1, y: 2, imageId: clicked }));
+            act(() => requireProbe(captured.contextMenu, 'AppContextMenu')[action]());
+
+            expect(mocks.modals.openModal).toHaveBeenCalledWith('addToCollection');
+            expect(requireProbe(captured.globalModals, 'GlobalModals').collectionActionIds).toEqual(expected);
+        }
+    );
+
+    it('acts on the selection again when the dialog is opened from the toolbar after a right-click', () => {
+        mocks.selectedIds = new Set(['one']);
+        render(<App />);
+
+        act(() => requireProbe(captured.appLayout, 'AppLayout').handlers.setContextMenu({ x: 1, y: 2, imageId: 'two' }));
+        act(() => requireProbe(captured.contextMenu, 'AppContextMenu').onAddToCollection());
+        act(() => requireProbe(captured.appLayout, 'AppLayout').handleOpenCollectionModal('add'));
+
+        expect(requireProbe(captured.globalModals, 'GlobalModals').collectionActionIds).toBeNull();
+    });
+
+    it('closes the collection dialog and clears the selection only after it was added', async () => {
+        mocks.selectedIds = new Set(['one']);
+        render(<App />);
+        const clearCount = mocks.clearSelection.mock.calls.length;
+        const pick = (ids: string[]) =>
+            act(async () => requireProbe(captured.globalModals, 'GlobalModals').onCollectionAction(ids, 'target', 'add'));
+
+        mocks.addImagesToCollection.mockResolvedValueOnce(false);
+        await pick(['one']);
+        expect(mocks.modals.closeModal).toHaveBeenCalledWith('addToCollection');
+        expect(mocks.clearSelection).toHaveBeenCalledTimes(clearCount);
+
+        await pick(['one']);
+        expect(mocks.clearSelection).toHaveBeenCalledTimes(clearCount + 1);
+
+        // Adding a right-clicked image leaves an unrelated selection alone.
+        act(() => requireProbe(captured.appLayout, 'AppLayout').handlers.setContextMenu({ x: 1, y: 2, imageId: 'two' }));
+        act(() => requireProbe(captured.contextMenu, 'AppContextMenu').onAddToCollection());
+        await pick(['two']);
+        expect(mocks.clearSelection).toHaveBeenCalledTimes(clearCount + 1);
+    });
+
     it('routes committed navbar searches by view and opens syntax help', () => {
         render(<App />);
 
@@ -2900,8 +2955,10 @@ describe('App orchestration', () => {
         render(<App />);
         const layout = requireProbe(captured.appLayout, 'AppLayout');
 
+        // Nothing is selected, so there is nothing the dialog could add.
         act(() => layout.handleOpenCollectionModal());
-        expect(mocks.modals.setAddToCollectionMode).toHaveBeenCalledWith('add');
+        expect(mocks.modals.openModal).not.toHaveBeenCalledWith('addToCollection');
+        expect(mocks.addToast).toHaveBeenCalledWith('Select images first', 'info');
 
         act(() => layout.setExportIds(new Set()));
         requireProbe(captured.globalModals, 'GlobalModals').onExportConfirm('all', 'C:/out');

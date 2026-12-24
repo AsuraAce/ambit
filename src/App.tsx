@@ -148,6 +148,8 @@ export default function App() {
     const [isSearchFocused, setIsSearchFocused] = useState(false);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [exportIds, setExportIds] = useState<Set<string>>(new Set());
+    // The images a right-click opened the collection dialog for; null when it acts on the selection.
+    const [collectionActionIds, setCollectionActionIds] = useState<string[] | null>(null);
     const [_gridLayout, setGridLayout] = useState<{ columns: number; rowHeight: number }>({ columns: 1, rowHeight: 200 });
 
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -616,14 +618,27 @@ export default function App() {
         });
     }, []);
 
-    const onMoveToCollection = useCallback(() => {
-        if (filters.collectionId) {
-            modals.setAddToCollectionMode('move');
-            modals.setSourceCollectionId(filters.collectionId);
+    // Right-clicking inside the selection acts on all of it; right-clicking any other image acts on that image alone.
+    const openCollectionModalFromMenu = useCallback(
+        (mode: 'add' | 'move', sourceCollectionId: string | null) => {
+            if (!contextMenu) return;
+            setCollectionActionIds(selectedIds.has(contextMenu.imageId) ? null : [contextMenu.imageId]);
+            modals.setAddToCollectionMode(mode);
+            modals.setSourceCollectionId(sourceCollectionId);
             modals.openModal('addToCollection');
-        }
+        },
+        [contextMenu, selectedIds, modals]
+    );
+
+    const onAddToCollection = useCallback(() => {
+        openCollectionModalFromMenu('add', null);
         setContextMenu(null);
-    }, [filters.collectionId, modals]);
+    }, [openCollectionModalFromMenu]);
+
+    const onMoveToCollection = useCallback(() => {
+        if (filters.collectionId) openCollectionModalFromMenu('move', filters.collectionId);
+        setContextMenu(null);
+    }, [filters.collectionId, openCollectionModalFromMenu]);
 
     const handleRemoveFromCollection = useCallback(async () => {
         if (filters.collectionId && selectedIds.size > 0) {
@@ -635,11 +650,16 @@ export default function App() {
 
     const handleOpenCollectionModal = useCallback(
         (mode: 'add' | 'move' = 'add') => {
+            if (selectedIds.size === 0) {
+                addToast('Select images first', 'info');
+                return;
+            }
+            setCollectionActionIds(null);
             modals.setAddToCollectionMode(mode);
             if (mode === 'add') modals.setSourceCollectionId(null);
             modals.openModal('addToCollection');
         },
-        [modals]
+        [addToast, modals, selectedIds]
     );
 
     const handleSetCollectionMembership = useCallback(
@@ -1255,13 +1275,14 @@ export default function App() {
                 }}
                 onRecoverMetadata={actions.executeMetadataRecovery}
                 onCollectionAction={async (ids, targetId, mode, sourceId) => {
-                    if (mode === 'move' && sourceId) {
-                        await colOps.moveImagesBetweenCollections(ids, sourceId, targetId);
-                    } else {
-                        await colOps.addImagesToCollection(ids, targetId);
-                    }
-                    clearSelection();
+                    modals.closeModal('addToCollection');
+                    const succeeded =
+                        mode === 'move' && sourceId
+                            ? await colOps.moveImagesBetweenCollections(ids, sourceId, targetId)
+                            : await colOps.addImagesToCollection(ids, targetId);
+                    if (succeeded && !collectionActionIds) clearSelection();
                 }}
+                collectionActionIds={collectionActionIds}
                 onCloseExport={() => setExportIds(new Set())}
                 exportIds={exportIds}
                 pendingViewerDeleteId={modals.pendingViewerDeleteId}
@@ -1455,9 +1476,9 @@ export default function App() {
                 actions={actions}
                 fileOps={fileOps}
                 colOps={colOps}
+                onAddToCollection={onAddToCollection}
                 onMoveToCollection={onMoveToCollection}
                 onSetIntermediate={handlers.handleSetIntermediate}
-                modals={modals}
                 filters={filters}
             />
         </div>

@@ -108,6 +108,7 @@ const setup = (overrides: Partial<React.ComponentProps<typeof GlobalModals>> = {
         onDeleteCollectionConfirm: vi.fn(),
         onRecoverMetadata: vi.fn(),
         onCollectionAction: vi.fn(),
+        collectionActionIds: null,
         onCloseExport: vi.fn(),
         exportIds: new Set(),
         pendingViewerDeleteId: null,
@@ -268,6 +269,12 @@ describe('GlobalModals', () => {
             await Promise.all([firstConfirmation, duplicateConfirmation]);
         });
         expect(latestCollectionConfirm()?.isLoading).toBe(false);
+    });
+
+    it('opens the collection dialog for a right-clicked image instead of the selection', async () => {
+        setup({ selectedIds: new Set(['a', 'b']), collectionActionIds: ['clicked'] });
+        await waitFor(() => expect(captures.props.addToCollection).toBeTruthy());
+        expect(captures.props.addToCollection.selectedIds).toEqual(['clicked']);
     });
 
     it('uses export and compare fallbacks and viewer-delete singular copy', async () => {

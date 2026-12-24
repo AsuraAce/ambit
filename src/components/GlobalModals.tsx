@@ -43,6 +43,8 @@ interface GlobalModalsProps {
     onDeleteCollectionConfirm: () => void | Promise<void>;
     onRecoverMetadata: (style: RecoveryStyle) => void;
     onCollectionAction: (ids: string[], targetId: string, mode: 'add' | 'move', sourceId?: string) => void;
+    /** The images the collection dialog acts on instead of the selection. */
+    collectionActionIds: string[] | null;
     onCloseExport: () => void;
     exportIds: Set<string>;
     pendingViewerDeleteId: string | null;
@@ -99,6 +101,7 @@ export const GlobalModals: React.FC<GlobalModalsProps> = ({
     onDeleteCollectionConfirm,
     onRecoverMetadata,
     onCollectionAction,
+    collectionActionIds,
     onCloseExport,
     exportIds,
     pendingViewerDeleteId,
@@ -253,7 +256,7 @@ export const GlobalModals: React.FC<GlobalModalsProps> = ({
                         onClose={() => closeModal('addToCollection')}
                         collections={collections}
                         smartCollections={smartCollections}
-                        selectedIds={Array.from(selectedIds)}
+                        selectedIds={collectionActionIds ?? Array.from(selectedIds)}
                         onConfirm={onCollectionAction}
                         mode={addToCollectionMode}
                         sourceCollectionId={sourceCollectionId ?? undefined}

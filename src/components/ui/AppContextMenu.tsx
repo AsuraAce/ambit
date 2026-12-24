@@ -13,7 +13,6 @@ import { copyImageToClipboard } from '../../services/imageClipboard';
 import { invoke } from '@tauri-apps/api/core';
 import type { useAppActions } from '../../hooks/useAppActions';
 import type { useCollectionOperations } from '../../hooks/useCollectionOperations';
-import type { useModalManager } from '../../hooks/useModalManager';
 import { isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../../stores/invokeOwnerScopeStore';
 
 interface AppContextMenuProps {
@@ -23,9 +22,9 @@ interface AppContextMenuProps {
     actions: ReturnType<typeof useAppActions>;
     fileOps: unknown;
     colOps: ReturnType<typeof useCollectionOperations>;
+    onAddToCollection: () => void;
     onMoveToCollection: () => void;
     onSetIntermediate: (ids: string[], isIntermediate: boolean) => Promise<boolean>;
-    modals: ReturnType<typeof useModalManager>;
     filters: FilterState;
 }
 
@@ -36,9 +35,9 @@ export const AppContextMenu: React.FC<AppContextMenuProps> = ({
     actions,
     fileOps: _fileOps,
     colOps,
+    onAddToCollection,
     onMoveToCollection,
     onSetIntermediate,
-    modals,
     filters,
 }) => {
     const { addToast } = useToast();
@@ -152,12 +151,7 @@ export const AppContextMenu: React.FC<AppContextMenuProps> = ({
                 }
                 onClose();
             }}
-            onAddToCollection={() => {
-                modals.setAddToCollectionMode('add');
-                modals.setSourceCollectionId(null);
-                modals.openModal('addToCollection');
-                onClose();
-            }}
+            onAddToCollection={onAddToCollection}
             onMoveToCollection={onMoveToCollection}
             onRemoveFromCollection={() => {
                 if (filters.collectionId && contextMenu.imageId) {
