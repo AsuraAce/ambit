@@ -138,6 +138,8 @@ export interface GetFacetsOptions {
     collectionId?: string;
     loraName?: string;
     scopedCountOverrides?: Partial<Record<FacetType, ScopedFacetCountInput>>;
+    /** Runs the scoped counts one after another, so they do not all read the library at once. */
+    countOneTypeAtATime?: boolean;
 }
 
 export interface ScopedFacetCountInput {
@@ -1167,20 +1169,23 @@ export const getFacets = async (
         }
 
         const scopedCountMaps = new Map<string, Map<string, number>>();
-        await Promise.all(
-            Array.from(scopedCountInputsByCacheType.entries()).map(async ([cacheType, scopedInput]) => {
-                if (!shouldUseScopedFacetOverlayByCacheType.get(cacheType)) return;
+        const countScopedType = async ([cacheType, scopedInput]: [string, ScopedFacetCountInput]) => {
+            if (!shouldUseScopedFacetOverlayByCacheType.get(cacheType)) return;
 
-                const countMaps = await getScopedFacetCountMaps(
-                    scopedInput.whereClause,
-                    scopedInput.params,
-                    [cacheType],
-                    scopedInput.collectionId,
-                    scopedInput.loraName
-                );
-                scopedCountMaps.set(cacheType, countMaps.get(cacheType) as Map<string, number>);
-            })
-        );
+            const countMaps = await getScopedFacetCountMaps(
+                scopedInput.whereClause,
+                scopedInput.params,
+                [cacheType],
+                scopedInput.collectionId,
+                scopedInput.loraName
+            );
+            scopedCountMaps.set(cacheType, countMaps.get(cacheType) as Map<string, number>);
+        };
+        if (options.countOneTypeAtATime) {
+            for (const entry of scopedCountInputsByCacheType) await countScopedType(entry);
+        } else {
+            await Promise.all(Array.from(scopedCountInputsByCacheType, countScopedType));
+        }
 
         const [cacheRows, diskRows] = await Promise.all([
             db.select<FacetCacheRow[]>(
