@@ -57,6 +57,8 @@ export const AppContextMenu: React.FC<AppContextMenuProps> = ({
 
     const activeImage = images.find((i) => i.id === contextMenu.imageId);
     const isGenerated = activeImage ? getEffectiveSourceKind(activeImage) === 'generated' : false;
+    // Maintenance > Intermediates lists only images, so a marked video would be hard to find again. Unmarking stays possible.
+    const canToggleIntermediate = isGenerated && !!activeImage && (!isVideoAsset(activeImage) || !!activeImage.metadata.isIntermediate);
     const collectionId = filters.collectionId;
     const activeCollection = collectionId
         ? collections.find((c) => c.id === collectionId) || smartCollections.find((c) => c.id === collectionId)
@@ -183,7 +185,7 @@ export const AppContextMenu: React.FC<AppContextMenuProps> = ({
                 onClose();
             }}
             onToggleIntermediate={
-                isGenerated
+                canToggleIntermediate
                     ? async () => {
                           if (contextMenu.imageId && !refuseWriteDuringOwnerSwitch(addToast)) {
                               await toggleImageIntermediate(contextMenu.imageId, !activeImage?.metadata?.isIntermediate);
