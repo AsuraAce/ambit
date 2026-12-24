@@ -1870,6 +1870,9 @@ describe('App orchestration', () => {
             act(() => requireProbe(captured.appLayout, 'AppLayout').handlers.setContextMenu({ x: 1, y: 2, imageId: clicked }));
             act(() => requireProbe(captured.contextMenu, 'AppContextMenu')[action]());
 
+            const isMove = action === 'onMoveToCollection';
+            expect(mocks.modals.setAddToCollectionMode).toHaveBeenLastCalledWith(isMove ? 'move' : 'add');
+            expect(mocks.modals.setSourceCollectionId).toHaveBeenLastCalledWith(isMove ? 'collection-a' : null);
             expect(mocks.modals.openModal).toHaveBeenCalledWith('addToCollection');
             expect(requireProbe(captured.globalModals, 'GlobalModals').collectionActionIds).toEqual(expected);
         }
@@ -1886,7 +1889,7 @@ describe('App orchestration', () => {
         expect(requireProbe(captured.globalModals, 'GlobalModals').collectionActionIds).toBeNull();
     });
 
-    it('closes the collection dialog and clears the selection only after it was added', async () => {
+    it('closes the collection dialog and deselects only the images that were added', async () => {
         mocks.selectedIds = new Set(['one']);
         render(<App />);
         const clearCount = mocks.clearSelection.mock.calls.length;
@@ -1896,16 +1899,16 @@ describe('App orchestration', () => {
         mocks.addImagesToCollection.mockResolvedValueOnce(false);
         await pick(['one']);
         expect(mocks.modals.closeModal).toHaveBeenCalledWith('addToCollection');
-        expect(mocks.clearSelection).toHaveBeenCalledTimes(clearCount);
+        expect(mocks.setSelectedIds).not.toHaveBeenCalled();
 
         await pick(['one']);
-        expect(mocks.clearSelection).toHaveBeenCalledTimes(clearCount + 1);
-
-        // Adding a right-clicked image leaves an unrelated selection alone.
-        act(() => requireProbe(captured.appLayout, 'AppLayout').handlers.setContextMenu({ x: 1, y: 2, imageId: 'two' }));
-        act(() => requireProbe(captured.contextMenu, 'AppContextMenu').onAddToCollection());
-        await pick(['two']);
-        expect(mocks.clearSelection).toHaveBeenCalledTimes(clearCount + 1);
+        // 'three' was selected while the add was still running, so it stays selected.
+        const updateSelection = mocks.setSelectedIds.mock.lastCall?.[0] as (prev: Set<string>) => Set<string>;
+        expect(updateSelection(new Set(['one', 'three']))).toEqual(new Set(['three']));
+        const updateLastSelected = mocks.setLastSelectedId.mock.lastCall?.[0] as (prev: string | null) => string | null;
+        expect(updateLastSelected('one')).toBeNull();
+        expect(updateLastSelected('three')).toBe('three');
+        expect(mocks.clearSelection).toHaveBeenCalledTimes(clearCount);
     });
 
     it('routes committed navbar searches by view and opens syntax help', () => {

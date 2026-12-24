@@ -1280,7 +1280,11 @@ export default function App() {
                         mode === 'move' && sourceId
                             ? await colOps.moveImagesBetweenCollections(ids, sourceId, targetId)
                             : await colOps.addImagesToCollection(ids, targetId);
-                    if (succeeded && !collectionActionIds) clearSelection();
+                    if (!succeeded) return;
+                    // The gallery stays usable during the write, so deselect only what was added or moved.
+                    const handledIds = new Set(ids);
+                    setSelectedIds((prev) => new Set([...prev].filter((id) => !handledIds.has(id))));
+                    setLastSelectedId((prev) => (prev && handledIds.has(prev) ? null : prev));
                 }}
                 collectionActionIds={collectionActionIds}
                 onCloseExport={() => setExportIds(new Set())}
