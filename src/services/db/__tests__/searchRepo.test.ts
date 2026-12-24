@@ -563,7 +563,7 @@ describe('searchRepo getFacets', () => {
         { countOneTypeAtATime: true, mostAtOnce: 1 },
         { countOneTypeAtATime: false, mostAtOnce: 3 },
     ])(
-        'holds $mostAtOnce database connection(s) for three scoped counts with countOneTypeAtATime=$countOneTypeAtATime',
+        'runs at most $mostAtOnce of three scoped counts at once with countOneTypeAtATime=$countOneTypeAtATime',
         async ({ countOneTypeAtATime, mostAtOnce }) => {
             const rows = [
                 { facet_type: 'checkpoints', resource_name: 'Flux', count: 8 },

@@ -138,7 +138,7 @@ export interface GetFacetsOptions {
     collectionId?: string;
     loraName?: string;
     scopedCountOverrides?: Partial<Record<FacetType, ScopedFacetCountInput>>;
-    /** Runs the scoped counts one after another, so they hold one pool connection instead of one each. */
+    /** Runs the scoped counts one after another, so they do not all read the library at once. */
     countOneTypeAtATime?: boolean;
 }
 

@@ -1153,80 +1153,98 @@ fn fallback_model_source(
     }
 }
 
-/// The stored values that read as the "Unknown" checkpoint and as the "Unknown" tool.
-const UNNAMED_CHECKPOINTS: [Option<&str>; 3] = [None, Some(""), Some("Unknown")];
-const UNNAMED_TOOLS: [Option<&str>; 2] = [None, Some("Unknown")];
+/// The ways an image can store no name, for the "Unknown" checkpoint and the "Unknown" tool.
+const UNNAMED_CHECKPOINT: [&str; 3] = [
+    "resolved_model_name IS NULL",
+    "resolved_model_name = ''",
+    "resolved_model_name = 'Unknown'",
+];
+const UNNAMED_TOOL: [&str; 2] = ["tool IS NULL", "tool = 'Unknown'"];
 
-/// SQL for the first visible image in `order` whose `name_column` holds one of `value_count`
-/// values, bound as `?1`, `?2` and so on. `columns` must include the columns of `order`.
+/// SQL over the visible images that match one of `lookups`, with `select` around the `columns` of
+/// every match and `per_lookup` closing each lookup. `visible` filters `scoped_count_images`.
 ///
-/// Each value is looked up on its own through an index that starts with the name. A `COALESCE`
-/// over the column cannot use one and reads every image row, which takes minutes on a large
-/// library (#629).
-fn first_named_image_sql(
+/// An image row is large, so reading one per image takes minutes on a large library (#629). Each
+/// lookup therefore walks an index that starts with the name, and an image of another owner is
+/// skipped by its row id, from the count index, before its row is read.
+fn visible_lookup_sql(
+    select: &str,
     columns: &str,
-    name_column: &str,
-    filter: &str,
-    order: &str,
-    value_count: usize,
+    lookups: &[&str],
+    per_lookup: &str,
+    visible: &str,
 ) -> String {
-    let lookups: Vec<String> = (1..=value_count)
-        .map(|index| {
+    let matches: Vec<String> = lookups
+        .iter()
+        .map(|lookup| {
             format!(
                 "SELECT * FROM (
-                    SELECT {columns} FROM scoped_images
-                    WHERE invoke_scope_hidden = 0 AND is_deleted = 0 AND {filter}
-                    AND {name_column} IS ?{index}
-                    ORDER BY {order} LIMIT 1
+                    SELECT {columns} FROM images
+                    WHERE is_deleted = 0 AND {lookup}
+                    AND +rowid IN (SELECT image_row FROM visible) {per_lookup}
                  )"
             )
         })
         .collect();
-    format!("{} ORDER BY {order} LIMIT 1", lookups.join(" UNION ALL "))
+    format!(
+        "WITH visible AS MATERIALIZED (
+            SELECT rowid AS image_row FROM scoped_count_images
+            WHERE invoke_scope_hidden = 0 AND is_deleted = 0 AND {visible}
+         )
+         SELECT {select} FROM ({})",
+        matches.join(" UNION ALL ")
+    )
 }
 
-/// The count comes from the index behind `scoped_count_images`, and each date from one end of the
-/// name's index range, so neither walks the image rows.
+/// SQL for the first unnamed checkpoint image in `order`, which must be among the `columns`.
+fn first_unnamed_checkpoint_sql(
+    columns: &str,
+    filter: &str,
+    order: &str,
+    with_assets: bool,
+) -> String {
+    let assets = if with_assets {
+        ""
+    } else {
+        "IFNULL(is_invoke_asset_gen, 0) = 0 AND"
+    };
+    format!(
+        "{} ORDER BY {order} LIMIT 1",
+        visible_lookup_sql(
+            "*",
+            columns,
+            &UNNAMED_CHECKPOINT,
+            &format!("AND {filter} ORDER BY {order} LIMIT 1"),
+            &format!("{assets} COALESCE(NULLIF(resolved_model_name, ''), 'Unknown') = 'Unknown'"),
+        )
+    )
+}
+
+/// `name` is bound as `?1` in `lookups` and `name_expression`.
 fn query_named_stats(
     conn: &rusqlite::Connection,
-    name_column: &str,
     name_expression: &str,
     name: &str,
-    stored_values: &[Option<&str>],
+    lookups: &[&str],
 ) -> Result<FacetStats, String> {
-    let count = conn
-        .query_row(
-            &format!(
-                "SELECT COUNT(*) FROM scoped_count_images
-                 WHERE invoke_scope_hidden = 0 AND is_deleted = 0
-                 AND IFNULL(is_invoke_asset_gen, 0) = 0
-                 AND {name_expression} = ?1"
-            ),
-            [name],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    let date = |order: &str| -> Result<Option<i64>, String> {
-        conn.query_row(
-            &first_named_image_sql(
-                "timestamp",
-                name_column,
-                "IFNULL(is_invoke_asset_gen, 0) = 0 AND timestamp IS NOT NULL",
-                order,
-                stored_values.len(),
-            ),
-            rusqlite::params_from_iter(stored_values),
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())
-    };
-
-    Ok(FacetStats {
-        count,
-        last_used_at: date("timestamp DESC")?,
-        created_at: date("timestamp ASC")?,
-    })
+    conn.query_row(
+        &visible_lookup_sql(
+            "COUNT(*), MAX(timestamp), MIN(timestamp)",
+            "timestamp",
+            lookups,
+            "",
+            &format!("IFNULL(is_invoke_asset_gen, 0) = 0 AND {name_expression} = ?1"),
+        ),
+        [name],
+        |row| {
+            Ok(FacetStats {
+                count: row.get(0)?,
+                last_used_at: row.get(1)?,
+                created_at: row.get(2)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn query_checkpoint_stats(
@@ -1245,10 +1263,9 @@ fn query_checkpoint_stats(
     if is_unknown {
         return query_named_stats(
             conn,
-            "resolved_model_name",
             "COALESCE(NULLIF(resolved_model_name, ''), 'Unknown')",
             name,
-            &UNNAMED_CHECKPOINTS,
+            &UNNAMED_CHECKPOINT,
         );
     } else {
         conn.query_row(
@@ -1285,17 +1302,13 @@ fn query_checkpoint_thumb(
 
     if is_unknown {
         conn.query_row(
-            &first_named_image_sql(
+            &first_unnamed_checkpoint_sql(
                 "id, thumbnail_path, COALESCE(privacy_hidden, 0), is_pinned, timestamp",
-                "resolved_model_name",
-                &format!(
-                    "IFNULL(is_invoke_asset_gen, 0) = 0 {privacy_filter}
-                     AND thumbnail_path IS NOT NULL AND thumbnail_path != ''"
-                ),
+                &format!("thumbnail_path IS NOT NULL AND thumbnail_path != '' {privacy_filter}"),
                 "is_pinned DESC, timestamp DESC",
-                UNNAMED_CHECKPOINTS.len(),
+                false,
             ),
-            UNNAMED_CHECKPOINTS,
+            [],
             map_row,
         )
     } else {
@@ -1327,19 +1340,13 @@ fn query_checkpoint_hash(
 ) -> Result<Option<String>, String> {
     if is_unknown {
         conn.query_row(
-            &first_named_image_sql(
+            &first_unnamed_checkpoint_sql(
                 "model_hash, timestamp",
-                "resolved_model_name",
-                if allow_asset_hash {
-                    "model_hash IS NOT NULL AND model_hash != ''"
-                } else {
-                    "IFNULL(is_invoke_asset_gen, 0) = 0
-                     AND model_hash IS NOT NULL AND model_hash != ''"
-                },
+                "model_hash IS NOT NULL AND model_hash != ''",
                 "timestamp DESC",
-                UNNAMED_CHECKPOINTS.len(),
+                allow_asset_hash,
             ),
-            UNNAMED_CHECKPOINTS,
+            [],
             |row| row.get::<_, String>(0),
         )
     } else {
@@ -1449,19 +1456,12 @@ fn refresh_tool_facet(conn: &rusqlite::Connection, name: &str) -> Result<bool, S
     )
     .map_err(|e| e.to_string())?;
 
-    let named = [Some(name)];
-    let stored_values: &[Option<&str>] = if name == "Unknown" {
-        &UNNAMED_TOOLS
+    let lookups: &[&str] = if name == "Unknown" {
+        &UNNAMED_TOOL
     } else {
-        &named
+        &["tool = ?1"]
     };
-    let stats = query_named_stats(
-        conn,
-        "tool",
-        "COALESCE(tool, 'Unknown')",
-        name,
-        stored_values,
-    )?;
+    let stats = query_named_stats(conn, "COALESCE(tool, 'Unknown')", name, lookups)?;
 
     let has_images = conn
         .query_row(
@@ -4725,7 +4725,7 @@ mod tests {
     }
 
     /// Adds the ways an image can have no name, for the tool and the checkpoint: missing, empty
-    /// and the literal "Unknown", with a pinned, a masked, an asset and a hidden-owner image.
+    /// and the literal "Unknown", with a pinned, a masked, an undated, an asset and another owner's image.
     fn create_unnamed_images_conn(mode: &str, owner: Option<&str>) -> rusqlite::Connection {
         let conn = create_two_owner_conn(mode, owner);
         conn.execute_batch(
@@ -4738,6 +4738,7 @@ mod tests {
              ('u-named','u3.png',70,1,NULL,'t/u-named.webp','h-named','Unknown','Unknown','{}',NULL,NULL),
              ('u-masked','u4.png',400,1,NULL,'t/u-masked.webp',NULL,NULL,'Unknown','{}',NULL,NULL),
              ('u-no-thumb','u5.png',500,1,NULL,NULL,NULL,'Unknown',NULL,'{}',NULL,NULL),
+             ('u-no-date','u8.png',NULL,0,NULL,'t/u-no-date.webp','h-no-date',NULL,NULL,'{}',NULL,NULL),
              ('u-asset','u6.png',5,1,'user','t/u-asset.webp','h-u-asset',NULL,NULL,'{}','invoke.db','owner-a'),
              ('u-other','u7.png',900,1,'general','t/u-other.webp','h-other',NULL,NULL,'{}','invoke.db','owner-b');
              UPDATE images SET user_masked = 1 WHERE id = 'u-masked';",
@@ -4756,80 +4757,77 @@ mod tests {
         }
     }
 
-    thread_local! {
-        static TRACED_SQL: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The database pages the connection has read so far, from its cache or from storage.
+    fn pages_read(conn: &rusqlite::Connection) -> i64 {
+        let count = |counter| {
+            let (mut current, mut highest) = (0, 0);
+            // SAFETY: the handle is open for the whole call and both outputs are local.
+            let status = unsafe {
+                rusqlite::ffi::sqlite3_db_status(
+                    conn.handle(),
+                    counter,
+                    &mut current,
+                    &mut highest,
+                    0,
+                )
+            };
+            assert_eq!(status, rusqlite::ffi::SQLITE_OK);
+            i64::from(current)
+        };
+        count(rusqlite::ffi::SQLITE_DBSTATUS_CACHE_HIT)
+            + count(rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS)
     }
 
-    /// Whether the statement reads a column from the `images` table rather than from an index. The
-    /// query plan does not call an index with expressions covering, so this looks at the opcodes.
-    fn reads_image_rows(conn: &rusqlite::Connection, sql: &str) -> bool {
-        let images_root: i64 = conn
-            .query_row(
-                "SELECT rootpage FROM sqlite_schema WHERE name = 'images'",
-                [],
-                |row| row.get(0),
+    // An image row is about 40 KB, so reading one per image takes minutes on a large library, and
+    // every new or edited image makes its tool and checkpoint refresh (#629). Pages are counted
+    // because a plan that looks the name up can still read every row of another owner.
+    #[test]
+    fn unnamed_and_tool_refreshes_do_not_read_a_row_per_image() {
+        const IMAGES: i64 = 3000;
+        for (mode, owner) in [
+            ("all", None),
+            ("owner", Some("owner-a")),
+            ("owner", Some("owner-none")),
+        ] {
+            let mut conn = create_unnamed_images_conn(mode, owner);
+            // Older and newer than every image of owner-a, so neither end of an index is theirs.
+            conn.execute(
+                "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < ?1)
+                 INSERT INTO images (
+                    id, path, timestamp, is_pinned, invoke_image_category, thumbnail_path,
+                    model_hash, tool, metadata_json, invoke_source_id, invoke_owner_id
+                 )
+                 SELECT 'many-' || v, 'many-' || v, CASE WHEN v % 2 THEN -v ELSE 10000 + v END, 1,
+                        'general', 't/many-' || v || '.webp', 'h-many', CASE WHEN v % 3 THEN 'InvokeAI' END,
+                        '{}', 'invoke.db', 'owner-b'
+                 FROM n",
+                [IMAGES],
             )
             .unwrap();
-        let ops: Vec<(String, i64, i64)> = conn
-            .prepare(&format!("EXPLAIN {sql}"))
-            .unwrap()
-            .query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        ops.iter().any(|(op, cursor, _)| {
-            op == "Column"
-                && ops.iter().any(|(open, opened, root)| {
-                    open == "OpenRead" && opened == cursor && *root == images_root
-                })
-        })
-    }
-
-    // An image row is about 40 KB, so one scan of `images` takes minutes on a large library, and
-    // every new or edited image makes its tool and checkpoint refresh (#629).
-    #[test]
-    fn unnamed_and_tool_refreshes_never_scan_the_image_table() {
-        let mut conn = create_unnamed_images_conn("all", None);
-        conn.trace(Some(|sql| {
-            TRACED_SQL.with_borrow_mut(|traced| traced.push(sql.to_string()));
-        }));
-        refresh_live_facet_resources(&mut conn, &touch_unnamed_and_every_tool()).unwrap();
-        conn.trace(None);
-
-        let image_reads: Vec<String> = TRACED_SQL.with_borrow_mut(|traced| {
-            traced
-                .drain(..)
-                .filter(|sql| sql.trim_start().starts_with("SELECT"))
-                .filter(|sql| sql.contains("scoped_"))
-                .collect()
-        });
-        assert!(image_reads.len() >= 10, "the refresh reads were traced");
-        for sql in image_reads {
-            let plan: Vec<String> = conn
-                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-                .unwrap()
-                .query_map([], |row| row.get(3))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
-            // `i` is the images table inside the scoped views. Counts may walk the small covering
-            // index; every other read must look the name up. SQLite picks other indexes on this
-            // tiny table, so a plan that merely avoids a scan proves nothing.
-            let image_steps: Vec<&String> = plan
-                .iter()
-                .filter(|step| step.starts_with("SCAN i") || step.starts_with("SEARCH i "))
-                .collect();
-            let is_cheap = |step: &str| {
-                if sql.contains("scoped_count_images") {
-                    step.contains("idx_images_scope_counts_v1") && !reads_image_rows(&conn, &sql)
-                } else {
-                    step.contains("tool=?") || step.contains("resolved_model_name=?")
-                }
-            };
-            assert!(
-                !image_steps.is_empty() && image_steps.iter().all(|step| is_cheap(step)),
-                "reads image rows without looking up the name: {sql}\n{plan:#?}"
-            );
+            for (label, touches) in [
+                (
+                    "tools",
+                    FacetResourceTouches {
+                        checkpoints: vec![],
+                        ..touch_unnamed_and_every_tool()
+                    },
+                ),
+                (
+                    "Unknown model",
+                    FacetResourceTouches {
+                        tools: vec![],
+                        ..touch_unnamed_and_every_tool()
+                    },
+                ),
+            ] {
+                let before = pages_read(&conn);
+                refresh_live_facet_resources(&mut conn, &touches).unwrap();
+                let pages = pages_read(&conn) - before;
+                assert!(
+                    pages < IMAGES / 2,
+                    "{label} read {pages} pages for {IMAGES} images in {mode} {owner:?}"
+                );
+            }
         }
     }
 

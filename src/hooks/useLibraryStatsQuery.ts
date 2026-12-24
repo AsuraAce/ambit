@@ -257,7 +257,7 @@ export const useLibraryStatsQuery = ({
                 collectionId: queryInput!.collectionId,
                 loraName: queryInput!.loraName,
                 scopedCountOverrides,
-                // Leaves the repair and the gallery their database connections.
+                // Leaves the repair and the gallery room to read.
                 countOneTypeAtATime: useLibraryStore.getState().isOwnerCacheRepairing,
             });
         },
