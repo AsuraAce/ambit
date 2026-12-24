@@ -786,7 +786,7 @@ describe('AppLayout', () => {
                 handleImageClick={handleImageClick}
                 handleRangeSelection={handleRangeSelection}
                 actions={{ handlePinImage }}
-                handlers={{ setImages: vi.fn(), setContextMenu }}
+                handlers={{ setContextMenu }}
                 modals={{ isPinnedShelfCollapsed: false, setIsPinnedShelfCollapsed }}
             />
         );
@@ -889,7 +889,7 @@ describe('AppLayout', () => {
                 filters={{ collectionId: 'collection-1', pinnedOnly: false }}
                 handleImageClick={handleImageClick}
                 actions={{ handlePinImage }}
-                handlers={{ setImages: vi.fn(), setContextMenu }}
+                handlers={{ setContextMenu }}
                 modals={{ isPinnedShelfCollapsed: false, setIsPinnedShelfCollapsed: vi.fn() }}
             />
         );

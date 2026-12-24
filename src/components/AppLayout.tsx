@@ -79,7 +79,6 @@ interface GridLayoutPosition {
 
 type AddToast = (message: string, type?: ToastMessage['type']) => void;
 type AppHandlers = ReturnType<typeof useAppHandlers> & {
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     setContextMenu: React.Dispatch<React.SetStateAction<ContextMenuState | null>>;
 };
 
@@ -377,7 +376,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                 isSelected={selectedIds.has(img.id)}
                 selectedIds={selectedIds}
                 maskedKeywords={effectiveMaskedKeywords}
-                setImages={handlers.setImages}
                 onClick={(e, id, idx, revealGranted) => handleImageClick(e, id, idx, setSelectedImageIndex, revealGranted)}
                 onToggleSelection={handleSelectionToggle}
                 onToggleFavorite={(e, id) => toggleFavorite(id)}
@@ -561,7 +559,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                             onRemoveFromLibrary={handlers.handleRemoveFromLibrary}
                                             onDeleteFile={handlers.handleDeleteFile}
                                             onEmptyTrash={handlers.handleEmptyTrash}
-                                            onGroupImages={handlers.handleGroupImages}
                                             onViewImage={(id) => setViewingImageId(id)}
                                             onRegenerateThumbnails={fileOps.regenerateThumbnails}
                                             maskedKeywords={effectiveMaskedKeywords}
@@ -638,7 +635,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                                         onToggleCollapse={() => modals.setIsPinnedShelfCollapsed((p: boolean) => !p)}
                                                         selectedIds={selectedIds}
                                                         maskedKeywords={effectiveMaskedKeywords}
-                                                        setImages={handlers.setImages}
                                                         onImageClick={(e, id, index, revealGranted) =>
                                                             handleImageClick(e, id, index, setSelectedImageIndex, revealGranted)
                                                         }

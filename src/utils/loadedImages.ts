@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { AIImage } from '../types';
-import { updateImagesQueryCaches } from './imageQueryCache';
+import { removeImagesFromQueryCaches, updateImagesQueryCaches } from './imageQueryCache';
 
 type ImageChange = (image: AIImage) => AIImage;
 
@@ -10,6 +10,8 @@ export interface LoadedImageHolder {
     find: (id: string) => AIImage | undefined;
     /** Applies `change` to every copy the view holds. `change` returns the same object for an image it leaves alone. */
     update: (change: ImageChange) => void;
+    /** Drops every copy the view holds of images that left the library. */
+    remove: (ids: ReadonlySet<string>) => void;
 }
 
 // In lookup order: what Maintenance shows comes from its own lists, and the viewer prefers the gallery's
@@ -38,6 +40,7 @@ export const useLoadedImages = (view: LoadedImageView, holder: LoadedImageHolder
             registerLoadedImages(view, {
                 find: (id) => latest.current.find(id),
                 update: (change) => latest.current.update(change),
+                remove: (ids) => latest.current.remove(ids),
             }),
         [view]
     );
@@ -65,11 +68,21 @@ export const updateLoadedImage = (id: string, change: ImageChange): void => {
     updateLoadedImages((image) => (image.id === id ? change(image) : image));
 };
 
+/** Takes images that left the library out of every open view. */
+export const removeLoadedImages = (ids: Iterable<string>): void => {
+    const removedIds = new Set(ids);
+    if (removedIds.size > 0) holders.forEach((holder) => holder.remove(removedIds));
+};
+
 /** Applies `change` to a list; returns the same list when no image in it changed. */
 export const changeImages = (images: AIImage[], change: ImageChange): AIImage[] => {
     const next = images.map(change);
     return next.some((image, index) => image !== images[index]) ? next : images;
 };
+
+/** The list without the images in `ids`; the same list when it holds none of them. */
+export const withoutImages = (images: AIImage[], ids: ReadonlySet<string>): AIImage[] =>
+    images.some((image) => ids.has(image.id)) ? images.filter((image) => !ids.has(image.id)) : images;
 
 /**
  * The gallery's list together with the saved pages it is refilled from: a change made only to the list
@@ -84,5 +97,9 @@ export const galleryImageHolder = (
     update: (change) => {
         setImages((previous) => changeImages(previous, change));
         updateImagesQueryCaches(queryClient, change);
+    },
+    remove: (ids) => {
+        setImages((previous) => withoutImages(previous, ids));
+        removeImagesFromQueryCaches(queryClient, ids);
     },
 });

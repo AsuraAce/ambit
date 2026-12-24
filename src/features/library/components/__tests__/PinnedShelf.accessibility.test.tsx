@@ -42,7 +42,6 @@ describe('PinnedShelf collapse control', () => {
                     onToggleCollapse={onToggleCollapse}
                     selectedIds={new Set()}
                     maskedKeywords={[]}
-                    setImages={vi.fn()}
                     onImageClick={vi.fn()}
                     onToggleSelection={vi.fn()}
                     onTogglePin={vi.fn()}

@@ -35,11 +35,10 @@ export const useFileOperations = ({
 
     const thumbnailOps = useThumbnailOps({
         images,
-        setImages,
         refreshCollectionThumbnails,
     });
 
-    const maintenanceOps = useMaintenanceOps({ setImages, refreshCollections, settings });
+    const maintenanceOps = useMaintenanceOps({ refreshCollections, settings });
 
     return {
         // State

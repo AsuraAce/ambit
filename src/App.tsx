@@ -60,8 +60,7 @@ import { pickVideoPaths } from './services/videoService';
 import { pickLibraryFiles } from './services/assetScope';
 import { getImageWithFullMetadata } from './services/db/imageRepo';
 import { INVOKE_REFERENCE_QUERY_KEY } from './services/db/invokeReferenceRepo';
-import type { ActiveImageStateAdapter } from './hooks/activeImageState';
-import { changeImages, useLoadedImages, type LoadedImageHolder } from './utils/loadedImages';
+import { changeImages, useLoadedImages, withoutImages, type LoadedImageHolder } from './utils/loadedImages';
 import { getEffectiveMaskedKeywords, isImageMasked } from './utils/maskingUtils';
 import { useLibraryModelOptions } from './features/viewer/hooks/useLibraryModelOptions';
 import { startupDiagnostics } from './utils/startupDiagnostics';
@@ -243,6 +242,41 @@ export default function App() {
             return snapshot;
         });
     }, []);
+    // Takes images out of the open viewer. When the one on screen goes, the next one shows; when none
+    // is left, or it was opened on its own, the viewer closes.
+    const removeFromViewer = useCallback(
+        (ids: ReadonlySet<string>) => {
+            const selectedIndex = selectedImageIndexRef.current;
+            const viewingId = viewingImageIdRef.current;
+            if (selectedIndex === null && viewingId === null) return;
+
+            const previousImages = viewerSessionImagesRef.current ?? imagesRef.current;
+            const nextImages = withoutImages(previousImages, ids);
+            const displayedImageId = viewingId ?? (selectedIndex !== null ? previousImages[selectedIndex]?.id : undefined);
+            if (nextImages !== previousImages) {
+                viewerSessionImagesRef.current = nextImages;
+                setViewerSessionImages(nextImages);
+            }
+            if (!displayedImageId) return;
+
+            let nextIndex: number | null;
+            if (ids.has(displayedImageId)) {
+                const displayedIndex = previousImages.findIndex((image) => image.id === displayedImageId);
+                const keptBefore = previousImages.slice(0, Math.max(displayedIndex, 0)).filter((image) => !ids.has(image.id)).length;
+                nextIndex = displayedIndex === -1 || nextImages.length === 0 ? null : Math.min(keptBefore, nextImages.length - 1);
+            } else {
+                // An image opened by its id has no position to correct.
+                if (viewingId) return;
+                nextIndex = nextImages.findIndex((image) => image.id === displayedImageId);
+            }
+
+            selectedImageIndexRef.current = nextIndex;
+            viewingImageIdRef.current = null;
+            setSelectedImageIndex(nextIndex);
+            setViewingImageId(null);
+        },
+        [setSelectedImageIndex, setViewingImageId]
+    );
     const viewerImageHolder = React.useMemo<LoadedImageHolder>(
         () => ({
             find: (imageId) =>
@@ -257,25 +291,14 @@ export default function App() {
                 });
                 setDirectViewerImage((previous) => previous && change(previous));
             },
-        }),
-        [directViewerImage, viewerSessionImages]
-    );
-    useLoadedImages('viewer', viewerImageHolder);
-    // For deletes, which do not go through the loaded images yet (#711).
-    const activeImageState = React.useMemo<ActiveImageStateAdapter>(
-        () => ({
-            removeImage: (imageId) => {
-                setDirectViewerImage((previous) => (previous?.id === imageId ? null : previous));
-                if (viewingImageIdRef.current === imageId) {
-                    viewingImageIdRef.current = null;
-                    selectedImageIndexRef.current = null;
-                    setViewingImageId(null);
-                    setSelectedImageIndex(null);
-                }
+            remove: (ids) => {
+                setDirectViewerImage((previous) => (previous && ids.has(previous.id) ? null : previous));
+                removeFromViewer(ids);
             },
         }),
-        [setSelectedImageIndex, setViewingImageId]
+        [directViewerImage, removeFromViewer, viewerSessionImages]
     );
+    useLoadedImages('viewer', viewerImageHolder);
     // const images = useSearchStore(s => s.images);
     // const setImages = useSearchStore(s => s.setImages);
     // const filters = useSearchStore(s => s.filters);
@@ -338,7 +361,7 @@ export default function App() {
     const refreshCollectionThumbnails = useCollectionStore((s) => s.refreshCollectionThumbnails);
     const { refreshMaintenanceCounts } = useWatchers();
 
-    const handlers = useAppHandlers({ setImages, refreshMaintenanceCounts, refreshHiddenAvailability });
+    const handlers = useAppHandlers({ refreshMaintenanceCounts, refreshHiddenAvailability });
 
     const [availableTags, setAvailableTags] = useState<string[]>([]);
     const { toggleAiSearch, submitSearch, inputRef, isAiSearchEnabled, isSearchingAi } = useAiSearchLogic({
@@ -374,16 +397,13 @@ export default function App() {
     const actions = useAppActions({
         viewingImageId,
         selectedImageIndex,
-        setSelectedImageIndex,
         viewerImages: viewerSessionImages ?? images,
-        setViewerSessionImages,
         fileOps,
         selectedIds,
         setSelectedIds,
         lastSelectedId,
         imagesQueryKey,
         modalManager: modals,
-        activeImageState,
     });
 
     const { handleDropFiles } = useDropImport({
@@ -664,39 +684,11 @@ export default function App() {
     const reconcileGlobalViewerAfterRemoval = useCallback(
         (imageId: string, collectionId: string) => {
             if (activeCollectionIdRef.current !== collectionId) return;
-
-            const selectedIndex = selectedImageIndexRef.current;
-            const viewingId = viewingImageIdRef.current;
-            if (selectedIndex === null && viewingId === null) return;
-
-            const previousImages = viewerSessionImagesRef.current ?? imagesRef.current;
-            const removedIndex = previousImages.findIndex((candidate) => candidate.id === imageId);
-            if (removedIndex === -1) return;
-
-            const displayedImageId = viewingId ?? (selectedIndex !== null ? previousImages[selectedIndex]?.id : undefined);
-            const nextImages = previousImages.filter((candidate) => candidate.id !== imageId);
-            imagesRef.current = nextImages;
-            viewerSessionImagesRef.current = nextImages;
-            setViewerSessionImages(nextImages);
-
-            if (!displayedImageId) return;
-
-            if (viewingId && viewingId !== imageId) return;
-
-            const nextIndex =
-                displayedImageId === imageId
-                    ? nextImages.length === 0
-                        ? null
-                        : Math.min(removedIndex, nextImages.length - 1)
-                    : nextImages.findIndex((candidate) => candidate.id === displayedImageId);
-            if (nextIndex === -1) return;
-
-            selectedImageIndexRef.current = nextIndex;
-            viewingImageIdRef.current = null;
-            setSelectedImageIndex(nextIndex);
-            setViewingImageId(null);
+            // An image opened on its own is still in the library, so its viewer stays open.
+            const listed = (viewerSessionImagesRef.current ?? imagesRef.current).some((image) => image.id === imageId);
+            if (listed) removeFromViewer(new Set([imageId]));
         },
-        [setSelectedImageIndex, setViewingImageId]
+        [removeFromViewer]
     );
 
     const handleSetViewerCollectionMembership = useCallback(
@@ -1168,7 +1160,7 @@ export default function App() {
                         scrollContainerRef={scrollContainerRef}
                         images={libraryPresentation.images}
                         modelOptions={modelOptions}
-                        handlers={{ ...handlers, setImages, setContextMenu }}
+                        handlers={{ ...handlers, setContextMenu }}
                         setViewingImageId={setViewingImageId}
                         onMaintenanceViewerOpenChange={setIsMaintenanceViewerOpen}
                         onOpenReferencedImage={handleOpenReferencedImage}

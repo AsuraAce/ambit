@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AIImage, GeneratorTool } from '../../types';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useThumbnailOps } from '../useThumbnailOps';
+import { QueryClient } from '@tanstack/react-query';
+import { updateLoadedImage } from '../../utils/loadedImages';
+import { openEveryView } from '../../test/loadedImages';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
 const mocks = vi.hoisted(() => ({
@@ -65,16 +68,14 @@ describe('useThumbnailOps', () => {
     });
 
     const setup = (images: AIImage[] = []) => {
-        const setImages = vi.fn();
         const refreshCollectionThumbnails = vi.fn().mockResolvedValue(undefined);
         const hook = renderHook(() =>
             useThumbnailOps({
                 images,
-                setImages,
                 refreshCollectionThumbnails,
             })
         );
-        return { ...hook, setImages, refreshCollectionThumbnails };
+        return { ...hook, refreshCollectionThumbnails };
     };
 
     it('rejects regeneration in browser mock mode', async () => {
@@ -130,20 +131,55 @@ describe('useThumbnailOps', () => {
             return [updated];
         });
         const onProgress = vi.fn();
-        const { result, setImages, refreshCollectionThumbnails } = setup([candidate, image('two', true)]);
+        const { result, refreshCollectionThumbnails } = setup([candidate, image('two', true)]);
 
         await act(async () => result.current.regenerateThumbnails(['one']));
 
         expect(mocks.regenerate).toHaveBeenCalledWith([candidate], expect.any(Function), expect.any(AbortSignal));
-        expect(setImages).toHaveBeenCalledWith(expect.any(Function));
-        const updater = setImages.mock.calls[0][0] as (images: AIImage[]) => AIImage[];
-        expect(updater([candidate, image('two', true)])).toEqual([updated, image('two', true)]);
         expect(refreshCollectionThumbnails).toHaveBeenCalledWith(false, true);
         expect(mocks.addToast).toHaveBeenCalledWith('Successfully optimized 1 of 1 thumbnails.', 'success');
         expect(useLibraryStore.getState().isRegeneratingThumbnails).toBe(false);
         expect(useLibraryStore.getState().thumbnailProgress).toBeNull();
         expect(useLibraryStore.getState().thumbnailAbortController).toBeNull();
         expect(onProgress).not.toHaveBeenCalled();
+    });
+
+    // A run takes a while, and the images stay editable meanwhile.
+    it('shows a new thumbnail in every open view and keeps an edit made during the run', async () => {
+        const other = image('two', true);
+        const views = openEveryView(new QueryClient(), [image('one'), other]);
+        mocks.getImagesByIds.mockResolvedValue([image('one')]);
+        mocks.regenerate.mockImplementation(async ([candidate]: AIImage[]) => {
+            updateLoadedImage('one', (current) => ({ ...current, isFavorite: true }));
+            return [{ ...candidate, thumbnailUrl: 'C:/thumb.webp' }];
+        });
+        const { result } = setup();
+
+        await act(async () => result.current.regenerateThumbnails(['one']));
+
+        const { pages, ...open } = views.shown();
+        for (const [view, images] of Object.entries(open))
+            expect(images).toEqual([
+                { ...image('one'), notes: view, isFavorite: true, thumbnailUrl: 'C:/thumb.webp' },
+                { ...other, notes: view },
+            ]);
+        expect(pages).toEqual(open.gallery);
+        views.close();
+    });
+
+    it('leaves every open view as it is when the run fails', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const views = openEveryView(new QueryClient(), [image('one')]);
+        const before = views.shown();
+        mocks.getImagesByIds.mockResolvedValue([image('one')]);
+        mocks.regenerate.mockRejectedValue(new Error('generation failed'));
+        const { result } = setup();
+
+        await act(async () => result.current.regenerateThumbnails(['one']));
+
+        expect(views.shown()).toEqual(before);
+        views.close();
+        error.mockRestore();
     });
 
     it('forwards callback progress and reports cancellation after partial updates', async () => {

@@ -11,7 +11,6 @@ interface PinnedShelfProps {
     // Props required for GridItem
     selectedIds: Set<string>;
     maskedKeywords: string[];
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     onImageClick: (e: React.MouseEvent, id: string, index: number, revealGranted?: boolean) => void;
     onToggleSelection: (e: React.MouseEvent, id: string) => void;
     onTogglePin: (e: React.MouseEvent, id: string) => void;
@@ -29,7 +28,6 @@ export const PinnedShelf: React.FC<PinnedShelfProps> = ({
     onToggleCollapse,
     selectedIds,
     maskedKeywords,
-    setImages,
     onImageClick,
     onToggleSelection,
     onTogglePin,
@@ -209,7 +207,6 @@ export const PinnedShelf: React.FC<PinnedShelfProps> = ({
                                     isSelected={selectedIds.has(img.id)}
                                     selectedIds={selectedIds}
                                     maskedKeywords={maskedKeywords}
-                                    setImages={setImages}
                                     onClick={onImageClick}
                                     onToggleSelection={onToggleSelection}
                                     onTogglePin={onTogglePin}

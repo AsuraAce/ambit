@@ -5,7 +5,7 @@ import type { MaintenanceTab } from '../../../hooks/useMaintenanceData';
 import { useLibraryStore } from '../../../stores/libraryStore';
 import { type AIImage, type VideoAsset, GeneratorTool } from '../../../types';
 import type { DeleteRemovedImagesResult } from '../../../bindings';
-import { findLoadedImage, updateLoadedImage } from '../../../utils/loadedImages';
+import { findLoadedImage, removeLoadedImages, updateLoadedImage } from '../../../utils/loadedImages';
 import { MaintenanceView } from './MaintenanceView';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../../test/ownerSwitch';
 
@@ -765,7 +765,7 @@ describe('MaintenanceView', () => {
     it('cleans hydrated missing results through selected and viewer removal paths', async () => {
         const hydrated = createImage({ id: 'missing-scan', isMissing: true });
         imageRepoMock.getImagesByIds.mockResolvedValue([hydrated]);
-        const onRemoveFromLibrary = vi.fn().mockResolvedValue(undefined);
+        const onRemoveFromLibrary = vi.fn(async (ids: string[]) => removeLoadedImages(ids));
         renderView({ onRemoveFromLibrary });
 
         fireEvent.click(await screen.findByText('Scan Missing'));
@@ -785,18 +785,33 @@ describe('MaintenanceView', () => {
         expect(onRemoveFromLibrary).toHaveBeenNthCalledWith(2, ['missing-scan']);
     });
 
+    // The library may no longer have a scanned image, for example after switching the InvokeAI owner.
+    it.each([
+        ['purging', ['Purge Missing']],
+        ['deleting the selection', ['Select All Missing', 'Delete Missing']],
+        ['viewer cleanup', ['Open Missing Viewer', 'Viewer Cleanup']],
+    ])('drops a scanned image that was not in the library anymore after %s', async (_name, clicks) => {
+        imageRepoMock.getImagesByIds.mockResolvedValue([createImage({ id: 'missing-scan', isMissing: true })]);
+        renderView({ onRemoveFromLibrary: vi.fn().mockResolvedValue(undefined) });
+        fireEvent.click(await screen.findByText('Scan Missing'));
+        await waitFor(() => expect(screen.getByTestId('missing-count').textContent).toBe('1'));
+
+        clicks.forEach((label) => fireEvent.click(screen.getByText(label)));
+
+        await waitFor(() => expect(screen.getByTestId('missing-count').textContent).toBe('0'));
+    });
+
     it('purges the complete missing result and clears it immediately', async () => {
         maintenanceDataMock.localMissingImages = [
             createImage({ id: 'missing-a', isMissing: true }),
             createImage({ id: 'missing-b', isMissing: true }),
         ];
-        const onRemoveFromLibrary = vi.fn().mockResolvedValue(undefined);
+        const onRemoveFromLibrary = vi.fn(async (ids: string[]) => removeLoadedImages(ids));
         renderView({ onRemoveFromLibrary });
 
         fireEvent.click(screen.getByText('Purge Missing'));
         await waitFor(() => expect(onRemoveFromLibrary).toHaveBeenLastCalledWith(['missing-a', 'missing-b']));
-        expect(maintenanceDataMock.refreshData).toHaveBeenCalledWith('missing', false);
-        expect(maintenanceDataMock.setLocalMissingImages).toHaveBeenCalledWith([]);
+        await waitFor(() => expect(maintenanceDataMock.refreshData).toHaveBeenCalledWith('missing', false));
         expect(screen.getByTestId('missing-count').textContent).toBe('0');
     });
 
@@ -1271,6 +1286,59 @@ describe('MaintenanceView', () => {
 
         view.unmount();
         expect(findLoadedImage(listed.id)).toBeUndefined();
+    });
+
+    it('drops a removed image from every tab except Removed, and closes the viewer showing it', async () => {
+        const [removed, kept] = [createImage({ id: 'removed' }), createImage({ id: 'kept' })];
+        const lists = [
+            ['localMissingImages', 'setLocalMissingImages'],
+            ['localUntaggedImages', 'setLocalUntaggedImages'],
+            ['localUnoptimizedImages', 'setLocalUnoptimizedImages'],
+            ['localDuplicateCandidates', 'setLocalDuplicateCandidates'],
+            ['localIntermediateImages', 'setLocalIntermediateImages'],
+        ] as const;
+        for (const [list, setter] of lists) {
+            maintenanceDataMock[list] = [removed, kept];
+            maintenanceDataMock[setter].mockImplementation((update: (previous: AIImage[]) => AIImage[]) => {
+                maintenanceDataMock[list] = update(maintenanceDataMock[list]);
+            });
+        }
+        maintenanceDataMock.localDeletedImages = [removed];
+        renderView();
+        fireEvent.click(screen.getByText('Open Missing Viewer'));
+        expect(screen.getByTestId('maintenance-viewer').getAttribute('data-image-id')).toBe('removed');
+
+        act(() => removeLoadedImages(['removed']));
+
+        for (const [list] of lists) expect(maintenanceDataMock[list]).toEqual([kept]);
+        expect(maintenanceDataMock.setLocalDeletedImages).not.toHaveBeenCalled();
+        expect(screen.queryByTestId('maintenance-viewer')).toBeNull();
+    });
+
+    it('closes the comparison when one of its images is removed', async () => {
+        maintenanceDataMock.initializedTabs.add('duplicates');
+        maintenanceDataMock.localDuplicateCandidates = [createImage({ id: 'first' }), createImage({ id: 'second' })];
+        renderView();
+        fireEvent.click(screen.getByText('Tab duplicates'));
+        fireEvent.click(await screen.findByText('Compare Duplicates'));
+
+        act(() => removeLoadedImages(['other']));
+        expect(screen.queryByTestId('compare-modal')).not.toBeNull();
+        act(() => removeLoadedImages(['second']));
+        expect(screen.queryByTestId('compare-modal')).toBeNull();
+    });
+
+    // Delete acts on the whole selection, also on images that are no longer listed.
+    it('drops a removed image from the selection', async () => {
+        maintenanceDataMock.localMissingImages = [createImage({ id: 'removed' }), createImage({ id: 'kept' })];
+        const onRemoveFromLibrary = vi.fn().mockResolvedValue(undefined);
+        renderView({ onRemoveFromLibrary });
+        fireEvent.click(screen.getByText('Select All Missing'));
+
+        act(() => removeLoadedImages(['removed']));
+        fireEvent.click(screen.getByText('Delete Missing'));
+
+        await waitFor(() => expect(onRemoveFromLibrary).toHaveBeenCalledWith(['kept']));
     });
 
     // useAppActions changes the listed copy; its tests cover what a new kind changes.

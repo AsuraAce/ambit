@@ -6,6 +6,7 @@ import { Layers } from 'lucide-react';
 import { isImageMasked } from '../../../utils/maskingUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { commands } from '../../../bindings';
+import { updateLoadedImage } from '../../../utils/loadedImages';
 import { normalizePath, urlToPath } from '../../../utils/pathUtils';
 
 interface GridItemProps {
@@ -15,7 +16,6 @@ interface GridItemProps {
     isSelected: boolean;
     selectedIds: Set<string>;
     maskedKeywords: string[];
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     onClick: (e: React.MouseEvent, id: string, index: number, revealGranted?: boolean) => void;
     onToggleSelection: (e: React.MouseEvent, id: string) => void;
     onTogglePin: (e: React.MouseEvent, id: string) => void;
@@ -33,7 +33,6 @@ export const GridItem: React.FC<GridItemProps> = memo(
         isSelected,
         selectedIds, // Passed for multi-select logic if needed
         maskedKeywords,
-        setImages,
         onClick,
         onToggleSelection,
         onTogglePin,
@@ -70,7 +69,7 @@ export const GridItem: React.FC<GridItemProps> = memo(
                         return;
                     }
 
-                    setImages((prev) => prev.map((img) => (img.id === image.id ? { ...img, isMissing: true } : img)));
+                    updateLoadedImage(image.id, (current) => ({ ...current, isMissing: true }));
                 })
                 .catch((error) => {
                     console.error('[GridItem] Failed to verify image path after load error', error);
