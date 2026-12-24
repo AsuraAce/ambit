@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AIImage, GeneratorTool, getDetectedSourceKind, isVideoAsset, type SourceKind, type VideoGenerationMode } from '../../../types';
+import { AIImage, GeneratorTool, isVideoAsset, type SourceKind, type VideoGenerationMode } from '../../../types';
 import { DuplicateFinder } from './DuplicateFinder';
 import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import { ImageViewer } from '../../../features/viewer/components/ImageViewer';
@@ -248,35 +248,24 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             setLocalUnoptimizedImages(changeList);
             setLocalDuplicateCandidates(changeList);
             setLocalIntermediateImages(changeList);
+            setCompareImages((previous) => previous && [change(previous[0]), change(previous[1])]);
         },
         [setLocalDuplicateCandidates, setLocalIntermediateImages, setLocalMissingImages, setLocalUnoptimizedImages, setLocalUntaggedImages]
     );
     useLoadedImages('maintenance', {
         find: (id) =>
-            [missingImages, localUntaggedImages, localUnoptimizedImages, localDuplicateCandidates, localIntermediateImages]
+            [
+                missingImages,
+                localUntaggedImages,
+                localUnoptimizedImages,
+                localDuplicateCandidates,
+                localIntermediateImages,
+                compareImages ?? [],
+            ]
                 .flat()
                 .find((image) => image.id === id),
         update: changeListedImages,
     });
-
-    const handleSetImageKind = useCallback(
-        async (id: string, sourceKindOverride: SourceKind | null) => {
-            if (!onSetImageKind) return;
-            await onSetImageKind(id, sourceKindOverride);
-
-            changeListedImages((image) => {
-                if (image.id !== id) return image;
-                const sourceKind = sourceKindOverride ?? getDetectedSourceKind(image);
-                return {
-                    ...image,
-                    sourceKindOverride: sourceKindOverride ?? undefined,
-                    sourceKind,
-                    displayTimestamp: sourceKind === 'photograph' ? (image.captureWallTimeMs ?? image.timestamp) : image.timestamp,
-                };
-            });
-        },
-        [onSetImageKind, changeListedImages]
-    );
 
     // --- Selection Hook ---
     const {
@@ -373,19 +362,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             selectionRangeHandler(indexes, isAdditive);
         },
         [selectionRangeHandler]
-    );
-
-    const handleCompareTogglePin = useCallback(
-        (id: string, isPinned: boolean) => {
-            setCompareImages((prev) => {
-                return [
-                    prev![0].id === id ? { ...prev![0], isPinned } : prev![0],
-                    prev![1].id === id ? { ...prev![1], isPinned } : prev![1],
-                ];
-            });
-            onTogglePin!(id, isPinned);
-        },
-        [onTogglePin]
     );
 
     // --- Actions ---
@@ -984,7 +960,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                         onUpdateNegativePrompt={activeTab === 'trash' ? undefined : onUpdateNegativePrompt}
                         onUpdateModel={activeTab === 'trash' ? undefined : onUpdateModel}
                         onUpdateTool={activeTab === 'trash' ? undefined : onUpdateTool}
-                        onSetImageKind={activeTab === 'trash' ? undefined : handleSetImageKind}
+                        onSetImageKind={activeTab === 'trash' ? undefined : onSetImageKind}
                         onUpdateNotes={activeTab === 'trash' ? undefined : onUpdateNotes}
                         onRevertMetadata={activeTab === 'trash' ? undefined : onRevertMetadata}
                         onRecoverMetadata={
@@ -1004,7 +980,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                     imageB={compareImages[1]}
                     onClose={() => setCompareImages(null)}
                     onToggleFavorite={(id) => onToggleFavorite?.(id)}
-                    onTogglePin={onTogglePin ? handleCompareTogglePin : undefined}
+                    onTogglePin={onTogglePin}
                 />
             )}
 

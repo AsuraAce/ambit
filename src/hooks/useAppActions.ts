@@ -15,14 +15,9 @@ import {
 } from '../services/db/imageRepo';
 import { backfillParameterColumns } from '../services/db/maintenanceRepo';
 import { useLibraryStore } from '../stores/libraryStore';
-import {
-    hasSameImageOrder,
-    patchImageFlagsInQueryCaches,
-    revertImageFieldsInList,
-    revertImageFieldsInQueryCaches,
-    updateImagesQueryCaches,
-} from '../utils/imageQueryCache';
+import { hasSameImageOrder, revertImageFields, revertImageFieldsInList, updateImagesQueryCaches } from '../utils/imageQueryCache';
 import { beginImageFieldWrite, type ImageFieldChange } from '../utils/imageFieldWrites';
+import { findLoadedImage, updateLoadedImage, updateLoadedImages } from '../utils/loadedImages';
 import { applyOptimisticPinOrder } from '../utils/imageOptimisticUpdates';
 import type { ImagesQueryKey } from './useImagesQuery';
 import type { ActiveImageStateAdapter } from './activeImageState';
@@ -61,16 +56,14 @@ interface SingleImageActionOptions {
     showToast?: boolean;
 }
 
-/** What a flag write changes: each image's value before it, from the gallery or the opened asset. */
+/** What a flag write changes: each image's value before it, from `previousImages`. */
 const flagChanges = <F extends 'isFavorite' | 'isPinned'>(
     field: F,
     ids: readonly string[],
     next: AIImage[F],
-    previousImages: readonly AIImage[],
-    previousActiveImage?: AIImage
+    previousImages: readonly AIImage[]
 ): ImageFieldChange<F>[] => {
     const previousById = new Map(previousImages.map((image) => [image.id, image]));
-    if (previousActiveImage) previousById.set(previousActiveImage.id, previousActiveImage);
     return ids.flatMap((id) => {
         const previous = previousById.get(id);
         return previous ? [{ id, previous: previous[field], next } as ImageFieldChange<F>] : [];
@@ -108,14 +101,19 @@ export const useAppActions = ({
     const refreshSmartCounts = useCollectionStore((s) => s.refreshSmartCounts);
 
     const { openModal, closeModal, pendingViewerDeleteId, setPendingViewerDeleteId } = modals;
-    const getImage = (id: string) => activeImageState?.getImage(id) ?? images.find((image) => image.id === id);
-    const updateImage = (id: string, updater: (image: AIImage) => AIImage) => {
-        if (activeImageState) {
-            activeImageState.updateImage(id, updater);
-            return;
-        }
-        setImages((prev) => prev.map((image) => (image.id === id ? updater(image) : image)));
-    };
+
+    // The gallery first: it reloads after a sync, while the Maintenance lists can still hold older flags.
+    const findImage = (id: string) => images.find((image) => image.id === id) ?? findLoadedImage(id);
+
+    // Pin order belongs to the gallery alone, so it is a step of its own after the pins changed everywhere.
+    // It applies only while the list still has `previousOrder`.
+    const reorderGallery = React.useCallback(
+        (previousOrder: AIImage[], nextOrder: AIImage[]) => {
+            setImages((current) => revertImageFieldsInList(current, new Map(), { previousOrder, nextOrder }));
+            updateImagesQueryCaches(queryClient, (image) => image, { previousOrder, nextOrder, reorderQueryKey: imagesQueryKey });
+        },
+        [imagesQueryKey, queryClient, setImages]
+    );
 
     const refreshCollectionsAfterImageFlagChange = React.useCallback(() => {
         void refreshCollections(true);
@@ -141,17 +139,16 @@ export const useAppActions = ({
         async (
             ids: string[],
             isPinned: boolean,
-            previousImages: typeof images,
-            optimisticImages: typeof images,
+            previousImages: AIImage[],
             errorMessage: string,
-            previousActiveImage?: AIImage,
-            restoreGallery = true
+            /** The gallery's order before and after the change; left out for an image it does not hold. */
+            order?: { previous: AIImage[]; next: AIImage[] }
         ) => {
             // One write at a time: each retries while the library is busy, and a large selection in
             // parallel would hold every pooled connection and stall gallery reads. All of them share
             // one deadline from the click, so a bulk toggle fails within about 15 s, not 15 s per image.
             const deadline = flagWriteDeadline();
-            const changes = flagChanges('isPinned', ids, isPinned, previousImages, previousActiveImage);
+            const changes = flagChanges('isPinned', ids, isPinned, previousImages);
             const write = beginImageFieldWrite('isPinned', changes);
             let written = 0;
             try {
@@ -160,7 +157,7 @@ export const useAppActions = ({
                     written += 1;
                 }
                 write.settle();
-                if (!restoreGallery) {
+                if (!order) {
                     void queryClient.invalidateQueries({ queryKey: ['images'] });
                 }
                 refreshCollectionsAfterImageFlagChange();
@@ -169,50 +166,32 @@ export const useAppActions = ({
                 // Revert only the pins that did not land, on the images this write touched: the user
                 // may have opened another view (#484) or changed other fields meanwhile (#492).
                 const reverts = write.settle(ids.slice(written));
-                if (restoreGallery && reverts.size > 0) {
+                updateLoadedImages((image) => revertImageFields(image, reverts));
+                if (order && reverts.size > 0) {
                     // The snapshot order fits only when every image goes back to the pin this write
                     // found. Otherwise, or once the list has moved on, the reverted pins stay where they
                     // are, so reload the list from the database to sort them again.
                     const fullRevert = changes.every(
                         (change) => reverts.has(change.id) && reverts.get(change.id)?.isPinned === change.previous
                     );
-                    if (!fullRevert || !hasSameImageOrder(useSearchStore.getState().images, optimisticImages)) {
+                    if (!fullRevert || !hasSameImageOrder(useSearchStore.getState().images, order.next)) {
                         void queryClient.invalidateQueries({ queryKey: ['images'] });
                     }
-                    const order = fullRevert ? { previousOrder: optimisticImages, nextOrder: previousImages } : {};
-                    setImages((current) => revertImageFieldsInList(current, reverts, order));
-                    revertImageFieldsInQueryCaches(queryClient, reverts, { ...order, reorderQueryKey: imagesQueryKey });
-                } else if (!restoreGallery) {
-                    revertImageFieldsInQueryCaches(queryClient, reverts);
-                }
-                const activeRevert = previousActiveImage && reverts.get(previousActiveImage.id);
-                if (previousActiveImage && activeRevert && activeImageState) {
-                    activeImageState.updateImage(previousActiveImage.id, (image) => ({ ...image, ...activeRevert }));
+                    if (fullRevert) reorderGallery(order.next, order.previous);
                 }
                 // The images before the failure did change in the database: reload counts and lists.
                 if (written > 0) resyncAfterPartialFlagWrite();
                 addToast(errorMessage, 'error');
             }
         },
-        [
-            refreshCollectionsAfterImageFlagChange,
-            resyncAfterPartialFlagWrite,
-            setImages,
-            addToast,
-            queryClient,
-            imagesQueryKey,
-            activeImageState,
-        ]
+        [refreshCollectionsAfterImageFlagChange, resyncAfterPartialFlagWrite, reorderGallery, addToast, queryClient]
     );
 
     const persistFavoriteChanges = React.useCallback(
-        async (ids: string[], isFavorite: boolean, previousImages: typeof images, previousActiveImage?: AIImage, restoreGallery = true) => {
+        async (ids: string[], isFavorite: boolean, previousImages: AIImage[]) => {
             // One write at a time with one deadline from the click, as for pins above.
             const deadline = flagWriteDeadline();
-            const write = beginImageFieldWrite(
-                'isFavorite',
-                flagChanges('isFavorite', ids, isFavorite, previousImages, previousActiveImage)
-            );
+            const write = beginImageFieldWrite('isFavorite', flagChanges('isFavorite', ids, isFavorite, previousImages));
             let written = 0;
             try {
                 for (const id of ids) {
@@ -225,19 +204,12 @@ export const useAppActions = ({
                 console.error('[Favorite] Failed to persist favorite state', error);
                 // As for pins: only the favorites that did not land, and only that field (#484, #492).
                 const reverts = write.settle(ids.slice(written));
-                if (restoreGallery) {
-                    setImages((current) => revertImageFieldsInList(current, reverts));
-                }
-                revertImageFieldsInQueryCaches(queryClient, reverts);
-                const activeRevert = previousActiveImage && reverts.get(previousActiveImage.id);
-                if (previousActiveImage && activeRevert && activeImageState) {
-                    activeImageState.updateImage(previousActiveImage.id, (image) => ({ ...image, ...activeRevert }));
-                }
+                updateLoadedImages((image) => revertImageFields(image, reverts));
                 if (written > 0) resyncAfterPartialFlagWrite();
                 addToast('Failed to update favorite state', 'error');
             }
         },
-        [addToast, queryClient, refreshCollectionsAfterImageFlagChange, resyncAfterPartialFlagWrite, setImages, activeImageState]
+        [addToast, refreshCollectionsAfterImageFlagChange, resyncAfterPartialFlagWrite]
     );
 
     const executeDeleteByIds = React.useCallback(
@@ -312,13 +284,9 @@ export const useAppActions = ({
     const handleBulkFavorite = () => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
         const anyUnfavorite = images.some((img) => selectedIds.has(img.id) && !img.isFavorite);
-        const previousImages = images;
-        const ids = Array.from(selectedIds);
 
-        setImages((prev) => prev.map((img) => (selectedIds.has(img.id) ? { ...img, isFavorite: anyUnfavorite } : img)));
-        patchImageFlagsInQueryCaches(queryClient, ids, { isFavorite: anyUnfavorite });
-
-        void persistFavoriteChanges(ids, anyUnfavorite, previousImages);
+        updateLoadedImages((img) => (selectedIds.has(img.id) ? { ...img, isFavorite: anyUnfavorite } : img));
+        void persistFavoriteChanges(Array.from(selectedIds), anyUnfavorite, images);
 
         addToast(
             `${anyUnfavorite ? 'Favorited' : 'Unfavorited'} ${selectedIds.size} ${selectedIds.size === 1 ? 'item' : 'items'}`,
@@ -328,16 +296,12 @@ export const useAppActions = ({
 
     const handleFavoriteImage = (id: string, options: SingleImageActionOptions = {}) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = getImage(id);
+        const img = findImage(id);
         if (!img) return;
 
         const newFavorite = !img.isFavorite;
-        const previousImages = images;
-        const isInCurrentQuery = images.some((image) => image.id === id);
-
-        updateImage(id, (item) => ({ ...item, isFavorite: newFavorite }));
-        patchImageFlagsInQueryCaches(queryClient, [id], { isFavorite: newFavorite });
-        void persistFavoriteChanges([id], newFavorite, previousImages, img, isInCurrentQuery);
+        updateLoadedImage(id, (item) => ({ ...item, isFavorite: newFavorite }));
+        void persistFavoriteChanges([id], newFavorite, [img]);
 
         if (options.showToast) {
             addToast(newFavorite ? 'Liked' : 'Unliked', newFavorite ? 'success' : 'info');
@@ -351,20 +315,14 @@ export const useAppActions = ({
         const ids = Array.from(selectedIds);
         const nextImages = applyOptimisticPinOrder(previousImages, ids, anyUnpinned, !!filters.collectionId);
 
-        setImages(nextImages);
-        patchImageFlagsInQueryCaches(
-            queryClient,
-            ids,
-            { isPinned: anyUnpinned },
-            {
-                previousOrder: previousImages,
-                nextOrder: nextImages,
-                reorderQueryKey: imagesQueryKey,
-            }
-        );
+        updateLoadedImages((image) => (selectedIds.has(image.id) ? { ...image, isPinned: anyUnpinned } : image));
+        reorderGallery(previousImages, nextImages);
 
         addToast(`${anyUnpinned ? 'Pinned' : 'Unpinned'} ${selectedIds.size} ${selectedIds.size === 1 ? 'item' : 'items'}`, 'info');
-        void persistPinChanges(ids, anyUnpinned, previousImages, nextImages, 'Failed to update pinned images');
+        void persistPinChanges(ids, anyUnpinned, previousImages, 'Failed to update pinned images', {
+            previous: previousImages,
+            next: nextImages,
+        });
         // await queryClient.invalidateQueries({ queryKey: ['libraryStats'] });
     };
 
@@ -381,33 +339,28 @@ export const useAppActions = ({
 
         if (idsToToggle.size === 0) return;
 
-        const updateMaskedImage = (image: AIImage): AIImage => {
-            if (!idsToToggle.has(image.id)) return image;
-
-            let newValue = overrideValue;
-            if (newValue === undefined) {
-                const currentImage = images.find((candidate) => candidate.id === image.id);
-                if (!currentImage) return image;
-                newValue = !currentImage.userMasked;
-            }
-
-            const userMasked = newValue !== null ? newValue : undefined;
-            return image.userMasked === userMasked ? image : { ...image, userMasked };
-        };
-
+        const galleryById = new Map(images.map((image) => [image.id, image]));
+        const previousById = new Map<string, AIImage>();
+        idsToToggle.forEach((id) => {
+            const previous = galleryById.get(id) ?? findLoadedImage(id);
+            if (previous) previousById.set(id, previous);
+        });
         const masks: { id: string; userMasked: boolean | null }[] = [];
         idsToToggle.forEach((id) => {
             if (overrideValue !== undefined) {
                 masks.push({ id, userMasked: overrideValue });
             } else {
-                const img = images.find((i) => i.id === id);
+                const img = previousById.get(id);
                 if (img) masks.push({ id, userMasked: !img.userMasked });
             }
         });
 
-        const previousById = new Map(images.map((image) => [image.id, image]));
-        setImages((prev) => prev.map(updateMaskedImage));
-        updateImagesQueryCaches(queryClient, updateMaskedImage);
+        const maskById = new Map(masks.map(({ id, userMasked }) => [id, userMasked ?? undefined]));
+        updateLoadedImages((image) => {
+            if (!maskById.has(image.id)) return image;
+            const userMasked = maskById.get(image.id);
+            return image.userMasked === userMasked ? image : { ...image, userMasked };
+        });
 
         // Recorded after the optimistic update, so a throw there leaves no unsettled write behind.
         const write = beginImageFieldWrite(
@@ -426,8 +379,7 @@ export const useAppActions = ({
             console.error('[Mask] Failed to persist content mask', error);
             // Revert only the mask, so other actions' changes to these images stay (#492).
             const reverts = write.settle(masks.map(({ id }) => id));
-            setImages((current) => revertImageFieldsInList(current, reverts));
-            revertImageFieldsInQueryCaches(queryClient, reverts);
+            updateLoadedImages((image) => revertImageFields(image, reverts));
             // A selection with an image outside the library scope still masks the others.
             void queryClient.invalidateQueries({ queryKey: ['images'] });
             addToast('Failed to update content mask', 'error');
@@ -463,7 +415,7 @@ export const useAppActions = ({
             try {
                 await setImageSourceKind(ids, sourceKindOverride);
                 const idSet = new Set(ids);
-                const patchImage = (image: AIImage): AIImage => {
+                updateLoadedImages((image) => {
                     if (!idSet.has(image.id)) return image;
                     const effectiveKind = sourceKindOverride ?? getDetectedSourceKind(image);
                     return {
@@ -472,10 +424,7 @@ export const useAppActions = ({
                         sourceKind: effectiveKind,
                         displayTimestamp: effectiveKind === 'photograph' ? (image.captureWallTimeMs ?? image.timestamp) : image.timestamp,
                     };
-                };
-
-                setImages((previous) => previous.map(patchImage));
-                setViewerSessionImages((previous) => previous?.map(patchImage) ?? null);
+                });
                 await Promise.all([
                     queryClient.invalidateQueries({ queryKey: ['images'] }),
                     queryClient.invalidateQueries({ queryKey: ['libraryStats'] }),
@@ -498,7 +447,7 @@ export const useAppActions = ({
                 throw error;
             }
         },
-        [addToast, queryClient, refreshCollectionsAfterImageFlagChange, setImages, setViewerSessionImages]
+        [addToast, queryClient, refreshCollectionsAfterImageFlagChange]
     );
 
     const handleTogglePrivacy = () => {
@@ -570,42 +519,18 @@ export const useAppActions = ({
 
     const handlePinImage = (id: string, newPinned: boolean, options: SingleImageActionOptions = { showToast: true }) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const previousActiveImage = getImage(id);
-        const previousImages = images;
-        const isInCurrentQuery = images.some((image) => image.id === id);
-        const nextImages = isInCurrentQuery
-            ? applyOptimisticPinOrder(previousImages, [id], newPinned, !!filters.collectionId)
-            : previousImages;
+        const img = findImage(id);
+        const order = images.some((image) => image.id === id)
+            ? { previous: images, next: applyOptimisticPinOrder(images, [id], newPinned, !!filters.collectionId) }
+            : undefined;
 
-        if (isInCurrentQuery) {
-            setImages(nextImages);
-            patchImageFlagsInQueryCaches(
-                queryClient,
-                [id],
-                { isPinned: newPinned },
-                {
-                    previousOrder: previousImages,
-                    nextOrder: nextImages,
-                    reorderQueryKey: imagesQueryKey,
-                }
-            );
-        } else if (activeImageState) {
-            activeImageState.updateImage(id, (image) => ({ ...image, isPinned: newPinned }));
-            patchImageFlagsInQueryCaches(queryClient, [id], { isPinned: newPinned });
-        }
+        updateLoadedImage(id, (image) => ({ ...image, isPinned: newPinned }));
+        if (order) reorderGallery(order.previous, order.next);
 
         if (options.showToast !== false) {
             addToast(newPinned ? 'Pinned to top' : 'Unpinned', 'info');
         }
-        void persistPinChanges(
-            [id],
-            newPinned,
-            previousImages,
-            nextImages,
-            'Failed to update pinned state',
-            previousActiveImage,
-            isInCurrentQuery
-        );
+        void persistPinChanges([id], newPinned, img ? [img] : [], 'Failed to update pinned state', order);
         // await queryClient.invalidateQueries({ queryKey: ['libraryStats'] });
     };
 
