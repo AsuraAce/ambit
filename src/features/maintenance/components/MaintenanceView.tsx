@@ -22,7 +22,7 @@ import { useLibraryContext } from '../../../contexts/LibraryContext';
 import { getImagesByIds, getRemovedImagesByIds } from '../../../services/db/imageRepo';
 import { regenerateAllUnoptimized } from '../../../services/thumbnailService';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution } from '../../../bindings';
-import { changeImages, useLoadedImages } from '../../../utils/loadedImages';
+import { changeImages, useLoadedImages, withoutImages } from '../../../utils/loadedImages';
 import { isImageMasked } from '../../../utils/maskingUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -39,7 +39,6 @@ interface MaintenanceViewProps {
     onRemoveFromLibrary: (ids: string[]) => Promise<void>;
     onDeleteFile: (ids: string[]) => Promise<DeleteRemovedImagesResult>;
     onEmptyTrash: () => Promise<void>;
-    onGroupImages?: (ids: string[]) => void;
     onViewImage: (id: string) => void;
     onRegenerateThumbnails?: (ids?: string[]) => void | Promise<void>;
     maskedKeywords: string[];
@@ -238,20 +237,29 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         activeImages,
     ]);
 
-    // Removed is left out: its images cannot be edited.
-    const changeListedImages = useCallback(
-        (change: (image: AIImage) => AIImage) => {
-            const changeList = (previous: AIImage[]) => changeImages(previous, change);
+    // Removed is left out: its images cannot be edited, and an image that leaves the library goes there.
+    const changeLists = useCallback(
+        (changeList: (previous: AIImage[]) => AIImage[]) => {
             setFetchedMissingImages(changeList);
             setLocalMissingImages(changeList);
             setLocalUntaggedImages(changeList);
             setLocalUnoptimizedImages(changeList);
             setLocalDuplicateCandidates(changeList);
             setLocalIntermediateImages(changeList);
-            setCompareImages((previous) => previous && [change(previous[0]), change(previous[1])]);
         },
         [setLocalDuplicateCandidates, setLocalIntermediateImages, setLocalMissingImages, setLocalUnoptimizedImages, setLocalUntaggedImages]
     );
+
+    // --- Selection Hook ---
+    const {
+        selectedIds,
+        setSelectedIds,
+        handleImageClick,
+        handleRangeSelection: selectionRangeHandler,
+        clearSelection,
+        setLastSelectedId: _setLastSelectedId,
+    } = useSelection(currentList);
+
     useLoadedImages('maintenance', {
         find: (id) =>
             [
@@ -264,18 +272,18 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             ]
                 .flat()
                 .find((image) => image.id === id),
-        update: changeListedImages,
+        update: (change) => {
+            changeLists((previous) => changeImages(previous, change));
+            setCompareImages((previous) => previous && [change(previous[0]), change(previous[1])]);
+        },
+        remove: (ids) => {
+            changeLists((previous) => withoutImages(previous, ids));
+            setCompareImages((previous) => (previous?.some((image) => ids.has(image.id)) ? null : previous));
+            setViewingImageId((previous) => (previous !== null && ids.has(previous) ? null : previous));
+            // Delete acts on the whole selection, so it must not keep images the user no longer sees.
+            setSelectedIds((previous) => new Set([...previous].filter((id) => !ids.has(id))));
+        },
     });
-
-    // --- Selection Hook ---
-    const {
-        selectedIds,
-        setSelectedIds,
-        handleImageClick,
-        handleRangeSelection: selectionRangeHandler,
-        clearSelection,
-        setLastSelectedId: _setLastSelectedId,
-    } = useSelection(currentList);
 
     // --- Handlers ---
 
@@ -413,15 +421,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             return;
         }
 
-        const removedIds = new Set(ids);
-        if (activeTab === 'missing') {
-            setFetchedMissingImages((prev) => prev.filter((img) => !removedIds.has(img.id)));
-            setLocalMissingImages((prev) => prev.filter((img) => !removedIds.has(img.id)));
-        } else if (activeTab === 'untagged') {
-            setLocalUntaggedImages((prev) => prev.filter((img) => !removedIds.has(img.id)));
-        } else if (activeTab === 'thumbnails') {
-            setLocalUnoptimizedImages((prev) => prev.filter((img) => !removedIds.has(img.id)));
-        }
         clearSelection();
 
         const scope: 'global' | 'filtered' = activeTab === 'untagged' ? untaggedScope : 'global';
@@ -442,8 +441,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         try {
             if (deleteConfirmationSource === 'intermediates') {
                 await onRemoveFromLibrary(ids);
-                const removedIds = new Set(ids);
-                setLocalIntermediateImages((previous) => previous.filter((image) => !removedIds.has(image.id)));
             }
             const result = await onDeleteFile(ids);
             if (deleteConfirmationSource === 'removed' && result.clearedIds.length > 0) {
@@ -477,8 +474,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             console.error('[Maintenance] Missing-image purge failed', error);
             return;
         }
-        setFetchedMissingImages([]);
-        setLocalMissingImages([]);
         try {
             await refreshData('missing', false);
         } catch (error) {
@@ -496,17 +491,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         }
         setViewerRevealGrantId(null);
         setViewingImageId(null);
-
-        if (activeTab === 'missing') {
-            setFetchedMissingImages((prev) => prev.filter((img) => img.id !== id));
-            setLocalMissingImages((prev) => prev.filter((img) => img.id !== id));
-        } else if (activeTab === 'untagged') {
-            setLocalUntaggedImages((prev) => prev.filter((img) => img.id !== id));
-        } else if (activeTab === 'thumbnails') {
-            setLocalUnoptimizedImages((prev) => prev.filter((img) => img.id !== id));
-        } else if (activeTab === 'intermediates') {
-            setLocalIntermediateImages((prev) => prev.filter((img) => img.id !== id));
-        }
 
         const scope: 'global' | 'filtered' =
             activeTab === 'untagged'
@@ -532,13 +516,9 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         intermediatesScope,
         onRemoveFromLibrary,
         refreshData,
-        setLocalMissingImages,
         thumbnailsScope,
         untaggedScope,
         viewingImageId,
-        setLocalIntermediateImages,
-        setLocalUnoptimizedImages,
-        setLocalUntaggedImages,
     ]);
 
     const handleRegenerate = async (ids?: string[]) => {
@@ -594,11 +574,9 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     const handleResolveDuplicate = useCallback(
         async (resolutions: ExactDuplicateResolution[]) => {
             await onResolveDuplicate(resolutions);
-            const removedIds = new Set(resolutions.flatMap((resolution) => resolution.removeIds));
-            setLocalDuplicateCandidates((previous) => previous.filter((image) => !removedIds.has(image.id)));
             await refreshData('duplicates', false, { runHashBackfill: false });
         },
-        [onResolveDuplicate, refreshData, setLocalDuplicateCandidates]
+        [onResolveDuplicate, refreshData]
     );
 
     const handleUnmarkIntermediates = async () => {

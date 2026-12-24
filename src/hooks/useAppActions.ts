@@ -20,7 +20,6 @@ import { beginImageFieldWrite, type ImageFieldChange } from '../utils/imageField
 import { findLoadedImage, updateLoadedImage, updateLoadedImages } from '../utils/loadedImages';
 import { applyOptimisticPinOrder } from '../utils/imageOptimisticUpdates';
 import type { ImagesQueryKey } from './useImagesQuery';
-import type { ActiveImageStateAdapter } from './activeImageState';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
 
 interface AppActionFileOps {
@@ -40,16 +39,13 @@ interface AppActionModalManager {
 interface UseAppActionsProps {
     viewingImageId: string | null;
     selectedImageIndex: number | null;
-    setSelectedImageIndex: React.Dispatch<React.SetStateAction<number | null>>;
     viewerImages: AIImage[];
-    setViewerSessionImages: React.Dispatch<React.SetStateAction<AIImage[] | null>>;
     fileOps: AppActionFileOps;
     selectedIds: Set<string>;
     setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
     lastSelectedId: string | null;
     imagesQueryKey: ImagesQueryKey;
     modalManager: AppActionModalManager; // Renamed from modals
-    activeImageState?: ActiveImageStateAdapter;
 }
 
 interface SingleImageActionOptions {
@@ -73,16 +69,13 @@ const flagChanges = <F extends 'isFavorite' | 'isPinned'>(
 export const useAppActions = ({
     viewingImageId,
     selectedImageIndex,
-    setSelectedImageIndex,
     viewerImages,
-    setViewerSessionImages,
     fileOps,
     selectedIds,
     setSelectedIds,
     lastSelectedId,
     imagesQueryKey,
     modalManager: modals, // Destructure with alias for minimum logic change
-    activeImageState,
 }: UseAppActionsProps) => {
     const { addToast } = useToast();
     const queryClient = useQueryClient();
@@ -218,35 +211,11 @@ export const useAppActions = ({
             const deleted = await fileOps.deleteImages(ids);
             if (!deleted) return;
 
-            if (targetDeleteId) {
-                const idx = viewerImages.findIndex((img) => img.id === targetDeleteId);
-                if (idx !== -1) {
-                    const remainingViewerImages = viewerImages.filter((img) => !ids.includes(img.id));
-                    let nextIndex: number | null = idx;
-                    if (remainingViewerImages.length === 0) nextIndex = null;
-                    else if (idx >= remainingViewerImages.length) nextIndex = remainingViewerImages.length - 1;
-                    setViewerSessionImages(remainingViewerImages.length > 0 ? remainingViewerImages : null);
-                    setSelectedImageIndex(nextIndex);
-                } else {
-                    activeImageState?.removeImage(targetDeleteId);
-                }
-            } else {
-                setSelectedIds(new Set());
-            }
+            if (!targetDeleteId) setSelectedIds(new Set());
             closeModal('deleteConfirm');
             setPendingViewerDeleteId(null);
         },
-        [
-            addToast,
-            fileOps,
-            viewerImages,
-            setViewerSessionImages,
-            setSelectedImageIndex,
-            setSelectedIds,
-            closeModal,
-            setPendingViewerDeleteId,
-            activeImageState,
-        ]
+        [addToast, fileOps, setSelectedIds, closeModal, setPendingViewerDeleteId]
     );
 
     const executeDelete = React.useCallback(async () => {

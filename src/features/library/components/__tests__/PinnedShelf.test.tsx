@@ -59,7 +59,6 @@ const images = [
 
 const callbacks = {
     onToggleCollapse: vi.fn(),
-    setImages: vi.fn(),
     onImageClick: vi.fn(),
     onToggleSelection: vi.fn(),
     onTogglePin: vi.fn(),

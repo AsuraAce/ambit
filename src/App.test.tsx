@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from './test/testUtils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultAppSettings } from './constants/defaultSettings';
 import { createDefaultFilters } from './utils/filterState';
-import { findLoadedImage, updateLoadedImage } from './utils/loadedImages';
+import { findLoadedImage, removeLoadedImages, updateLoadedImage } from './utils/loadedImages';
 import {
     GeneratorTool,
     type AIImage,
@@ -2418,6 +2418,45 @@ describe('App orchestration', () => {
         expect(findLoadedImage('hidden-control')?.notes).toBe('Note on hidden-control');
     });
 
+    describe('when images leave the library while the viewer is open', () => {
+        const openViewer = async (ids: string[], index: number) => {
+            mocks.images = ids.map((id) => image(id));
+            render(<App />);
+            act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(index));
+            await waitFor(() => expect(captured.viewer?.image.id).toBe(ids[index]));
+        };
+        const viewerIsOpen = () => document.querySelector('[data-testid="image-viewer"]') !== null;
+
+        it.each([
+            ['the next image when the one on screen goes', 1, ['b'], 'c'],
+            ['the previous image when the last one goes', 2, ['c'], 'b'],
+            ['the same image when an earlier one goes', 2, ['a'], 'c'],
+            ['the next image left when several go', 1, ['a', 'b'], 'c'],
+        ])('shows %s', async (_name, index, removed, expected) => {
+            await openViewer(['a', 'b', 'c'], index);
+            act(() => removeLoadedImages(removed));
+            expect(viewerIsOpen()).toBe(true);
+            expect(captured.viewer?.image.id).toBe(expected);
+        });
+
+        it('closes when no image is left', async () => {
+            await openViewer(['a'], 0);
+            act(() => removeLoadedImages(['a']));
+            expect(viewerIsOpen()).toBe(false);
+        });
+
+        it('closes when the image was opened on its own', async () => {
+            await openViewer(['a', 'b'], 0);
+            mocks.getImageWithFullMetadata.mockResolvedValueOnce(image('hidden-control'));
+            await act(async () => {
+                await requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('hidden-control');
+            });
+            await waitFor(() => expect(captured.viewer?.image.id).toBe('hidden-control'));
+            act(() => removeLoadedImages(['hidden-control']));
+            expect(viewerIsOpen()).toBe(false);
+        });
+    });
+
     it('retains an inert runtime view during the grace period and cleans it before the gate', async () => {
         const localImage = image('local-image');
         const ownerGalleryImage = {
@@ -2840,6 +2879,25 @@ describe('App orchestration', () => {
         });
 
         await waitFor(() => expect(captured.viewer?.image.id).toBe('one'));
+    });
+
+    it('keeps an image opened on its own open when it leaves the active collection', async () => {
+        mocks.collections = [{ id: 'active', name: 'Active', imageIds: ['one', 'two'], createdAt: 1 }];
+        mocks.filters = createDefaultFilters({ collectionId: 'active' });
+        render(<App />);
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        await waitFor(() => expect(captured.viewer?.image.id).toBe('one'));
+        mocks.getImageWithFullMetadata.mockResolvedValueOnce(image('hidden-control'));
+        await act(async () => {
+            await requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('hidden-control');
+        });
+
+        await act(async () => {
+            await requireProbe(captured.viewer, 'ImageViewer').onSetCollectionMembership('hidden-control', 'active', false);
+        });
+
+        expect(document.querySelector('[data-testid="image-viewer"]')).not.toBeNull();
+        expect(captured.viewer?.image.id).toBe('hidden-control');
     });
 
     it('does not open the global viewer when Maintenance persists collection membership', async () => {

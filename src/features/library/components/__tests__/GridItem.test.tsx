@@ -3,6 +3,8 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GridItem } from '../GridItem';
 import { AIImage, GeneratorTool } from '../../../../types';
+import { QueryClient } from '@tanstack/react-query';
+import { openEveryView } from '../../../../test/loadedImages';
 
 interface CapturedImageCardProps {
     image: AIImage;
@@ -76,7 +78,6 @@ const createProps = (style: React.CSSProperties): React.ComponentProps<typeof Gr
     isSelected: false,
     selectedIds,
     maskedKeywords,
-    setImages: () => undefined,
     onClick: () => undefined,
     onToggleSelection: () => undefined,
     onTogglePin: () => undefined,
@@ -215,27 +216,36 @@ describe('GridItem memoized motion styles', () => {
 
     it('marks an image missing only when path verification confirms it', async () => {
         verifyImagePathsMock.mockResolvedValueOnce({ status: 'ok', data: ['file:/image-1.png'] });
-        const setImages = vi.fn();
-        render(<GridItem {...createProps(baseStyle)} setImages={setImages} />);
+        const other = { ...image, id: 'other' };
+        const views = openEveryView(new QueryClient(), [image, other]);
+        render(<GridItem {...createProps(baseStyle)} />);
 
         imageCardCapture.current!.onImageError();
 
-        await waitFor(() => expect(setImages).toHaveBeenCalledOnce());
-        const updater = setImages.mock.calls[0][0] as (images: AIImage[]) => AIImage[];
-        const other = { ...image, id: 'other' };
-        expect(updater([image, other])).toEqual([{ ...image, isMissing: true }, other]);
+        await waitFor(() => expect(views.shown().gallery[0].isMissing).toBe(true));
+        const { pages, ...open } = views.shown();
+        for (const [view, images] of Object.entries(open))
+            expect(images).toEqual([
+                { ...image, notes: view, isMissing: true },
+                { ...other, notes: view },
+            ]);
+        // The gallery takes its list from the saved pages again at the next change, and must keep the mark (#679).
+        expect(pages).toEqual(open.gallery);
+        views.close();
     });
 
     it('warns when a failed image load still points to an existing file', async () => {
         verifyImagePathsMock.mockResolvedValueOnce({ status: 'ok', data: [] });
         const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const setImages = vi.fn();
-        render(<GridItem {...createProps(baseStyle)} setImages={setImages} />);
+        const views = openEveryView(new QueryClient(), [image]);
+        const before = views.shown();
+        render(<GridItem {...createProps(baseStyle)} />);
 
         imageCardCapture.current!.onImageError();
 
         await waitFor(() => expect(consoleWarn).toHaveBeenCalled());
-        expect(setImages).not.toHaveBeenCalled();
+        expect(views.shown()).toEqual(before);
+        views.close();
         consoleWarn.mockRestore();
     });
 

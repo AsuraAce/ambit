@@ -152,13 +152,12 @@ const openDirectly = (id: string) => {
         update: (change) => {
             shown = change(shown);
         },
+        remove: vi.fn(),
     });
     return () => shown;
 };
 
 describe('useAppActions', () => {
-    const mockSetSelectedImageIndex = vi.fn();
-    const mockSetViewerSessionImages = vi.fn();
     const mockSetSelectedIds = vi.fn();
     const mockFileOps = {
         deleteImages: vi.fn(),
@@ -175,11 +174,9 @@ describe('useAppActions', () => {
     const props = {
         viewingImageId: null,
         selectedImageIndex: null,
-        setSelectedImageIndex: mockSetSelectedImageIndex,
         get viewerImages() {
             return mockStoreImages as unknown as AIImage[];
         },
-        setViewerSessionImages: mockSetViewerSessionImages,
         fileOps: mockFileOps,
         selectedIds: new Set(['1']),
         setSelectedIds: mockSetSelectedIds,
@@ -579,21 +576,6 @@ describe('useAppActions', () => {
         errorSpy.mockRestore();
     });
 
-    it('closes a directly opened asset when it is deleted', async () => {
-        mockSettings = { ...mockSettings, confirmDelete: false };
-        const removeImage = vi.fn();
-        const { result } = renderHook(() => useAppActions({ ...props, activeImageState: { removeImage } }));
-
-        await act(async () => {
-            result.current.requestDeleteForId('hidden-control');
-            await Promise.resolve();
-        });
-
-        expect(mockFileOps.deleteImages).toHaveBeenCalledWith(['hidden-control']);
-        expect(removeImage).toHaveBeenCalledWith('hidden-control');
-        expect(mockSetSelectedImageIndex).not.toHaveBeenCalled();
-    });
-
     it('shows single-image unpin feedback', async () => {
         const { result } = renderHook(() => useAppActions(props));
         await act(async () => result.current.handlePinImage('2', false));
@@ -622,63 +604,32 @@ describe('useAppActions', () => {
         expect(mockAddToast).toHaveBeenCalledWith(expect.stringContaining('Privacy Mode'), 'info');
     });
 
-    it('deletes immediately when confirmation is disabled and advances viewer indices', async () => {
+    // The viewer moves on by itself when an image leaves the open views; App.test.tsx covers that.
+    it('deletes one image immediately when confirmation is disabled and keeps the selection', async () => {
         mockSettings = { ...mockSettings, confirmDelete: false };
+        mockFileOps.deleteImages.mockResolvedValueOnce(true);
         const { result } = renderHook(() => useAppActions({ ...props, selectedImageIndex: 1 }));
         await act(async () => {
             result.current.requestDeleteForId('2');
             await Promise.resolve();
         });
         expect(mockFileOps.deleteImages).toHaveBeenCalledWith(['2']);
-        expect(mockSetViewerSessionImages).toHaveBeenCalledWith([mockStoreImages[0]]);
-        expect(mockSetSelectedImageIndex).toHaveBeenCalledWith(0);
         expect(mockModalManager.openModal).not.toHaveBeenCalled();
+        expect(mockSetSelectedIds).not.toHaveBeenCalled();
     });
 
-    it('closes a single-image viewer and preserves a middle delete index', async () => {
-        mockSettings = { ...mockSettings, confirmDelete: false };
-        mockStoreImages = [{ id: 'only', isFavorite: false, isPinned: false, filename: 'only.png', timestamp: 1 }];
-        const single = renderHook(() => useAppActions(props));
-        await act(async () => {
-            single.result.current.requestDeleteForId('only');
-            await Promise.resolve();
-        });
-        expect(mockSetSelectedImageIndex).toHaveBeenCalledWith(null);
-        single.unmount();
-
-        mockSetSelectedImageIndex.mockClear();
-        mockStoreImages = [
-            { id: 'a', isFavorite: false, isPinned: false, filename: 'a.png', timestamp: 1 },
-            { id: 'b', isFavorite: false, isPinned: false, filename: 'b.png', timestamp: 2 },
-            { id: 'c', isFavorite: false, isPinned: false, filename: 'c.png', timestamp: 3 },
-        ];
-        const middle = renderHook(() => useAppActions(props));
-        await act(async () => {
-            middle.result.current.requestDeleteForId('b');
-            await Promise.resolve();
-        });
-        expect(mockSetSelectedImageIndex).toHaveBeenCalledWith(1);
-    });
-
-    it('executes a pending viewer delete and ignores unknown viewer ids', async () => {
+    it('executes a pending viewer delete and keeps the selection', async () => {
+        mockFileOps.deleteImages.mockResolvedValueOnce(true);
         const pendingProps = {
             ...props,
             modalManager: { ...mockModalManager, pendingViewerDeleteId: '2' },
         };
-        const pending = renderHook(() => useAppActions(pendingProps));
-        await act(async () => pending.result.current.executeDelete());
+        const { result } = renderHook(() => useAppActions(pendingProps));
+        await act(async () => result.current.executeDelete());
         expect(mockFileOps.deleteImages).toHaveBeenCalledWith(['2']);
-        expect(mockSetSelectedImageIndex).toHaveBeenCalledWith(0);
-        pending.unmount();
-
-        mockSetSelectedImageIndex.mockClear();
-        mockSettings = { ...mockSettings, confirmDelete: false };
-        const unknown = renderHook(() => useAppActions(props));
-        await act(async () => {
-            unknown.result.current.requestDeleteForId('missing');
-            await Promise.resolve();
-        });
-        expect(mockSetSelectedImageIndex).not.toHaveBeenCalled();
+        expect(mockSetSelectedIds).not.toHaveBeenCalled();
+        expect(mockModalManager.closeModal).toHaveBeenCalledWith('deleteConfirm');
+        expect(mockModalManager.setPendingViewerDeleteId).toHaveBeenCalledWith(null);
     });
 
     it('exports selected or explicit ids and clears only implicit selection', async () => {
@@ -1242,6 +1193,7 @@ describe('useAppActions', () => {
                 openView(view, {
                     find: (id) => (id === saved.id ? shown.get(view) : undefined),
                     update: (change) => shown.set(view, change(shown.get(view) as AIImage)),
+                    remove: vi.fn(),
                 })
             );
         };

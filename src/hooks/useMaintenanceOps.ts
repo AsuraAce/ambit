@@ -1,15 +1,13 @@
-import * as React from 'react';
 import { useState, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AIImage, AppSettings, RecoveryStyle } from '../types';
+import { AppSettings, RecoveryStyle } from '../types';
 import { useToast } from './useToast';
 import { imageToAnalysisBase64 } from '../services/imageService';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { getImagesByIds, refreshFacetCacheForResourcesStrict, removeImagesFromLibrary } from '../services/db/imageRepo';
 import { saveMetadataEdit } from '../services/metadataEdits';
-import { removeImagesFromQueryCaches } from '../utils/imageQueryCache';
-import { findLoadedImage } from '../utils/loadedImages';
+import { findLoadedImage, removeLoadedImages } from '../utils/loadedImages';
 import { getEffectiveAiModel, getEffectiveAiThinkingMode, getEffectiveSystemPrompts } from '../utils/settingsUtils';
 import { invalidateInvokeReferenceQueries } from '../services/db/invokeReferenceRepo';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
@@ -17,12 +15,11 @@ import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuar
 const RECOVERY_FAILED_MESSAGE = 'AI Prompt Recovery failed. Please try again.';
 
 interface UseMaintenanceOpsProps {
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     refreshCollections: () => Promise<void>;
     settings: AppSettings;
 }
 
-export const useMaintenanceOps = ({ setImages, refreshCollections, settings }: UseMaintenanceOpsProps) => {
+export const useMaintenanceOps = ({ refreshCollections, settings }: UseMaintenanceOpsProps) => {
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const [isRecoveringMetadata, setIsRecoveringMetadata] = useState(false);
@@ -41,8 +38,7 @@ export const useMaintenanceOps = ({ setImages, refreshCollections, settings }: U
                 console.info(`${logPrefix}: tombstoning images`, { count: ids.length });
                 const result = await removeImagesFromLibrary(ids);
                 const affectedIds = new Set(result.affectedIds);
-                setImages((prev) => prev.filter((img) => !affectedIds.has(img.id)));
-                removeImagesFromQueryCaches(queryClient, affectedIds);
+                removeLoadedImages(affectedIds);
                 addToast(`Removed ${affectedIds.size} item${affectedIds.size === 1 ? '' : 's'} from the library`, 'success');
 
                 try {
@@ -83,7 +79,7 @@ export const useMaintenanceOps = ({ setImages, refreshCollections, settings }: U
                 return false;
             }
         },
-        [setImages, addToast, refreshCollections, incrementFacetCacheVersion, queryClient]
+        [addToast, refreshCollections, incrementFacetCacheVersion, queryClient]
     );
 
     const recoverMetadata = useCallback(

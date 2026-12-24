@@ -211,7 +211,8 @@ describe('thumbnailService', () => {
         expect(mocks.updateThumbnailPathsBatch).not.toHaveBeenCalled();
         expect(mocks.beginThumbnailRepairOperation).toHaveBeenCalledWith(expect.stringMatching(/^thumbnail-repair-/));
         expect(mocks.finishThumbnailRepairOperation).toHaveBeenCalledWith(7);
-        expect(updates.map((image) => image.thumbnailUrl)).toEqual(['thumb-a.webp', 'thumb-c.webp']);
+        // Cards can only load the converted URL, not the file path.
+        expect(updates.map((image) => image.thumbnailUrl)).toEqual(['asset://thumb-a.webp', 'asset://thumb-c.webp']);
         expect(progress).toEqual([[3, 3]]);
     });
 

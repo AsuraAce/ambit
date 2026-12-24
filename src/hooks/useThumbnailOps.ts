@@ -1,4 +1,3 @@
-import * as React from 'react';
 import { useCallback } from 'react';
 import { AIImage } from '../types';
 import { useToast } from './useToast';
@@ -9,14 +8,14 @@ import { regenerateThumbnailsForImages } from '../services/thumbnailService';
 import { useQueryClient } from '@tanstack/react-query';
 import { refreshThumbnailConsumers } from '../services/thumbnailConsumerRefresh';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
+import { updateLoadedImages } from '../utils/loadedImages';
 
 interface UseThumbnailOpsProps {
     images: AIImage[];
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     refreshCollectionThumbnails: (debounced?: boolean, force?: boolean) => Promise<void>;
 }
 
-export const useThumbnailOps = ({ images, setImages, refreshCollectionThumbnails }: UseThumbnailOpsProps) => {
+export const useThumbnailOps = ({ images, refreshCollectionThumbnails }: UseThumbnailOpsProps) => {
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const { setIsRegeneratingThumbnails, setThumbnailProgress, setThumbnailAbortController } = useLibraryStore();
@@ -68,9 +67,11 @@ export const useThumbnailOps = ({ images, setImages, refreshCollectionThumbnails
                 );
 
                 if (updates.length > 0) {
-                    setImages((prev) => {
-                        const updateMap = new Map(updates.map((u) => [u.id, u]));
-                        return prev.map((p) => updateMap.get(p.id) || p);
+                    // Only the thumbnail: the images can have been edited since the run read them.
+                    const thumbnailUrls = new Map(updates.map((update) => [update.id, update.thumbnailUrl]));
+                    updateLoadedImages((current) => {
+                        const thumbnailUrl = thumbnailUrls.get(current.id);
+                        return thumbnailUrl === undefined ? current : { ...current, thumbnailUrl };
                     });
                     const msg = abortCtrl.signal.aborted
                         ? `Cancelled after optimizing ${updates.length} thumbnails.`
@@ -98,7 +99,6 @@ export const useThumbnailOps = ({ images, setImages, refreshCollectionThumbnails
         },
         [
             images,
-            setImages,
             addToast,
             queryClient,
             refreshCollectionThumbnails,

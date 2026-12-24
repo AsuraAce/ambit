@@ -1,5 +1,7 @@
 import { renderHook, act } from '../../test/testUtils';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
+import { openEveryView } from '../../test/loadedImages';
 import { useFileOperations } from '../useFileOperations';
 
 // --- Mocks ---
@@ -155,6 +157,7 @@ describe('useFileOperations', () => {
     describe('deleteImages', () => {
         it('should perform soft delete and update local state', async () => {
             const { removeImagesFromLibrary } = await import('../../services/db/imageRepo');
+            const views = openEveryView(new QueryClient(), mockImages);
             const { result } = renderFileOperations();
 
             await act(async () => {
@@ -162,9 +165,8 @@ describe('useFileOperations', () => {
             });
 
             expect(removeImagesFromLibrary).toHaveBeenCalledWith(['1']);
-            expect(mockSetImages).toHaveBeenCalled();
-            const updateImages = mockSetImages.mock.calls[0][0] as (images: typeof mockImages) => typeof mockImages;
-            expect(updateImages(mockImages).map((image) => image.id)).toEqual(['2', '3']);
+            expect(views.shown().gallery.map((image) => image.id)).toEqual(['2', '3']);
+            views.close();
             expect(mockAddToast).toHaveBeenCalledWith(expect.stringContaining('Removed 1 item from the library'), 'success');
             expect(mockRefreshCollections).toHaveBeenCalledTimes(1);
             expect(mockRefreshCollectionThumbnails).not.toHaveBeenCalled();
@@ -204,11 +206,14 @@ describe('useFileOperations', () => {
             const { removeImagesFromLibrary } = await import('../../services/db/imageRepo');
             vi.mocked(removeImagesFromLibrary).mockRejectedValueOnce(new Error('delete failed'));
             const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const views = openEveryView(new QueryClient(), mockImages);
+            const before = views.shown();
             const { result } = renderFileOperations();
 
             await act(async () => result.current.deleteImages(['1']));
 
-            expect(mockSetImages).not.toHaveBeenCalled();
+            expect(views.shown()).toEqual(before);
+            views.close();
             expect(mockAddToast).toHaveBeenCalledWith('Failed to update library state', 'error');
             expect(error).toHaveBeenCalledWith('[MaintenanceOps] removeFromLibrary: mutation failed', expect.any(Error));
             error.mockRestore();
@@ -285,6 +290,7 @@ describe('useFileOperations', () => {
             const mockUpdates = [{ ...mockImages[2], thumbnailUrl: 'new-thumb-3' }];
             (regenerateThumbnailsForImages as any).mockResolvedValue(mockUpdates);
 
+            const views = openEveryView(new QueryClient(), mockImages);
             const { result } = renderFileOperations();
 
             await act(async () => {
@@ -293,7 +299,8 @@ describe('useFileOperations', () => {
 
             expect(regenerateThumbnailsForImages).toHaveBeenCalledWith([mockImages[2]], expect.any(Function), expect.anything());
 
-            expect(mockSetImages).toHaveBeenCalled();
+            expect(views.shown().gallery[2].thumbnailUrl).toBe('new-thumb-3');
+            views.close();
             expect(mockAddToast).toHaveBeenCalledWith(expect.stringContaining('Successfully optimized 1 of 1 thumbnails'), 'success');
             expect(mockRefreshCollectionThumbnails).toHaveBeenCalledTimes(1);
             expect(mockRefreshCollections).not.toHaveBeenCalled();

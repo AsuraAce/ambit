@@ -7,6 +7,7 @@ import { AIImage, GeneratorTool } from '../../types';
 import { countPendingImageFieldWritesForTests } from '../../utils/imageFieldWrites';
 import { galleryImageHolder, registerLoadedImages } from '../../utils/loadedImages';
 import { OwnerSwitchPendingError } from '../../services/invoke/ownerSwitchGuard';
+import { openEveryView } from '../../test/loadedImages';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
 const mockAddToast = vi.fn();
@@ -97,7 +98,6 @@ describe('useAppHandlers', () => {
     ];
 
     const props = {
-        setImages: mockSetImages,
         refreshMaintenanceCounts: mockRefreshMaintenanceCounts,
         refreshHiddenAvailability: mockRefreshHiddenAvailability,
     };
@@ -203,20 +203,6 @@ describe('useAppHandlers', () => {
         expect(mockUpdateImageNotesCol).not.toHaveBeenCalled();
         expect(mockRebuildFacetCacheIncremental).not.toHaveBeenCalled();
         expect(mockAddToast).not.toHaveBeenCalled();
-    });
-
-    it('should handle grouping images into a stack', () => {
-        const { result } = renderHandlers();
-
-        act(() => {
-            result.current.handleGroupImages(['img1']);
-        });
-
-        expect(mockSetImages).toHaveBeenCalled();
-        const updater = mockSetImages.mock.calls[0][0];
-        const nextState = updater(mockImages);
-        expect(nextState[0].groupId).toBeDefined();
-        expect(nextState[0].groupId).toContain('stack_');
     });
 
     it('should handle remove from library', async () => {
@@ -777,6 +763,7 @@ describe('useAppHandlers', () => {
             update: (change) => {
                 directImage = change(directImage);
             },
+            remove: vi.fn(),
         });
         const { result } = renderHandlers();
 
@@ -814,6 +801,7 @@ describe('useAppHandlers', () => {
                 registerLoadedImages(view, {
                     find: (id) => (id === image.id ? shown.get(view) : undefined),
                     update: (change) => shown.set(view, change(shown.get(view) as AIImage)),
+                    remove: vi.fn(),
                 })
             );
             closeViews = () => closers.forEach((close) => close());
@@ -867,7 +855,57 @@ describe('useAppHandlers', () => {
         });
     });
 
-    it('groups only requested images and applies the transactional duplicate result', async () => {
+    describe('removing images from every open view', () => {
+        type Handlers = ReturnType<typeof useAppHandlers>;
+        const kept = { ...mockImages[0], id: 'kept' };
+        const removals: [string, (handlers: Handlers) => Promise<unknown>, ReturnType<typeof vi.fn>][] = [
+            ['removed from the library', (h) => h.handleRemoveFromLibrary(['img1']), mockRemoveImagesFromLibrary],
+            ['deleted from disk', (h) => h.handleDeleteFile(['img1']), mockDeleteRemovedImagesFromDisk],
+            [
+                'resolved as a duplicate',
+                (h) => h.handleResolveDuplicate([{ keepId: 'kept', removeIds: ['img1'] }]),
+                mockResolveExactDuplicateGroups,
+            ],
+        ];
+        let views: ReturnType<typeof openEveryView>;
+
+        beforeEach(() => {
+            mockResolveExactDuplicateGroups.mockResolvedValue({
+                resolvedGroups: 1,
+                removedIds: ['img1'],
+                keepers: [{ id: 'kept', isFavorite: true, isPinned: true, userMasked: true }],
+            });
+            views = openEveryView(queryClient, [mockImages[0], kept]);
+        });
+        afterEach(() => views.close());
+
+        it.each(removals)('takes out an image that was %s', async (_name, remove) => {
+            const { result } = renderHandlers();
+            await act(async () => remove(result.current));
+            for (const images of Object.values(views.shown())) expect(images.map((image) => image.id)).toEqual(['kept']);
+        });
+
+        it.each(removals)('keeps an image that could not be %s', async (_name, remove, write) => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            write.mockRejectedValueOnce(new Error('database is locked'));
+            const before = views.shown();
+            const { result } = renderHandlers();
+            await act(async () => remove(result.current).catch(() => undefined));
+            expect(views.shown()).toEqual(before);
+            errorSpy.mockRestore();
+        });
+
+        it('shows the flags the kept duplicate took over', async () => {
+            const { result } = renderHandlers();
+            await act(async () => result.current.handleResolveDuplicate([{ keepId: 'kept', removeIds: ['img1'] }]));
+            const { pages, ...open } = views.shown();
+            for (const [view, images] of Object.entries(open))
+                expect(images).toEqual([{ ...kept, notes: view, isFavorite: true, isPinned: true, userMasked: true }]);
+            expect(pages).toEqual(open.gallery);
+        });
+    });
+
+    it('applies the transactional duplicate result', async () => {
         const duplicate = { ...mockImages[0], id: 'img2' };
         dispatchedImages = [mockImages[0], duplicate];
         const queryKey = ['images', { scope: 'library' }] as const;
@@ -877,10 +915,6 @@ describe('useAppHandlers', () => {
         });
         queryClient.setQueryData([...queryKey, 'counts'], { totalCount: 2, globalCount: 2 });
         const { result } = renderHandlers();
-        act(() => result.current.handleGroupImages(['img1']));
-        expect(dispatchedImages[0].groupId).toBeTruthy();
-        expect(dispatchedImages[1].groupId).toBeUndefined();
-
         const resolutions = [{ keepId: 'img1', removeIds: ['img2'] }];
         await act(async () => result.current.handleResolveDuplicate(resolutions));
         expect(mockResolveExactDuplicateGroups).toHaveBeenCalledWith(resolutions);

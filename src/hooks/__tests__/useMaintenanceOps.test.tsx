@@ -6,6 +6,7 @@ import { GeneratorTool, type AIImage, type AppSettings } from '../../types';
 import { useMaintenanceOps } from '../useMaintenanceOps';
 import { revertMetadata, saveMetadataEdit } from '../../services/metadataEdits';
 import { galleryImageHolder, registerLoadedImages, updateLoadedImage } from '../../utils/loadedImages';
+import { openEveryView } from '../../test/loadedImages';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
 const mockAddToast = vi.fn();
@@ -97,6 +98,7 @@ describe('useMaintenanceOps metadata recovery', () => {
             update: (change) => {
                 loadedImages = loadedImages.map(change);
             },
+            remove: vi.fn(),
         });
         mockImageToAnalysisBase64.mockResolvedValue('data:image/webp;base64,sanitized');
         mockRecoverImageMetadata.mockResolvedValue({ positivePrompt: 'Recovered prompt' });
@@ -133,7 +135,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
@@ -182,7 +183,7 @@ describe('useMaintenanceOps metadata recovery', () => {
             loadedImages = [edited];
             let answer: (value: { positivePrompt: string }) => void = () => undefined;
             mockRecoverImageMetadata.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-            const { result } = renderHook(() => useMaintenanceOps({ setImages: vi.fn(), refreshCollections: vi.fn(), settings }), {
+            const { result } = renderHook(() => useMaintenanceOps({ refreshCollections: vi.fn(), settings }), {
                 wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>,
             });
 
@@ -249,7 +250,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
@@ -274,7 +274,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
@@ -302,7 +301,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
@@ -326,7 +324,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
@@ -348,7 +345,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
@@ -372,7 +368,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections,
                     settings,
                 }),
@@ -397,11 +392,10 @@ describe('useMaintenanceOps metadata recovery', () => {
             pageParams: [undefined],
         });
         queryClient.setQueryData([...queryKey, 'counts'], { totalCount: 2, globalCount: 2 });
-        const setImages = vi.fn();
+        const views = openEveryView(queryClient, [image, other]);
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages,
                     refreshCollections: vi.fn().mockResolvedValue(undefined),
                     settings,
                 }),
@@ -415,8 +409,25 @@ describe('useMaintenanceOps metadata recovery', () => {
         }>(queryKey);
         expect(cached?.pages[0].images.map((item) => item.id)).toEqual(['other']);
         expect(queryClient.getQueryData([...queryKey, 'counts'])).toEqual({ totalCount: 1, globalCount: 1 });
-        const updater = setImages.mock.calls[0][0] as (previous: AIImage[]) => AIImage[];
-        expect(updater([image, other]).map((item) => item.id)).toEqual(['other']);
+        for (const [view, images] of Object.entries(views.shown())) expect(images).toEqual([{ ...other, notes: images[0].notes }]);
+        views.close();
+    });
+
+    it('keeps an image in every open view when it could not be removed', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        imageRepoMocks.removeImagesFromLibrary.mockRejectedValueOnce(new Error('write failed'));
+        const queryClient = new QueryClient();
+        const views = openEveryView(queryClient, [image]);
+        const before = views.shown();
+        const { result } = renderHook(() => useMaintenanceOps({ refreshCollections: vi.fn(), settings }), {
+            wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+        });
+
+        await act(async () => result.current.deleteImages([image.id]));
+
+        expect(views.shown()).toEqual(before);
+        views.close();
+        error.mockRestore();
     });
 
     it('reports a failed library mutation', async () => {
@@ -424,7 +435,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn(),
                     settings,
                 }),
@@ -441,7 +451,6 @@ describe('useMaintenanceOps metadata recovery', () => {
         const { result } = renderHook(
             () =>
                 useMaintenanceOps({
-                    setImages: vi.fn(),
                     refreshCollections: vi.fn().mockResolvedValue(undefined),
                     settings,
                 }),
@@ -458,7 +467,7 @@ describe('useMaintenanceOps metadata recovery', () => {
         afterEach(endOwnerSwitchForTest);
 
         const renderOps = () =>
-            renderHook(() => useMaintenanceOps({ setImages: vi.fn(), refreshCollections: vi.fn(), settings }), {
+            renderHook(() => useMaintenanceOps({ refreshCollections: vi.fn(), settings }), {
                 wrapper: ({ children }: { children: React.ReactNode }) => (
                     <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
                 ),

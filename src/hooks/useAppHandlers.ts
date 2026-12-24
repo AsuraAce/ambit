@@ -15,21 +15,19 @@ import { revertMetadata, saveMetadataEdit } from '../services/metadataEdits';
 import { useCollectionStore } from '../stores/collectionStore';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useSearchStore } from '../stores/searchStore';
-import { removeImagesFromQueryCaches, updateImagesQueryCaches } from '../utils/imageQueryCache';
 import { beginImageFieldWrite } from '../utils/imageFieldWrites';
-import { findLoadedImage, updateLoadedImage } from '../utils/loadedImages';
+import { findLoadedImage, removeLoadedImages, updateLoadedImage, updateLoadedImages } from '../utils/loadedImages';
 import { invalidateInvokeReferenceQueries } from '../services/db/invokeReferenceRepo';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution, ExactDuplicateResolutionResult } from '../bindings';
 import { assertNoOwnerSwitchPending, refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
 
 interface UseAppHandlersProps {
-    setImages: (update: AIImage[] | ((prev: AIImage[]) => AIImage[])) => void;
     // WatcherContext's refresh catches and logs its own failures, so call sites fire and forget.
     refreshMaintenanceCounts: () => Promise<void>;
     refreshHiddenAvailability: () => Promise<void>;
 }
 
-export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHiddenAvailability }: UseAppHandlersProps) => {
+export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailability }: UseAppHandlersProps) => {
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const incrementFacetCacheVersion = useLibraryStore((state) => state.incrementFacetCacheVersion);
@@ -119,12 +117,6 @@ export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHid
         });
     };
 
-    const handleGroupImages = (ids: string[]) => {
-        const groupId = `stack_${Date.now()}`;
-        setImages((prev) => prev.map((img) => (ids.includes(img.id) ? { ...img, groupId } : img)));
-        addToast(`Grouped ${ids.length} images into a stack`, 'success');
-    };
-
     const handleResolveDuplicate = async (resolutions: ExactDuplicateResolution[]) => {
         assertNoOwnerSwitchPending(addToast);
         let result: ExactDuplicateResolutionResult;
@@ -137,7 +129,6 @@ export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHid
             throw error;
         }
 
-        const removedIds = new Set(result.removedIds);
         const keeperStates = new Map(result.keepers.map((keeper) => [keeper.id, keeper]));
         const applyKeeperState = (image: AIImage): AIImage => {
             const keeper = keeperStates.get(image.id);
@@ -150,9 +141,8 @@ export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHid
                   }
                 : image;
         };
-        setImages((previous) => previous.filter((image) => !removedIds.has(image.id)).map(applyKeeperState));
-        removeImagesFromQueryCaches(queryClient, removedIds);
-        updateImagesQueryCaches(queryClient, applyKeeperState);
+        removeLoadedImages(result.removedIds);
+        updateLoadedImages(applyKeeperState);
         try {
             await Promise.all([queryClient.invalidateQueries({ queryKey: ['images'] }), invalidateInvokeReferenceQueries(queryClient)]);
         } catch (error) {
@@ -205,9 +195,7 @@ export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHid
             throw error;
         });
 
-        const affectedIds = new Set(result.affectedIds);
-        setImages((p) => p.filter((i) => !affectedIds.has(i.id)));
-        removeImagesFromQueryCaches(queryClient, affectedIds);
+        removeLoadedImages(result.affectedIds);
         addToast(`Removed ${result.affectedIds.length} item${result.affectedIds.length === 1 ? '' : 's'} from the library`, 'success');
         void refreshMaintenanceCounts();
         try {
@@ -229,9 +217,7 @@ export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHid
             let dependentRefreshFailed = false;
 
             if (result.clearedIds.length > 0) {
-                const clearedIds = new Set(result.clearedIds);
-                setImages((previous) => previous.filter((image) => !clearedIds.has(image.id)));
-                removeImagesFromQueryCaches(queryClient, clearedIds);
+                removeLoadedImages(result.clearedIds);
                 void refreshMaintenanceCounts();
                 try {
                     await Promise.all([
@@ -363,7 +349,6 @@ export const useAppHandlers = ({ setImages, refreshMaintenanceCounts, refreshHid
         handleUpdateNotes,
         handleSetIntermediate,
         handleRevertMetadata,
-        handleGroupImages,
         handleResolveDuplicate,
         handleRestoreImages,
         handleRemoveFromLibrary,

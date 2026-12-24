@@ -157,7 +157,7 @@ export const regenerateThumbnailsForImages = async (
             result.updates.forEach((update) => {
                 const candidate = candidatesById.get(update.id);
                 if (candidate) {
-                    updates.push({ ...candidate, thumbnailUrl: update.thumbnailPath });
+                    updates.push({ ...candidate, thumbnailUrl: convertFileSrc(update.thumbnailPath) });
                 }
             });
 
