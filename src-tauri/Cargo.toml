@@ -76,5 +76,6 @@ webview2-com = "0.39.1"
 windows-core = "0.62.2"
 
 [dev-dependencies]
+rusqlite = { version = "0.32.1", features = ["trace"] }
 tauri = { version = "2.11.2", features = ["test"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["sqlite", "runtime-tokio"] }

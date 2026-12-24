@@ -599,6 +599,11 @@ export const SyncProvider: React.FC<{
                     assertCurrentCollections();
                     // Only a background repair keeps the last thumbnails: nobody's visibility changed.
                     await publishOwnerScopeView(generation, assertCurrentCollections, traceOperationId, isBackgroundRepair);
+                    // The filter lists are current now, so the panel can read them while the collections
+                    // are recounted. Another repair still holding them refreshes them again first.
+                    if (isBackgroundRepair && ownerCacheRepairCountRef.current === 1) {
+                        useLibraryStore.getState().releaseFacetsDuringRepair();
+                    }
                     if (cacheRepair.action === 'full' || cacheRepair.collectionsDirty) {
                         await invokeSyncTrace.measure(traceOperationId, 'previews', () =>
                             measureStartupPhase(

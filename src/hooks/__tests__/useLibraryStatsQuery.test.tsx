@@ -147,7 +147,7 @@ describe('useLibraryStatsQuery valid facets', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         searchRepoMocks.browserMockMode = false;
-        useLibraryStore.setState({ facetCacheVersion: 0, isOwnerCacheRepairing: false });
+        useLibraryStore.setState({ facetCacheVersion: 0, isOwnerCacheRepairing: false, areFacetsHeldForRepair: false });
         searchRepoMocks.getFacets.mockResolvedValue(emptyFacets);
         searchRepoMocks.getLibraryStatsSummary.mockResolvedValue(emptySummary);
         searchRepoMocks.getKeywordStats.mockResolvedValue(emptyKeywordStats);
@@ -641,7 +641,7 @@ describe('useLibraryStatsQuery valid facets', () => {
     it('holds the summary and facet scans during an owner-cache repair and shows loading, never zeros', async () => {
         // These long scans would hold pool connections the repair and the gallery need; the repair
         // then times out and the next start repairs again.
-        useLibraryStore.setState({ isOwnerCacheRepairing: true });
+        useLibraryStore.getState().setOwnerCacheRepairing(true);
         const { result } = renderStatsHook(createDefaultFilters(), [], 'used', true, false);
 
         await waitForMs(20);
@@ -653,12 +653,30 @@ describe('useLibraryStatsQuery valid facets', () => {
         expect(result.current.isLoading).toBe(true);
 
         // The repair ends, by commit or failure: both start.
-        act(() => useLibraryStore.setState({ isOwnerCacheRepairing: false }));
+        act(() => useLibraryStore.getState().setOwnerCacheRepairing(false));
 
         await waitFor(() => expect(searchRepoMocks.getLibraryStatsSummary).toHaveBeenCalledOnce());
         await waitFor(() => expect(searchRepoMocks.getFacets).toHaveBeenCalledOnce());
         await waitFor(() => expect(result.current.isStatsSummaryLoading).toBe(false));
         await waitFor(() => expect(result.current.isFacetsFetching).toBe(false));
+    });
+
+    it('loads the filter lists once the repair has refreshed them, while the summary still waits', async () => {
+        // The rest of a repair can take minutes on a large library; the panel must not wait for it (#629).
+        searchRepoMocks.getFacets.mockResolvedValue({ ...emptyFacets, checkpoints: [{ name: 'Flux', count: 7 }] });
+        useLibraryStore.getState().setOwnerCacheRepairing(true);
+        const { result } = renderStatsHook(createDefaultFilters(), [], 'used', true, false);
+        await waitForMs(20);
+        expect(searchRepoMocks.getFacets).not.toHaveBeenCalled();
+
+        act(() => useLibraryStore.getState().releaseFacetsDuringRepair());
+
+        await waitFor(() => expect(result.current.data.facets.checkpoints).toEqual([{ name: 'Flux', count: 7 }]));
+        expect(result.current.isFacetsLoading).toBe(false);
+        // The repair still needs database connections, so the lists are counted one at a time.
+        expect(searchRepoMocks.getFacets.mock.calls[0][3]).toMatchObject({ countOneTypeAtATime: true });
+        expect(searchRepoMocks.getLibraryStatsSummary).not.toHaveBeenCalled();
+        expect(result.current.isStatsSummaryLoading).toBe(true);
     });
 
     it('keeps the last summary and facet values while a repair holds their refresh', async () => {
@@ -670,7 +688,7 @@ describe('useLibraryStatsQuery valid facets', () => {
         await waitFor(() => expect(result.current.data.facets.checkpoints).toEqual([{ name: 'Flux', count: 42 }]));
 
         act(() => {
-            useLibraryStore.setState({ isOwnerCacheRepairing: true });
+            useLibraryStore.getState().setOwnerCacheRepairing(true);
             useLibraryStore.getState().incrementFacetCacheVersion();
         });
         await waitForMs(20);
@@ -683,7 +701,7 @@ describe('useLibraryStatsQuery valid facets', () => {
 
         searchRepoMocks.getLibraryStatsSummary.mockResolvedValue({ ...emptySummary, totalImages: 43 });
         searchRepoMocks.getFacets.mockResolvedValue(facetsWith(43));
-        act(() => useLibraryStore.setState({ isOwnerCacheRepairing: false }));
+        act(() => useLibraryStore.getState().setOwnerCacheRepairing(false));
         await waitFor(() => expect(result.current.data.stats.totalImages).toBe(43));
         await waitFor(() => expect(result.current.data.facets.checkpoints).toEqual([{ name: 'Flux', count: 43 }]));
         expect(searchRepoMocks.getLibraryStatsSummary).toHaveBeenCalledTimes(2);

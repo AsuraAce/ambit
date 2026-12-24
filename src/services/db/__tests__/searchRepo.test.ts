@@ -559,6 +559,40 @@ describe('searchRepo getFacets', () => {
         expect(facets.checkpoints[0]).toMatchObject({ name: 'Unknown', count: 2 });
     });
 
+    it.each([
+        { countOneTypeAtATime: true, mostAtOnce: 1 },
+        { countOneTypeAtATime: false, mostAtOnce: 3 },
+    ])(
+        'holds $mostAtOnce database connection(s) for three scoped counts with countOneTypeAtATime=$countOneTypeAtATime',
+        async ({ countOneTypeAtATime, mostAtOnce }) => {
+            const rows = [
+                { facet_type: 'checkpoints', resource_name: 'Flux', count: 8 },
+                { facet_type: 'loras', resource_name: 'Detail', count: 6 },
+                { facet_type: 'embeddings', resource_name: 'Glow', count: 4 },
+            ];
+            const db = createFacetDb(rows);
+            let running = 0;
+            let peak = 0;
+            getDbMock.mockResolvedValue({
+                select: async (sql: string) => {
+                    const isScopedCount = /scoped_(?:count_)?images AS images/.test(sql);
+                    if (isScopedCount) peak = Math.max(peak, ++running);
+                    await new Promise((resolve) => setTimeout(resolve, 1));
+                    if (isScopedCount) running--;
+                    return db.select(sql);
+                },
+            });
+            const { getFacets } = await import('../searchRepo');
+
+            const facets = await getFacets('WHERE privacy_hidden = ?', [0], ['checkpoints', 'loras', 'embeddings'], {
+                countOneTypeAtATime,
+            });
+
+            expect(peak).toBe(mostAtOnce);
+            expect([facets.checkpoints[0].count, facets.loras[0].count, facets.embeddings[0].count]).toEqual([8, 6, 4]);
+        }
+    );
+
     it('returns immediately when no facet types are requested', async () => {
         const db = createFacetDb([]);
         getDbMock.mockResolvedValue(db);
