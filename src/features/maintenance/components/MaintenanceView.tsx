@@ -317,15 +317,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     // Only the latest scan or reload may set the list: an earlier read can end after it.
     const missingReadRef = useRef(0);
     const scannedVersionRef = useRef(libraryContentVersion);
-    const fetchMissingImages = useCallback(async (ids: string[]) => {
+    const fetchMissingImages = useCallback((ids: string[]): Promise<void> => {
         const read = ++missingReadRef.current;
         scannedVersionRef.current = useLibraryStore.getState().libraryContentVersion;
-        try {
-            const fetched = await readImagesWithChanges(() => getImagesByIds(ids));
-            if (read === missingReadRef.current) setFetchedMissingImages(fetched);
-        } catch (e) {
-            console.error('Failed to fetch missing images', e);
-        }
+        return readImagesWithChanges(() => getImagesByIds(ids))
+            .then((fetched) => {
+                if (read === missingReadRef.current) setFetchedMissingImages(fetched);
+            })
+            .catch((e) => console.error('Failed to fetch missing images', e));
     }, []);
 
     // Reloading Missing does not cover what a scan found: the scan does not mark those in the database.

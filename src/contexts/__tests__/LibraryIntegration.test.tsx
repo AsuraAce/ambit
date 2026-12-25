@@ -1666,6 +1666,8 @@ describe('Library Integration (Provider Stack)', () => {
 
             // The catch-up and its dock entry are done while the repair still waits for its claim.
             expect(outcome).toEqual({ status: 'completed' });
+            // The open Maintenance list reloads with the gallery.
+            expect(useLibraryStore.getState().libraryContentVersion).toBeGreaterThan(0);
             expect(messages).not.toContain('Updating startup filters...');
             expect(mocks.beginActiveInvokeScopeCacheBuild).toHaveBeenCalled();
             expect(mocks.commitActiveInvokeScopeCache).not.toHaveBeenCalled();
@@ -1968,6 +1970,7 @@ describe('Library Integration (Provider Stack)', () => {
                 expect(libraryHook?.isLibraryReady).toBe(true);
             }
             const revision = useLibraryStore.getState().facetCacheVersion;
+            const contentVersion = useLibraryStore.getState().libraryContentVersion;
             const page = createDeferred<[]>();
             const counts = createDeferred<typeof emptyCounts>();
             mocks.searchImages.mockReturnValueOnce(delayedPage ? page.promise : Promise.resolve([]));
@@ -1998,6 +2001,10 @@ describe('Library Integration (Provider Stack)', () => {
             });
             // Neither a facet rebuild nor optional work should be needed before the new page.
             expect(useLibraryStore.getState().facetCacheVersion).toBe(revision);
+            if (source === 'invoke' || source === 'generic') {
+                // The open Maintenance list reloads too.
+                expect(useLibraryStore.getState().libraryContentVersion).toBeGreaterThan(contentVersion);
+            }
             if (delayedPage) {
                 await waitFor(() => expect(libraryHook?.scopeResultCount).toBeUndefined());
                 expect(mocks.countLibraryScopes).not.toHaveBeenCalled();
