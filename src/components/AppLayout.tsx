@@ -295,7 +295,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     // const totalImages = useSearchStore(s => s.totalImages);
     // const isFiltering = useSearchStore(s => s.isFiltering);
     // const clearAllFilters = useSearchStore(s => s.clearAllFilters);
-    // const storeToggleFavorite = useSearchStore(s => s.toggleFavorite);
     // const fetchData = useSearchStore(s => s.fetchData);
 
     // Expose actions for debugging/maintenance
@@ -309,9 +308,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     // const loadMoreImages = React.useCallback(() => {
     //    fetchData(true, [...collections, ...smartCollections]);
     // }, [collections, smartCollections, fetchData]);
-
-    // Override props with store values
-    //     const toggleFavorite = storeToggleFavorite;
 
     // --- Performance Logic (Moved from JSX to resolve Rules of Hooks violation) ---
     // Selection reads the images in this shelf-then-grid order (App, orderAsDrawn), so shelf and grid positions index it (#461).

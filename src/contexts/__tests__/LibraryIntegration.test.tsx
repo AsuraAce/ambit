@@ -460,7 +460,6 @@ const CollectionOperationsConsumer = ({ onOperations }: { onOperations: (operati
         setAllCollections,
         refreshCollections: library.refreshCollections,
         setFilters: library.setFilters,
-        setImages: library.setImages,
         activeCollectionId: library.filters.collectionId,
     });
     React.useEffect(() => {

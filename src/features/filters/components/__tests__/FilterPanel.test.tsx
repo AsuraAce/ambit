@@ -137,7 +137,6 @@ const emptyFacets = (): Facets => ({
 const defaultSearchContext = (overrides: Partial<SearchContextValue> = {}): SearchContextValue => ({
     images: [],
     imagesQueryKey: ['images', filters, 'date_desc', false, 'blur', [], null, 'invoke:none'] as ImagesQueryKey,
-    setImages: vi.fn() as Dispatch<SetStateAction<SearchContextValue['images']>>,
     filters,
     setFilters: vi.fn() as Dispatch<SetStateAction<FilterState>>,
     sortOption: 'date_desc' as SortOption,
@@ -171,8 +170,6 @@ const defaultSearchContext = (overrides: Partial<SearchContextValue> = {}): Sear
     fetchData: async () => {},
     recentSearches: [],
     setRecentSearches: vi.fn() as Dispatch<SetStateAction<string[]>>,
-    toggleFavorite: async () => {},
-    togglePin: async () => {},
     availableHiddenContent: { hasIntermediates: false, hasGrids: false, hasInvokeImageAssets: false },
     refreshHiddenAvailability: async () => {},
     isFacetsLoading: false,

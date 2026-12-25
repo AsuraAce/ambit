@@ -23,6 +23,7 @@ import {
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { normalizeCollectionScope } from '../utils/filterState';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
+import { removeImagesFromQueryCaches } from '../utils/imageQueryCache';
 
 interface UseCollectionOperationsProps {
     collections: Collection[];
@@ -30,7 +31,6 @@ interface UseCollectionOperationsProps {
     setAllCollections: React.Dispatch<React.SetStateAction<Collection[]>>;
     refreshCollections: (debounced?: boolean, options?: CollectionRefreshOptions) => Promise<void>;
     setFilters: React.Dispatch<React.SetStateAction<FilterState>>;
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     activeCollectionId: string | null;
 }
 
@@ -40,7 +40,6 @@ export const useCollectionOperations = ({
     setAllCollections,
     refreshCollections,
     setFilters,
-    setImages,
     activeCollectionId,
 }: UseCollectionOperationsProps) => {
     const { addToast } = useToast();
@@ -417,9 +416,7 @@ export const useCollectionOperations = ({
 
                 // Keep the active grid stable until persistence succeeds so a failed viewer
                 // edit cannot close or advance away from an image that still belongs here.
-                if (activeCollectionIdRef.current === collectionId) {
-                    setImages((prev) => prev.filter((img) => !imageIds.includes(img.id)));
-                }
+                removeImagesFromQueryCaches(queryClient, imageIds, collectionId);
 
                 addToast('Removed from collection', 'info');
                 try {
@@ -443,7 +440,6 @@ export const useCollectionOperations = ({
             refreshAffectedCollectionThumbnails,
             queryClient,
             addToast,
-            setImages,
             serializeCollectionMembershipMutation,
         ]
     );
@@ -470,9 +466,7 @@ export const useCollectionOperations = ({
                 return false;
             }
 
-            if (activeCollectionIdRef.current === sourceId) {
-                setImages((prev) => prev.filter((img) => !imageIds.includes(img.id)));
-            }
+            removeImagesFromQueryCaches(queryClient, imageIds, sourceId);
 
             addToast(`Moved images to ${targetCol.name}`, 'success');
             try {
@@ -488,7 +482,7 @@ export const useCollectionOperations = ({
             refreshAffectedCollectionThumbnails([sourceCol, targetCol]);
             return true;
         },
-        [collections, smartCollections, refreshCollections, refreshAffectedCollectionThumbnails, queryClient, addToast, setImages]
+        [collections, smartCollections, refreshCollections, refreshAffectedCollectionThumbnails, queryClient, addToast]
     );
 
     const setCollectionThumbnail = useCallback(

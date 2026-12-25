@@ -77,7 +77,6 @@ vi.mock('../../services/db/imageRepo', () => ({
 }));
 
 describe('useFileOperations', () => {
-    const mockSetImages = vi.fn();
     const mockRefreshCollections = vi.fn();
     const mockRefreshCollectionThumbnails = vi.fn();
 
@@ -140,7 +139,6 @@ describe('useFileOperations', () => {
         renderHook(() =>
             useFileOperations({
                 images,
-                setImages: mockSetImages,
                 refreshCollections: mockRefreshCollections,
                 refreshCollectionThumbnails: mockRefreshCollectionThumbnails,
                 settings: mockSettings,
@@ -277,7 +275,6 @@ describe('useFileOperations', () => {
             });
 
             expect(processWebFiles).toHaveBeenCalled();
-            expect(mockSetImages).toHaveBeenCalled();
             expect(mockAddToast).toHaveBeenCalledWith(expect.stringContaining('Imported 1 item'), 'success');
             expect(mockRefreshCollections).toHaveBeenCalledTimes(1);
             expect(mockRefreshCollectionThumbnails).not.toHaveBeenCalled();

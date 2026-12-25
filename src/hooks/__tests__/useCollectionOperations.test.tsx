@@ -3,7 +3,8 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { useCollectionOperations } from '../useCollectionOperations';
 import { AIImage, Collection, FilterState, SmartCollection } from '../../types';
 import { createDefaultFilters } from '../../utils/filterState';
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook as renderHookWithWrapper } from '@testing-library/react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
@@ -65,10 +66,8 @@ describe('useCollectionOperations', () => {
     const mockSetAllCollections = vi.fn();
     const mockRefreshCollections = vi.fn();
     const mockSetFilters = vi.fn();
-    const mockSetImages = vi.fn();
     let dispatchedCollections: Collection[];
     let dispatchedFilters: FilterState;
-    let dispatchedImages: AIImage[];
 
     const mockCollections: Collection[] = [
         { id: 'col1', name: 'Collection 1', createdAt: 100, source: 'ambit', count: 5, imageIds: ['img1'] },
@@ -97,13 +96,33 @@ describe('useCollectionOperations', () => {
         ...overrides,
     });
 
+    /** The gallery's saved pages of the Library (null) and of each given collection, each showing img1 and img2. */
+    const openSavedPages = (...collectionIds: string[]) => {
+        const queryClient = new QueryClient();
+        const keyOf = (collectionId: string | null) => ['images', createDefaultFilters({ collectionId })] as const;
+        [null, ...collectionIds].forEach((collectionId) =>
+            queryClient.setQueryData(keyOf(collectionId), {
+                pages: [{ images: [makeImage({ id: 'img1' }), makeImage({ id: 'img2' })] }],
+                pageParams: [undefined],
+            })
+        );
+        return {
+            wrapper: ({ children }: { children: React.ReactNode }) => (
+                <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+            ),
+            shownIds: (collectionId: string | null) =>
+                queryClient
+                    .getQueryData<{ pages: { images: AIImage[] }[] }>(keyOf(collectionId))
+                    ?.pages.flatMap((page) => page.images.map((image) => image.id)),
+        };
+    };
+
     const props = {
         collections: mockCollections,
         smartCollections: [],
         setAllCollections: mockSetAllCollections,
         refreshCollections: mockRefreshCollections,
         setFilters: mockSetFilters,
-        setImages: mockSetImages,
         activeCollectionId: null,
     };
 
@@ -118,15 +137,11 @@ describe('useCollectionOperations', () => {
         }));
         dispatchedCollections = [...mockCollections];
         dispatchedFilters = createDefaultFilters();
-        dispatchedImages = [makeImage({ id: 'img1' }), makeImage({ id: 'img2' })];
         mockSetAllCollections.mockImplementation((update: React.SetStateAction<Collection[]>) => {
             dispatchedCollections = typeof update === 'function' ? update(dispatchedCollections) : update;
         });
         mockSetFilters.mockImplementation((update: React.SetStateAction<FilterState>) => {
             dispatchedFilters = typeof update === 'function' ? update(dispatchedFilters) : update;
-        });
-        mockSetImages.mockImplementation((update: React.SetStateAction<AIImage[]>) => {
-            dispatchedImages = typeof update === 'function' ? update(dispatchedImages) : update;
         });
         const collectionRepo = await import('../../services/db/collectionRepo');
         (collectionRepo.upsertCollection as any).mockResolvedValue(undefined);
@@ -485,58 +500,63 @@ describe('useCollectionOperations', () => {
                 filters: smartFilters,
                 manualExclusions: ['img0'],
             };
-            const { result } = renderHook(() =>
-                useCollectionOperations({
-                    ...props,
-                    collections: [],
-                    smartCollections: [smartCollection],
-                    activeCollectionId: 'smart1',
-                })
+            const pages = openSavedPages('smart1');
+            const { result } = renderHookWithWrapper(
+                () =>
+                    useCollectionOperations({
+                        ...props,
+                        collections: [],
+                        smartCollections: [smartCollection],
+                        activeCollectionId: 'smart1',
+                    }),
+                { wrapper: pages.wrapper }
             );
             let didPersist = false;
+            let shownWhileSaving: string[] | undefined;
+            vi.mocked(removeImagesFromCollection).mockImplementationOnce(async () => {
+                shownWhileSaving = pages.shownIds('smart1');
+                return { affectedIds: ['img1'], sourceCollectionId: 'smart1', targetCollectionId: null };
+            });
 
             await act(async () => {
                 didPersist = await result.current.removeImagesFromCollection(['img1'], 'smart1');
             });
 
             expect(didPersist).toBe(true);
-            const imageUpdater = mockSetImages.mock.calls[0][0] as (images: AIImage[]) => AIImage[];
-            expect(imageUpdater([makeImage({ id: 'img1' }), makeImage({ id: 'img2' })]).map((image) => image.id)).toEqual(['img2']);
+            expect(shownWhileSaving).toEqual(['img1', 'img2']);
+            expect(pages.shownIds('smart1')).toEqual(['img2']);
             expect(upsertCollection).not.toHaveBeenCalled();
             expect(removeImagesFromCollection).toHaveBeenCalledWith('smart1', ['img1']);
         });
 
-        // The grid must follow the collection that is open now, not the one open when the hook mounted.
-        it('prunes the grid only for the collection that is active after re-renders', async () => {
-            const { result, rerender } = renderHook(
-                (activeCollectionId: string | null) => useCollectionOperations({ ...props, activeCollectionId }),
-                {
-                    initialProps: null as string | null,
-                }
-            );
+        // The image stays in the library, so only the views of that collection lose it, open or not.
+        it.each([null, 'col1', 'col2'])('takes the images out of that collection only, with %s open', async (activeCollectionId) => {
+            const pages = openSavedPages('col1', 'col2');
+            const { result } = renderHookWithWrapper(() => useCollectionOperations({ ...props, activeCollectionId }), {
+                wrapper: pages.wrapper,
+            });
 
-            rerender('col1');
             await act(async () => {
                 await result.current.removeImagesFromCollection(['img1'], 'col1');
             });
-            expect(mockSetImages).toHaveBeenCalledTimes(1);
 
-            rerender(null);
-            await act(async () => {
-                await result.current.removeImagesFromCollection(['img1'], 'col1');
-            });
-            expect(mockSetImages).toHaveBeenCalledTimes(1);
+            expect(pages.shownIds('col1')).toEqual(['img2']);
+            expect(pages.shownIds('col2')).toEqual(['img1', 'img2']);
+            expect(pages.shownIds(null)).toEqual(['img1', 'img2']);
         });
 
         it('keeps active collection images visible when the DB update fails', async () => {
             const { removeImagesFromCollection } = await import('../../services/db/collectionRepo');
             vi.mocked(removeImagesFromCollection).mockRejectedValueOnce(new Error('remove failed'));
             const invalidateSpy = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
-            const { result } = renderHook(() =>
-                useCollectionOperations({
-                    ...props,
-                    activeCollectionId: 'col1',
-                })
+            const pages = openSavedPages('col1');
+            const { result } = renderHookWithWrapper(
+                () =>
+                    useCollectionOperations({
+                        ...props,
+                        activeCollectionId: 'col1',
+                    }),
+                { wrapper: pages.wrapper }
             );
             let didPersist = true;
 
@@ -546,8 +566,7 @@ describe('useCollectionOperations', () => {
 
             expect(didPersist).toBe(false);
             expect(mockSetAllCollections).not.toHaveBeenCalled();
-            expect(mockSetImages).not.toHaveBeenCalled();
-            expect(dispatchedImages.map((image) => image.id)).toEqual(['img1', 'img2']);
+            expect(pages.shownIds('col1')).toEqual(['img1', 'img2']);
             expect(mockAddToast).toHaveBeenCalledWith('Failed to remove from collection', 'error');
             expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['libraryStats'] });
             invalidateSpy.mockRestore();
@@ -570,11 +589,14 @@ describe('useCollectionOperations', () => {
             const pendingRefresh = deferred<void>();
             mockRefreshCollections.mockReturnValueOnce(pendingRefresh.promise);
             const onPersisted = vi.fn();
-            const { result } = renderHook(() =>
-                useCollectionOperations({
-                    ...props,
-                    activeCollectionId: 'col1',
-                })
+            const pages = openSavedPages('col1');
+            const { result } = renderHookWithWrapper(
+                () =>
+                    useCollectionOperations({
+                        ...props,
+                        activeCollectionId: 'col1',
+                    }),
+                { wrapper: pages.wrapper }
             );
             let removal!: Promise<boolean>;
             let settled = false;
@@ -589,7 +611,7 @@ describe('useCollectionOperations', () => {
             });
 
             expect(onPersisted).toHaveBeenCalledTimes(1);
-            expect(dispatchedImages.map((image) => image.id)).toEqual(['img2']);
+            expect(pages.shownIds('col1')).toEqual(['img2']);
             expect(settled).toBe(false);
 
             await act(async () => {
@@ -792,20 +814,23 @@ describe('useCollectionOperations', () => {
                 manualExclusions: [],
             };
             const target = { id: 'col2', name: 'Target', createdAt: 200, source: 'ambit' as const, count: 0, imageIds: [] as string[] };
-            const { result } = renderHook(() =>
-                useCollectionOperations({
-                    ...props,
-                    collections: [target],
-                    smartCollections: [sourceSmart],
-                    activeCollectionId: 'smart-source',
-                })
+            const pages = openSavedPages('smart-source');
+            const { result } = renderHookWithWrapper(
+                () =>
+                    useCollectionOperations({
+                        ...props,
+                        collections: [target],
+                        smartCollections: [sourceSmart],
+                        activeCollectionId: 'smart-source',
+                    }),
+                { wrapper: pages.wrapper }
             );
 
             await act(async () => {
                 await result.current.moveImagesBetweenCollections(['img1'], 'smart-source', 'col2');
             });
 
-            expect(mockSetImages).not.toHaveBeenCalled();
+            expect(pages.shownIds('smart-source')).toEqual(['img1', 'img2']);
             expect(mockSetAllCollections).not.toHaveBeenCalled();
             expect(mockAddToast).toHaveBeenCalledWith('Failed to move images', 'error');
             expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['libraryStats'] });
@@ -1103,21 +1128,26 @@ describe('useCollectionOperations', () => {
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const target = { id: 'target', name: 'Target', createdAt: 2, source: 'ambit' as const, count: 0, imageIds: [] };
         mockRefreshCollections.mockRejectedValueOnce(new Error('move refresh failed'));
-        const { result } = renderHook(() =>
-            useCollectionOperations({
-                ...props,
-                collections: [mockCollections[0], target],
-                activeCollectionId: 'col1',
-            })
+        const pages = openSavedPages('col1', 'target');
+        const { result } = renderHookWithWrapper(
+            () =>
+                useCollectionOperations({
+                    ...props,
+                    collections: [mockCollections[0], target],
+                    activeCollectionId: 'col1',
+                }),
+            { wrapper: pages.wrapper }
         );
         let moved = false;
 
         await act(async () => {
-            moved = await result.current.moveImagesBetweenCollections(['img'], 'col1', 'target');
+            moved = await result.current.moveImagesBetweenCollections(['img1'], 'col1', 'target');
         });
 
         expect(moved).toBe(true);
-        expect(mockSetImages).toHaveBeenCalledOnce();
+        expect(pages.shownIds('col1')).toEqual(['img2']);
+        expect(pages.shownIds('target')).toEqual(['img1', 'img2']);
+        expect(pages.shownIds(null)).toEqual(['img1', 'img2']);
         expect(mockAddToast).toHaveBeenCalledWith('Moved images to Target', 'success');
         expect(mockAddToast).toHaveBeenCalledWith('Images moved, but collection views may need a refresh.', 'warning');
         expect(mockAddToast).not.toHaveBeenCalledWith('Failed to move images', 'error');
@@ -1159,7 +1189,6 @@ describe('useCollectionOperations', () => {
         const { upsertCollection, removeImagesFromCollection } = await import('../../services/db/collectionRepo');
         expect(removeImagesFromCollection).toHaveBeenCalledWith('smart', ['img']);
         expect(upsertCollection).not.toHaveBeenCalled();
-        expect(mockSetImages).not.toHaveBeenCalled();
     });
 
     it('rolls back both ends of a failed move with zero-count fallbacks', async () => {

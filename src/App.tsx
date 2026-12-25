@@ -175,7 +175,6 @@ export default function App() {
 
     const {
         images,
-        setImages,
         imagesQueryKey,
         filters,
         setFilters,
@@ -300,19 +299,6 @@ export default function App() {
         [directViewerImage, removeFromViewer, viewerSessionImages]
     );
     useLoadedImages('viewer', viewerImageHolder);
-    // const images = useSearchStore(s => s.images);
-    // const setImages = useSearchStore(s => s.setImages);
-    // const filters = useSearchStore(s => s.filters);
-    // const setFilters = useSearchStore(s => s.setFilters);
-    // const sortOption = useSearchStore(s => s.sortOption);
-    // const setSortOption = useSearchStore(s => s.setSortOption);
-    // const totalImages = useSearchStore(s => s.totalImages);
-    // const globalTotal = useSearchStore(s => s.globalTotal);
-    // const isFiltering = useSearchStore(s => s.isFiltering);
-    // const toggleFavorite = useSearchStore(s => s.toggleFavorite);
-    // const clearAllFilters = useSearchStore(s => s.clearAllFilters);
-    // const recentSearches = useSearchStore(s => s.recentSearches);
-    // const setRecentSearches = useSearchStore(s => s.setRecentSearches);
 
     const isLoaded = isSettingsLoaded && isCollectionsLoaded;
     const layoutMode = settings.libraryLayoutMode ?? 'masonry';
@@ -379,7 +365,6 @@ export default function App() {
 
     const fileOps = useFileOperations({
         images,
-        setImages,
         refreshCollections,
         refreshCollectionThumbnails,
         settings,
@@ -391,7 +376,6 @@ export default function App() {
         setAllCollections,
         refreshCollections,
         setFilters,
-        setImages,
         activeCollectionId: filters.collectionId,
     });
 

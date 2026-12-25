@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import { AIImage, FilterState, SortOption } from '../types';
-import { updateFavorite, updatePinned } from '../services/db/imageRepo';
 
 interface SearchState {
     // Data
@@ -23,10 +22,6 @@ interface SearchState {
     setFilters: (filters: Partial<FilterState> | ((prev: FilterState) => Partial<FilterState>)) => void;
     setSortOption: (option: SortOption) => void;
     clearAllFilters: () => void;
-
-    // Legacy / Convenience Actions (Updates Store + DB)
-    toggleFavorite: (id: string) => Promise<void>;
-    togglePin: (id: string) => Promise<void>;
 
     // Deprecated but kept to prevent breakages during hot-reload if components call them.
     // In strict build, we could remove them.
@@ -59,7 +54,7 @@ const INITIAL_FILTERS: FilterState = {
 
 export const useSearchStore = create<SearchState>()(
     devtools(
-        (set, get) => ({
+        (set) => ({
             images: [],
             filters: INITIAL_FILTERS,
             sortOption: 'date_desc',
@@ -106,41 +101,6 @@ export const useSearchStore = create<SearchState>()(
 
             fetchData: async () => {
                 // No-op: Data fetching is now handled by React Query in SearchContext
-            },
-
-            toggleFavorite: async (id) => {
-                const state = get();
-                const img = state.images.find((i) => i.id === id);
-                if (!img) return;
-                const newVal = !img.isFavorite;
-
-                // Optimistic update
-                const newImages = state.images.map((i) => (i.id === id ? { ...i, isFavorite: newVal } : i));
-                set({ images: newImages });
-
-                try {
-                    await updateFavorite(id, newVal);
-                } catch (e) {
-                    console.error('Toggle favorite failed', e);
-                    set({ images: state.images }); // Revert
-                }
-            },
-
-            togglePin: async (id: string) => {
-                const state = get();
-                const img = state.images.find((i) => i.id === id);
-                if (!img) return;
-                const newVal = !img.isPinned;
-
-                const newImages = state.images.map((i) => (i.id === id ? { ...i, isPinned: newVal } : i));
-                set({ images: newImages });
-
-                try {
-                    await updatePinned(id, newVal);
-                } catch (e) {
-                    console.error('Toggle pin failed', e);
-                    set({ images: state.images });
-                }
             },
         }),
         { name: 'SearchStore' }
