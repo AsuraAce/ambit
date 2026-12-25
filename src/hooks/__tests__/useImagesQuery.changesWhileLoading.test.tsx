@@ -86,12 +86,12 @@ describe('useImagesQuery: changes made while images load', () => {
 
     const openGallery = (collectionId: string | null = null) => {
         const filters = createDefaultFilters({ collectionId });
-        const { result } = renderHook(
+        const { result, unmount } = renderHook(
             () => useImagesQuery({ filters, sortOption: 'date_desc', settings, privacyEnabled: false, allCollections: [] }),
             { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> }
         );
         const shown = () => result.current.data?.pages.flatMap((page) => page.images) ?? [];
-        return { result, shown, find: (id: string) => shown().find((item) => item.id === id) };
+        return { result, shown, close: unmount, find: (id: string) => shown().find((item) => item.id === id) };
     };
 
     const reload = () => act(async () => void queryClient.invalidateQueries({ queryKey: ['images'] }));
@@ -199,6 +199,77 @@ describe('useImagesQuery: changes made while images load', () => {
 
         await waitFor(() => expect(gallery.find('a')).toBeDefined());
         expect(gallery.find('a')?.metadata).toEqual({ positivePrompt: 'old prompt' });
+    });
+
+    // The value from before the edit can be older than what a sync wrote meanwhile (#711).
+    it('shows the synced prompt when an edit made during the reload is not saved', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, [image('a')]);
+        await waitFor(() => expect(gallery.find('a')).toBeDefined());
+
+        await reload();
+        await reads.started(2);
+        mocks.updateImageMetadataFields.mockRejectedValue(new Error('database is locked'));
+        await act(async () => {
+            await saveMetadataEdit(image('a'), 'positivePrompt', vi.fn(), {
+                updates: { positivePrompt: 'new prompt' },
+                sourceFields: ['positivePrompt'],
+                failedMessage: 'Failed',
+            });
+        });
+        expect(gallery.find('a')?.metadata.positivePrompt).toBe('old prompt');
+        await reads.end(1, [image('a', { metadata: { positivePrompt: 'synced prompt' } as AIImage['metadata'] })]);
+
+        await waitFor(() => expect(gallery.find('a')?.metadata).toEqual({ positivePrompt: 'synced prompt' }));
+    });
+
+    // Leaving the view cancels its reload. Its images are then still the old ones, also after a change to them.
+    it('reloads a view that was left during its reload when it opens again', async () => {
+        queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 5 * 60 * 1000 } });
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, [image('a')]);
+        await waitFor(() => expect(gallery.find('a')).toBeDefined());
+
+        await reload();
+        await reads.started(2);
+        act(() => updateLoadedImage('a', (current) => ({ ...current, isMissing: true })));
+        gallery.close();
+
+        const reopened = openGallery();
+        await reads.started(3);
+        await reads.end(2, [image('synced'), image('a')]);
+        await waitFor(() => expect(reopened.find('synced')).toBeDefined());
+    });
+
+    it('stops reading the pages of a view that was left', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, fullPage('a'));
+        await act(async () => void gallery.result.current.fetchNextPage());
+        await reads.end(1, [image('b0')]);
+        await waitFor(() => expect(gallery.find('b0')).toBeDefined());
+
+        await reload();
+        await reads.started(3);
+        gallery.close();
+        await reads.end(2, fullPage('a'));
+
+        await reads.started(3);
+    });
+
+    it('does not load more after every image of the last page was removed', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        const page = fullPage('a');
+        await reads.end(0, page);
+        await waitFor(() => expect(gallery.result.current.hasNextPage).toBe(true));
+
+        act(() => removeLoadedImages(page.map(({ id }) => id)));
+
+        await waitFor(() => expect(gallery.shown()).toEqual([]));
+        expect(gallery.result.current.hasNextPage).toBe(false);
     });
 
     it('leaves out an image removed during the load, and can still load more', async () => {

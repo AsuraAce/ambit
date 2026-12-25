@@ -126,7 +126,9 @@ export const useImagesQuery = ({
 
     const query = useInfiniteQuery({
         queryKey: imagesQueryKey,
-        queryFn: async ({ pageParam }) => {
+        queryFn: async ({ pageParam, signal }) => {
+            // Leaving the view drops the result of its load, so the pages still to come are not read.
+            signal.throwIfAborted();
             if (useBrowserMocks) {
                 const cursor = pageParam;
                 const page = searchBrowserMockImages(filters, sortOption, PAGE_SIZE, cursor?.id, { privacyEnabled, settings });

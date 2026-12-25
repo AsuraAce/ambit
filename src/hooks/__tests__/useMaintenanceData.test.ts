@@ -437,6 +437,44 @@ describe('useMaintenanceData', () => {
             expect(result.current.localUntaggedImages.map(({ id }) => id)).toEqual(['after']);
         });
 
+        // Live syncs can follow each other faster than a long list loads.
+        it('reads the list once more after several syncs during one read', async () => {
+            const { result } = renderHook(() => useMaintenanceData('untagged', 'global'));
+            await act(() => result.current.refreshData('untagged'));
+            mockGetUntaggedImages.mockClear();
+            const first = deferred<{ id: string }[]>();
+            const second = deferred<{ id: string }[]>();
+            mockGetUntaggedImages.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+            await syncEnds();
+            await syncEnds();
+            await syncEnds();
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(1);
+
+            await act(async () => first.resolve([{ id: 'first' }]));
+            expect(result.current.localUntaggedImages.map(({ id }) => id)).toEqual(['first']);
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(2);
+
+            await act(async () => second.resolve([{ id: 'second' }]));
+            expect(result.current.localUntaggedImages.map(({ id }) => id)).toEqual(['second']);
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(2);
+        });
+
+        // Otherwise a restored image is listed as Removed again.
+        it('does not answer a refresh after an action with a reload that started before it', async () => {
+            mockGetDeletedImages.mockResolvedValueOnce([{ id: 'x' }, { id: 'y' }]);
+            const { result } = renderHook(() => useMaintenanceData('trash', 'global'));
+            await waitFor(() => expect(result.current.localDeletedImages).toHaveLength(2));
+            const before = deferred<never[]>();
+            mockGetDeletedImages.mockReturnValueOnce(before.promise).mockResolvedValueOnce([{ id: 'y' }]);
+            await syncEnds();
+
+            await act(() => result.current.refreshData('trash', false));
+            await act(async () => before.resolve([{ id: 'x' }, { id: 'y' }] as never[]));
+
+            expect(result.current.localDeletedImages.map(({ id }) => id)).toEqual(['y']);
+        });
+
         it('waits while the user works on an image of the list', async () => {
             const { result, rerender } = renderHook(({ paused }) => useMaintenanceData('untagged', 'global', paused), {
                 initialProps: { paused: true },

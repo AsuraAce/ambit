@@ -2656,6 +2656,7 @@ export const SyncProvider: React.FC<{
                         setFinalizationProgress('Updating gallery...');
 
                         // IMMEDIATE UI REFRESH (Block here until data hits RAM)
+                        useLibraryStore.getState().incrementLibraryContentVersion();
                         await invokeSyncTrace.measure(operationId, 'gallery', () =>
                             queryClient.invalidateQueries({ queryKey: ['images'] })
                         );

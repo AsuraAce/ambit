@@ -111,7 +111,14 @@ const renderImagesHook = (
         })
     );
 
-const config = (): InfiniteQueryConfig => mocks.config as InfiniteQueryConfig;
+/** The query as the hook set it up, called with the cancel signal React Query always passes. */
+const config = (): InfiniteQueryConfig => {
+    const given = mocks.config as InfiniteQueryConfig & {
+        queryFn: (context: { pageParam: PaginationCursor | undefined; signal: AbortSignal }) => Promise<QueryPage>;
+    };
+    const { signal } = new AbortController();
+    return { ...given, queryFn: (context) => given.queryFn({ ...context, signal }) };
+};
 const countsConfig = (): CountsQueryConfig => mocks.countsConfig as CountsQueryConfig;
 
 describe('useImagesQuery', () => {

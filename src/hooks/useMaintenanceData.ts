@@ -74,7 +74,8 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
                 tab === 'duplicates' ? (options.runHashBackfill ?? true) : false,
             ]);
 
-            const existingRequest = inFlightRequestsRef.current.get(tab);
+            // A refresh without the loader follows a change, which a read that started before it can miss.
+            const existingRequest = showLoader ? inFlightRequestsRef.current.get(tab) : undefined;
             if (existingRequest?.signature === signature) {
                 if (useGlobalLoader && !existingRequest.showLoader) {
                     existingRequest.showLoader = true;
@@ -253,11 +254,23 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
     // A sync reloads the gallery; a list left as it was would decide edits and toggles from older values
     // (#711). A tab that is not open reloads when the user returns to it.
     const hasLoadedActiveTab = successfulTabs.has(activeTab);
+    const [finishedWaits, setFinishedWaits] = useState(0);
     useEffect(() => {
         if (isReloadPaused || !hasLoadedActiveTab) return;
         if (requestedVersionsRef.current.get(activeTab) === libraryContentVersion) return;
+        const running = inFlightRequestsRef.current.get(activeTab);
+        if (running) {
+            // One read at a time: live syncs can follow each other faster than a long list loads.
+            let isWaiting = true;
+            void running.promise.then(() => {
+                if (isWaiting) setFinishedWaits((count) => count + 1);
+            });
+            return () => {
+                isWaiting = false;
+            };
+        }
         void refreshData(activeTab, false, { ...lastRequestOptionsRef.current.get(activeTab), runHashBackfill: false });
-    }, [activeTab, hasLoadedActiveTab, isReloadPaused, libraryContentVersion, refreshData]);
+    }, [activeTab, finishedWaits, hasLoadedActiveTab, isReloadPaused, libraryContentVersion, refreshData]);
 
     return {
         isLoading,

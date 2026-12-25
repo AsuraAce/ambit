@@ -16,7 +16,7 @@ import { useCollectionStore } from '../stores/collectionStore';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useSearchStore } from '../stores/searchStore';
 import { beginImageFieldWrite } from '../utils/imageFieldWrites';
-import { findLoadedImage, removeLoadedImages, updateLoadedImage, updateLoadedImages } from '../utils/loadedImages';
+import { findLoadedImage, onlyImage, removeLoadedImages, showImageFieldWrite, updateLoadedImages } from '../utils/loadedImages';
 import { invalidateInvokeReferenceQueries } from '../services/db/invokeReferenceRepo';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution, ExactDuplicateResolutionResult } from '../bindings';
 import { assertNoOwnerSwitchPending, refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
@@ -275,7 +275,7 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
         if (!img) return;
         if ((img.notes ?? '') === notes) return;
 
-        updateLoadedImage(id, (current) => ({ ...current, notes }));
+        showImageFieldWrite(onlyImage(id, (current) => ({ ...current, notes })));
         // Recorded after the optimistic update, so a throw there leaves no unsettled write behind.
         const write = beginImageFieldWrite('notes', [{ id, previous: img.notes, next: notes }]);
         try {
@@ -286,7 +286,7 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
             console.error('[Notes] Failed to persist notes', error);
             // Revert only the notes, so other changes to the image meanwhile stay (#492).
             const revert = write.settle([id]).get(id);
-            if (revert) updateLoadedImage(id, (current) => ({ ...current, ...revert }));
+            if (revert) showImageFieldWrite(onlyImage(id, (current) => ({ ...current, ...revert })));
             addToast('Failed to save notes', 'error');
         }
     };

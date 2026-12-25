@@ -17,7 +17,7 @@ import { backfillParameterColumns } from '../services/db/maintenanceRepo';
 import { useLibraryStore } from '../stores/libraryStore';
 import { hasSameImageOrder, revertImageFields, revertImageFieldsInList, updateImagesQueryCaches } from '../utils/imageQueryCache';
 import { beginImageFieldWrite, type ImageFieldChange } from '../utils/imageFieldWrites';
-import { findLoadedImage, updateLoadedImage, updateLoadedImages } from '../utils/loadedImages';
+import { findLoadedImage, onlyImage, showImageFieldWrite, updateLoadedImages } from '../utils/loadedImages';
 import { applyOptimisticPinOrder } from '../utils/imageOptimisticUpdates';
 import type { ImagesQueryKey } from './useImagesQuery';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
@@ -159,7 +159,7 @@ export const useAppActions = ({
                 // Revert only the pins that did not land, on the images this write touched: the user
                 // may have opened another view (#484) or changed other fields meanwhile (#492).
                 const reverts = write.settle(ids.slice(written));
-                updateLoadedImages((image) => revertImageFields(image, reverts));
+                showImageFieldWrite((image) => revertImageFields(image, reverts));
                 if (order && reverts.size > 0) {
                     // The snapshot order fits only when every image goes back to the pin this write
                     // found. Otherwise, or once the list has moved on, the reverted pins stay where they
@@ -197,7 +197,7 @@ export const useAppActions = ({
                 console.error('[Favorite] Failed to persist favorite state', error);
                 // As for pins: only the favorites that did not land, and only that field (#484, #492).
                 const reverts = write.settle(ids.slice(written));
-                updateLoadedImages((image) => revertImageFields(image, reverts));
+                showImageFieldWrite((image) => revertImageFields(image, reverts));
                 if (written > 0) resyncAfterPartialFlagWrite();
                 addToast('Failed to update favorite state', 'error');
             }
@@ -254,7 +254,7 @@ export const useAppActions = ({
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
         const anyUnfavorite = images.some((img) => selectedIds.has(img.id) && !img.isFavorite);
 
-        updateLoadedImages((img) => (selectedIds.has(img.id) ? { ...img, isFavorite: anyUnfavorite } : img));
+        showImageFieldWrite((img) => (selectedIds.has(img.id) ? { ...img, isFavorite: anyUnfavorite } : img));
         void persistFavoriteChanges(Array.from(selectedIds), anyUnfavorite, images);
 
         addToast(
@@ -269,7 +269,7 @@ export const useAppActions = ({
         if (!img) return;
 
         const newFavorite = !img.isFavorite;
-        updateLoadedImage(id, (item) => ({ ...item, isFavorite: newFavorite }));
+        showImageFieldWrite(onlyImage(id, (item) => ({ ...item, isFavorite: newFavorite })));
         void persistFavoriteChanges([id], newFavorite, [img]);
 
         if (options.showToast) {
@@ -284,7 +284,7 @@ export const useAppActions = ({
         const ids = Array.from(selectedIds);
         const nextImages = applyOptimisticPinOrder(previousImages, ids, anyUnpinned, !!filters.collectionId);
 
-        updateLoadedImages((image) => (selectedIds.has(image.id) ? { ...image, isPinned: anyUnpinned } : image));
+        showImageFieldWrite((image) => (selectedIds.has(image.id) ? { ...image, isPinned: anyUnpinned } : image));
         reorderGallery(previousImages, nextImages);
 
         addToast(`${anyUnpinned ? 'Pinned' : 'Unpinned'} ${selectedIds.size} ${selectedIds.size === 1 ? 'item' : 'items'}`, 'info');
@@ -325,7 +325,7 @@ export const useAppActions = ({
         });
 
         const maskById = new Map(masks.map(({ id, userMasked }) => [id, userMasked ?? undefined]));
-        updateLoadedImages((image) => {
+        showImageFieldWrite((image) => {
             if (!maskById.has(image.id)) return image;
             const userMasked = maskById.get(image.id);
             return image.userMasked === userMasked ? image : { ...image, userMasked };
@@ -348,7 +348,7 @@ export const useAppActions = ({
             console.error('[Mask] Failed to persist content mask', error);
             // Revert only the mask, so other actions' changes to these images stay (#492).
             const reverts = write.settle(masks.map(({ id }) => id));
-            updateLoadedImages((image) => revertImageFields(image, reverts));
+            showImageFieldWrite((image) => revertImageFields(image, reverts));
             // A selection with an image outside the library scope still masks the others.
             void queryClient.invalidateQueries({ queryKey: ['images'] });
             addToast('Failed to update content mask', 'error');
@@ -493,7 +493,7 @@ export const useAppActions = ({
             ? { previous: images, next: applyOptimisticPinOrder(images, [id], newPinned, !!filters.collectionId) }
             : undefined;
 
-        updateLoadedImage(id, (image) => ({ ...image, isPinned: newPinned }));
+        showImageFieldWrite(onlyImage(id, (image) => ({ ...image, isPinned: newPinned })));
         if (order) reorderGallery(order.previous, order.next);
 
         if (options.showToast !== false) {

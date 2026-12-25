@@ -1,6 +1,6 @@
 import type { AIImage, ImageMetadata, VideoMetadataField } from '../types';
 import { applyMetadataEdit, beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
-import { updateLoadedImage } from '../utils/loadedImages';
+import { onlyImage, showImageFieldWrite, updateLoadedImage } from '../utils/loadedImages';
 import { getImagesByIds, revertImageMetadata, updateImageMetadataFields } from './db/imageRepo';
 
 type AddToast = (message: string, type: 'success' | 'error' | 'warning') => void;
@@ -88,10 +88,12 @@ export const saveMetadataEdit = async (
     };
     const originalMetadata = img.originalMetadata || { ...metadata };
 
-    updateLoadedImage(id, (current) => ({
-        ...applyMetadataEdit(current, next),
-        ...(keepsOriginal ? { originalMetadata: current.originalMetadata || originalMetadata } : {}),
-    }));
+    showImageFieldWrite(
+        onlyImage(id, (current) => ({
+            ...applyMetadataEdit(current, next),
+            ...(keepsOriginal ? { originalMetadata: current.originalMetadata || originalMetadata } : {}),
+        }))
+    );
     // Recorded after the optimistic update, so a throw there leaves no unsettled write behind.
     const write = beginImageFieldWrite(field, [{ id, previous, next }]);
     const originalWrite = beginImageFieldWrite(
@@ -105,10 +107,12 @@ export const saveMetadataEdit = async (
         const revert = write.settle([id]).get(id);
         const originalRevert = originalWrite.settle([id]).get(id);
         if (revert || originalRevert) {
-            updateLoadedImage(id, (current) => ({
-                ...(revert ? applyMetadataEdit(current, revert[field]) : current),
-                ...originalRevert,
-            }));
+            showImageFieldWrite(
+                onlyImage(id, (current) => ({
+                    ...(revert ? applyMetadataEdit(current, revert[field]) : current),
+                    ...originalRevert,
+                }))
+            );
         }
         addToast(failedMessage, 'error');
         await showRevertedImage(id, addToast);

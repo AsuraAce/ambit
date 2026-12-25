@@ -1762,6 +1762,27 @@ describe('Library Integration (Provider Stack)', () => {
         expect(snapshotUpdater(await mocks.appRepository.load()).settings.invokeDbSnapshot.lastSyncedAt).toBe(0);
     });
 
+    it('reloads the open Maintenance list with the gallery when a manual sync fails after its import', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let hook: ReturnType<typeof useLibraryContext> | undefined;
+        renderStack((h) => (hook = h));
+        await waitFor(() => expect(hook?.isLoaded).toBe(true));
+        await act(async () => {
+            hook?.setSettings({ invokeAiPath: 'D:/AmbitFixtures/InvokeAI/databases', lastSyncedAt: 100, importOrphans: false });
+        });
+        mocks.syncImages.mockResolvedValueOnce({ ...createNoopInvokeSyncResult(), imported: 2, maxTimestamp: 200 });
+        mocks.rebuildFacetCache.mockRejectedValueOnce(new Error('disk is busy'));
+        const contentVersion = useLibraryStore.getState().libraryContentVersion;
+
+        await act(async () => {
+            await hook?.startInvokeSync({ mode: 'manual', afterTimestamp: 0 });
+        });
+
+        expect(consoleError).toHaveBeenCalledWith('[Sync] Failed to rebuild facet cache after sync', expect.any(Error));
+        expect(useLibraryStore.getState().libraryContentVersion).toBeGreaterThan(contentVersion);
+        consoleError.mockRestore();
+    });
+
     it('honors explicit orphan recovery for manual Invoke sync', async () => {
         let hook: ReturnType<typeof useLibraryContext> | undefined;
         renderStack((h) => (hook = h));

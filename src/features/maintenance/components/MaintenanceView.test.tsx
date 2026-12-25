@@ -21,6 +21,8 @@ const maintenanceDataMock = vi.hoisted(() => ({
     unoptimizedTotalCount: 0,
     hasActiveLoadError: false,
     hasLoadedActiveTab: true,
+    /** Gets whether the view holds back reloads, at each render. */
+    recordPaused: vi.fn(),
     refreshData: vi.fn().mockResolvedValue(undefined),
     retryActiveTab: vi.fn().mockResolvedValue(undefined),
     setLocalDeletedImages: vi.fn(),
@@ -92,7 +94,8 @@ const createVideo = (overrides: Partial<VideoAsset> = {}): VideoAsset => ({
 });
 
 vi.mock('../../../hooks/useMaintenanceData', () => ({
-    useMaintenanceData: () => ({
+    useMaintenanceData: (_tab: string, _scope: string, isReloadPaused: boolean) => ({
+        ...(maintenanceDataMock.recordPaused(isReloadPaused) as object | undefined),
         isLoading: maintenanceDataMock.isLoading,
         initializedTabs: maintenanceDataMock.initializedTabs,
         localDeletedImages: maintenanceDataMock.localDeletedImages,
@@ -1370,6 +1373,73 @@ describe('MaintenanceView', () => {
         fireEvent.click(screen.getByText('Close Viewer'));
         await waitFor(() => expect(findLoadedImage('missing-scan')?.notes).toBe('synced'));
         expect(imageRepoMock.getImagesByIds).toHaveBeenCalledExactlyOnceWith(['missing-scan']);
+    });
+
+    const heldRead = () => {
+        let end!: (images: AIImage[]) => void;
+        imageRepoMock.getImagesByIds.mockReturnValueOnce(new Promise<AIImage[]>((resolve) => (end = resolve)));
+        return (images: AIImage[]) => act(async () => end(images));
+    };
+
+    it('keeps what the latest scan found when an earlier read ends after it', async () => {
+        const endEarlier = heldRead();
+        imageRepoMock.getImagesByIds.mockResolvedValue([createImage({ id: 'missing-scan', notes: 'latest' })]);
+        renderView();
+        fireEvent.click(await screen.findByText('Scan Missing'));
+        fireEvent.click(screen.getByText('Scan Missing'));
+        await waitFor(() => expect(findLoadedImage('missing-scan')?.notes).toBe('latest'));
+
+        await endEarlier([createImage({ id: 'missing-scan', notes: 'earlier' })]);
+
+        expect(findLoadedImage('missing-scan')?.notes).toBe('latest');
+    });
+
+    it.each([
+        ['here', () => fireEvent.click(screen.getByText('Clear Missing Scan'))],
+        [
+            'in Library Health',
+            () =>
+                act(() =>
+                    useLibraryStore.getState().setLastMissingScanResult({
+                        scanned: 1,
+                        total: 1,
+                        missingIds: [],
+                        sampleMissingPaths: [],
+                        wasCancelled: false,
+                    })
+                ),
+        ],
+    ])('stays empty after a scan %s found nothing, when an earlier read ends after it', async (_where, scan) => {
+        const endEarlier = heldRead();
+        renderView();
+        fireEvent.click(await screen.findByText('Scan Missing'));
+        scan();
+
+        await endEarlier([createImage({ id: 'missing-scan' })]);
+
+        expect(screen.getByTestId('missing-count').textContent).toBe('0');
+    });
+
+    // A reload would change the list under a question or an action about it.
+    it('holds back reloads while it asks about files or restores and deletes them', async () => {
+        maintenanceDataMock.initializedTabs = new Set(['trash']);
+        maintenanceDataMock.localDeletedImages = [createImage({ id: 'trash-a', isDeleted: true })];
+        const isPaused = () => maintenanceDataMock.recordPaused.mock.lastCall?.[0];
+        let endRestore!: () => void;
+        renderView({ onRestoreImages: () => new Promise<void>((resolve) => (endRestore = resolve)) });
+        fireEvent.click(screen.getByText('Tab trash'));
+        fireEvent.click(await screen.findByText('Select All Trash'));
+        expect(isPaused()).toBe(false);
+
+        fireEvent.click(screen.getByText('Delete Trash'));
+        expect(isPaused()).toBe(true);
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(isPaused()).toBe(false);
+
+        fireEvent.click(screen.getByText('Restore Trash'));
+        expect(isPaused()).toBe(true);
+        await act(async () => endRestore());
+        expect(isPaused()).toBe(false);
     });
 
     it('takes an image from the open tab, not from an older list of another tab', () => {

@@ -1,4 +1,5 @@
 import type { AIImage, ImageMetadata } from '../types';
+import { changeImages, recordForRunningReads, type ListChange } from './runningReads';
 
 /** The metadata fields a user can edit in the viewer. */
 export type MetadataEditField = 'positivePrompt' | 'negativePrompt' | 'overrideModel' | 'tool' | 'generationMode';
@@ -50,6 +51,12 @@ export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, change
         chains.set(key, chain);
         entries.set(id, entry);
     }
+    recordForRunningReads((images) =>
+        changeImages(images, (image) => {
+            const entry = entries.get(image.id);
+            return entry ? applyWrite(image, field, entry) : image;
+        })
+    );
 
     let settled = false;
     return {
@@ -104,21 +111,28 @@ export const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AII
 const isMetadataEditValue = (value: ImageWriteValues[ImageWriteField]): value is MetadataEditValue =>
     typeof value === 'object' && value !== null && 'fieldSources' in value && 'metadata' in value;
 
+/** The image as the database has it once this write lands. A write that failed by now changes nothing. */
+const applyWrite = (image: AIImage, field: ImageWriteField, { value, status }: PendingValue): AIImage => {
+    if (status === 'failed') return image;
+    if (isMetadataEditValue(value)) return applyMetadataEdit(image, value);
+    // The database keeps the original it already has.
+    if (field === 'originalMetadata' && image.originalMetadata) return image;
+    return { ...image, [field]: value };
+};
+
 /**
- * The values of every write that is unsettled now, as a change to an image. A database read that starts
- * now may still miss them.
+ * Every write that is unsettled now, as a change to a list. A database read that starts now may still
+ * miss them. Whether a write failed is looked up when the change is made.
  */
-export const pendingImageFieldChange = (): ((image: AIImage) => AIImage) => {
-    const pending = new Map<string, ((image: AIImage) => AIImage)[]>();
+export const pendingImageFieldChange = (): ListChange => {
+    const pending = new Map<string, { field: ImageWriteField; write: PendingValue }[]>();
     chains.forEach(({ field, id, writes }) => {
-        const latest = writes.filter((write) => write.status !== 'failed').at(-1);
-        if (!latest) return;
-        const { value } = latest;
-        const change = (image: AIImage): AIImage =>
-            isMetadataEditValue(value) ? applyMetadataEdit(image, value) : { ...image, [field as keyof AIImage]: value };
-        pending.set(id, [...(pending.get(id) ?? []), change]);
+        pending.set(id, [...(pending.get(id) ?? []), ...writes.map((write) => ({ field, write }))]);
     });
-    return (image) => (pending.get(image.id) ?? []).reduce((current, change) => change(current), image);
+    return (images) =>
+        changeImages(images, (image) =>
+            (pending.get(image.id) ?? []).reduce((current, { field, write }) => applyWrite(current, field, write), image)
+        );
 };
 
 /** For tests only: the number of image fields with an unsettled write. */
