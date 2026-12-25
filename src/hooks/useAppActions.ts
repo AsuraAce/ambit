@@ -107,24 +107,20 @@ export const useAppActions = ({
     };
 
     // A selection survives a search or filter change, so it can hold images that no open view does.
-    // Their current flags come from the database (#719).
-    const changeSelectedImages = async (change: (selected: AIImage[]) => void, errorMessage: string) => {
+    // The whole selection then comes from the database, as the views can change during the read (#719).
+    const changeSelectedImages = async (change: (selected: AIImage[], wasRead: boolean) => void, errorMessage: string) => {
         const ids = Array.from(selectedIds);
         const loaded = findImages(ids);
         if (loaded.length === ids.length) {
-            change(loaded);
+            change(loaded, false);
             return;
         }
 
-        const loadedIds = new Set(loaded.map((image) => image.id));
-        const missingIds = ids.filter((id) => !loadedIds.has(id));
         try {
-            const read = await readImagesWithChanges(() => getImagesByIds(missingIds, { light: true }));
+            const read = await readImagesWithChanges(() => getImagesByIds(ids, { light: true }));
             if (refuseWriteDuringOwnerSwitch(addToast)) return;
-            // The views can have changed during the read.
-            const current = new Map([...read, ...findImages(ids)].map((image) => [image.id, image]));
-            if (current.size === 0) throw new Error('None of the selected images are in the library');
-            change(ids.flatMap((id) => current.get(id) ?? []));
+            if (read.length === 0) throw new Error('None of the selected images are in the library');
+            change(read, true);
         } catch (error) {
             console.error('[Selection] Failed to change the selected images', error);
             addToast(errorMessage, 'error');
@@ -207,6 +203,9 @@ export const useAppActions = ({
                         void queryClient.invalidateQueries({ queryKey: ['images'] });
                     }
                     if (fullRevert) reorderGallery(order.next, order.previous);
+                } else if (reverts.size > 0) {
+                    // A reload during the write can have put the pins first.
+                    void queryClient.invalidateQueries({ queryKey: ['images'] });
                 }
                 // The images before the failure did change in the database: reload counts and lists.
                 if (written > 0) resyncAfterPartialFlagWrite();
@@ -323,10 +322,11 @@ export const useAppActions = ({
     const handleBulkPin = () => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
         const errorMessage = 'Failed to update pinned images';
-        void changeSelectedImages((selected) => {
+        void changeSelectedImages((selected, wasRead) => {
             const ids = new Set(selected.map((img) => img.id));
             const anyUnpinned = selected.some((img) => !img.isPinned);
-            const order = galleryPinOrder(ids, anyUnpinned);
+            // Another view with another sort can have opened during a read, so the gallery then reloads.
+            const order = wasRead ? undefined : galleryPinOrder(ids, anyUnpinned);
 
             showImageFieldWrite((image) => (ids.has(image.id) ? { ...image, isPinned: anyUnpinned } : image));
             if (order) reorderGallery(order.previous, order.next);
