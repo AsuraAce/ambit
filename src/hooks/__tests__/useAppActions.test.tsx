@@ -4,6 +4,7 @@ import { renderHook, act, waitFor } from '../../test/testUtils';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { useAppActions } from '../useAppActions';
+import { useModalManager } from '../useModalManager';
 import type { ImagesQueryKey } from '../useImagesQuery';
 import type { AIImage, SourceKind } from '../../types';
 import { countPendingImageFieldWritesForTests } from '../../utils/imageFieldWrites';
@@ -630,6 +631,41 @@ describe('useAppActions', () => {
         expect(mockSetSelectedIds).not.toHaveBeenCalled();
         expect(mockModalManager.closeModal).toHaveBeenCalledWith('deleteConfirm');
         expect(mockModalManager.setPendingViewerDeleteId).toHaveBeenCalledWith(null);
+    });
+
+    describe('removing a selection after a viewer removal that did not happen (#722)', () => {
+        const renderWithModals = () =>
+            renderHook(() => {
+                const modals = useModalManager();
+                const actions = useAppActions({ ...props, selectedIds: new Set(['1', '3']), modalManager: modals });
+                return { modals, actions };
+            });
+
+        it.each([
+            ['Cancel', (modals: ReturnType<typeof useModalManager>) => modals.closeModal('deleteConfirm')],
+            ['closing every modal', (modals: ReturnType<typeof useModalManager>) => modals.closeAllModals()],
+        ])('removes the selection after %s', async (_name, close) => {
+            const { result } = renderWithModals();
+            act(() => result.current.actions.requestDeleteForId('2'));
+            expect(result.current.modals.pendingViewerDeleteId).toBe('2');
+            act(() => close(result.current.modals));
+
+            act(() => result.current.modals.openModal('deleteConfirm'));
+            await act(async () => result.current.actions.executeDelete());
+
+            expect(mockFileOps.deleteImages).toHaveBeenCalledExactlyOnceWith(['1', '3']);
+        });
+
+        it('removes the selection after an unconfirmed viewer removal failed', async () => {
+            mockSettings = { ...mockSettings, confirmDelete: false };
+            mockFileOps.deleteImages.mockResolvedValueOnce(false);
+            const { result } = renderWithModals();
+            await act(async () => result.current.actions.requestDeleteForId('2'));
+
+            await act(async () => result.current.actions.executeDelete());
+
+            expect(mockFileOps.deleteImages).toHaveBeenLastCalledWith(['1', '3']);
+        });
     });
 
     it('exports selected or explicit ids and clears only implicit selection', async () => {

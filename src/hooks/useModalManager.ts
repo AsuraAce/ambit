@@ -45,8 +45,13 @@ export const useModalManager = () => {
     const [collectionToEditId, setCollectionToEditId] = useState<string | null>(null);
 
     const openModal = (key: ModalKey) => setModals((p) => ({ ...p, [key]: true }));
-    const closeModal = (key: ModalKey) => setModals((p) => ({ ...p, [key]: false }));
-    const closeAllModals = () =>
+    const closeModal = (key: ModalKey) => {
+        setModals((p) => ({ ...p, [key]: false }));
+        // The viewer's image belongs to this one question: kept, the next bulk delete would remove it instead (#722).
+        if (key === 'deleteConfirm') setPendingViewerDeleteId(null);
+    };
+    const closeAllModals = () => {
+        setPendingViewerDeleteId(null);
         setModals({
             settings: false,
             addToCollection: false,
@@ -62,6 +67,7 @@ export const useModalManager = () => {
             commandPalette: false,
             collectionEditor: false,
         });
+    };
 
     const isAnyModalOpen = Object.values(modals).some((v) => v);
 

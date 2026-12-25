@@ -1248,6 +1248,7 @@ export default function App() {
                     setExportIds(new Set());
                 }}
                 onDeleteConfirm={actions.executeDelete}
+                onDeleteCancel={() => modals.closeModal('deleteConfirm')}
                 onDeleteCollectionConfirm={async () => {
                     if (!modals.collectionToDelete) return;
                     const deleted = await colOps.deleteCollection(modals.collectionToDelete);

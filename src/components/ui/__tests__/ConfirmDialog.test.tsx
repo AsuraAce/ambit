@@ -78,6 +78,27 @@ describe('ConfirmDialog', () => {
         expect(onCancel).toHaveBeenCalledOnce();
     });
 
+    it.each([false, true])('keeps Escape from the window listeners behind it (busy: %s)', (isLoading) => {
+        // The viewers close on Escape once no modal is open; the global shortcuts close every modal, a busy one too.
+        const windowKeyDown = vi.fn();
+        window.addEventListener('keydown', windowKeyDown);
+        render(
+            <ConfirmDialog
+                isOpen
+                isLoading={isLoading}
+                title="Delete item?"
+                message="Confirm deletion."
+                onConfirm={vi.fn()}
+                onCancel={vi.fn()}
+            />
+        );
+
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+        window.removeEventListener('keydown', windowKeyDown);
+
+        expect(windowKeyDown).not.toHaveBeenCalled();
+    });
+
     it('blocks dismissal and destructive controls while loading', () => {
         const onCancel = vi.fn();
         render(<ConfirmDialog isOpen isLoading title="Delete item?" message="Confirm deletion." onConfirm={vi.fn()} onCancel={onCancel} />);

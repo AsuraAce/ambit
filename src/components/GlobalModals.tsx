@@ -40,6 +40,7 @@ interface GlobalModalsProps {
     onSettingsSave: (settings: AppSettingsUpdate) => void;
     onExportConfirm: (name: string, folder: string) => void;
     onDeleteConfirm: () => void | Promise<void>;
+    onDeleteCancel: () => void;
     onDeleteCollectionConfirm: () => void | Promise<void>;
     onRecoverMetadata: (style: RecoveryStyle) => void;
     onCollectionAction: (ids: string[], targetId: string, mode: 'add' | 'move', sourceId?: string) => void;
@@ -98,6 +99,7 @@ export const GlobalModals: React.FC<GlobalModalsProps> = ({
     onSettingsSave,
     onExportConfirm,
     onDeleteConfirm,
+    onDeleteCancel,
     onDeleteCollectionConfirm,
     onRecoverMetadata,
     onCollectionAction,
@@ -211,7 +213,9 @@ export const GlobalModals: React.FC<GlobalModalsProps> = ({
 
             <ConfirmDialog
                 isOpen={modals.deleteConfirm}
-                onCancel={() => closeModal('deleteConfirm')}
+                // Above the image and video viewers (100) and the activity dock over them (110).
+                zIndex={120}
+                onCancel={onDeleteCancel}
                 onConfirm={handleDeleteConfirm}
                 title="Remove from Library?"
                 message={`Remove ${deleteTargetCount} ${deleteTargetCount === 1 ? 'item' : 'items'} from Ambit while keeping the original ${deleteTargetCount === 1 ? 'file' : 'files'} on disk? You can restore them later from Maintenance > Removed.`}

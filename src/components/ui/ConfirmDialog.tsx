@@ -50,10 +50,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         if (!isOpen) return;
 
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape' && !isLoading) {
-                event.preventDefault();
-                onCancel();
-            }
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            // On the window the key would also close the viewer behind the dialog, or the dialog itself while it is busy.
+            event.stopPropagation();
+            if (!isLoading) onCancel();
         };
         document.addEventListener('keydown', handleKeyDown);
 
