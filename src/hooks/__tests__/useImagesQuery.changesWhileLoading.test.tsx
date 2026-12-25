@@ -42,9 +42,7 @@ const fullPage = (prefix: string): AIImage[] => Array.from({ length: PAGE_SIZE }
 /** Reads that end when the test says so, in the order they were started. */
 const heldReads = () => {
     const reads: { resolve: (images: AIImage[]) => void; reject: (error: Error) => void }[] = [];
-    mocks.searchImages.mockImplementation(
-        () => new Promise<AIImage[]>((resolve, reject) => reads.push({ resolve, reject }))
-    );
+    mocks.searchImages.mockImplementation(() => new Promise<AIImage[]>((resolve, reject) => reads.push({ resolve, reject })));
     return {
         end: async (index: number, images: AIImage[]) => {
             await waitFor(() => expect(reads.length).toBeGreaterThan(index));

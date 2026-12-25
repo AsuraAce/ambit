@@ -37,10 +37,7 @@ interface PendingValue {
 
 // Every unsettled write per image field, in the order they were issued; the database applies
 // them in that order, so the latest one that does not fail is what it ends up holding.
-const chains = new Map<
-    string,
-    { field: ImageWriteField; id: string; base: ImageWriteValues[ImageWriteField]; writes: PendingValue[] }
->();
+const chains = new Map<string, { field: ImageWriteField; id: string; base: ImageWriteValues[ImageWriteField]; writes: PendingValue[] }>();
 const chainKey = (field: ImageWriteField, id: string) => `${field}:${id}`;
 
 export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, changes: readonly ImageFieldChange<F>[]): ImageFieldWrite<F> => {
