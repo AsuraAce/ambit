@@ -53,11 +53,26 @@ const canKeepPreviousResult = (previousKey: readonly unknown[] | undefined, curr
 
 interface ImagesPage {
     images: AIImage[];
-    /** The read filled the page, so more images may follow it. */
-    isFull: boolean;
+    /** Where the read ended, if it filled the page. The images above change after it: pins move, removals shorten. */
+    nextCursor?: PaginationCursor;
 }
 
 type LoadedPages = InfiniteData<ImagesPage, PaginationCursor | undefined>;
+
+const PAGE_SIZE = 1000;
+
+const toImagesPage = (images: AIImage[], sortOption: SortOption): ImagesPage => {
+    const last = images.at(-1);
+    if (!last || images.length < PAGE_SIZE) return { images };
+
+    let val: string | number;
+    // The query sorts by path, and an image's id is its path.
+    if (sortOption === 'name_asc' || sortOption === 'name_desc') val = last.id;
+    else if (sortOption === 'size_asc' || sortOption === 'size_desc') val = last.fileSize || 0;
+    else val = last.displayTimestamp ?? last.timestamp;
+
+    return { images, nextCursor: { val, id: last.id, isPinned: last.isPinned ? 1 : 0 } };
+};
 
 /**
  * Keeps what the user changes while pages load (#679). `persister` is the one option that wraps a whole
@@ -66,14 +81,18 @@ type LoadedPages = InfiniteData<ImagesPage, PaginationCursor | undefined>;
  */
 const keepChangesWhileLoading = (prioritizePinned: boolean) =>
     (async (load: (context: unknown) => Promise<LoadedPages>, context: unknown, query: Query) => {
-        const loaded = await readWithChanges(
+        let loaded = await readWithChanges(
             () => load(context),
             (result, change) => ({ ...result, pages: result.pages.map((page) => ({ ...page, images: change(page.images) })) })
         );
         const shownPages = (query.state.data as LoadedPages | undefined)?.pages;
         if (query.state.fetchMeta?.fetchMore && shownPages) {
             // Loading more returns the earlier pages as they were when it started: keep the current ones.
-            return { ...loaded, pages: [...shownPages, ...loaded.pages.slice(shownPages.length)] };
+            const newPages = loaded.pages.slice(shownPages.length);
+            // An unpinned image waits at the end of the list until the page it belongs to is read.
+            const newIds = new Set(newPages.flatMap((page) => page.images.map(({ id }) => id)));
+            const keptPages = shownPages.map((page) => ({ ...page, images: page.images.filter(({ id }) => !newIds.has(id)) }));
+            loaded = { ...loaded, pages: [...keptPages, ...newPages] };
         }
         // A pin changed meanwhile moves its image, as it does when nothing is loading.
         return prioritizePinned ? { ...loaded, pages: withPinnedFirst(loaded.pages) } : loaded;
@@ -87,7 +106,6 @@ export const useImagesQuery = ({
     allCollections,
     settingsLoaded = true,
 }: UseImagesQueryProps) => {
-    const PAGE_SIZE = 1000;
     const useBrowserMocks = isBrowserMockMode();
     const effectiveMaskedKeywords = getEffectiveMaskedKeywords(settings);
     const invokeOwnerScopeKey = useInvokeOwnerScopeStore((state) =>
@@ -132,7 +150,7 @@ export const useImagesQuery = ({
             if (useBrowserMocks) {
                 const cursor = pageParam;
                 const page = searchBrowserMockImages(filters, sortOption, PAGE_SIZE, cursor?.id, { privacyEnabled, settings });
-                return { images: page.images, isFull: page.images.length >= PAGE_SIZE };
+                return toImagesPage(page.images, sortOption);
             }
 
             const { where, params, collectionId, loraName } = buildWhere();
@@ -177,7 +195,7 @@ export const useImagesQuery = ({
                 );
                 const elapsedMs = Math.round(performance.now() - startedAt);
                 console.log(`[Perf] useImagesQuery: initial fetch ${elapsedMs}ms, returned ${images.length} images`);
-                return { images, isFull: images.length >= PAGE_SIZE };
+                return toImagesPage(images, sortOption);
             } else {
                 const cursor = pageParam;
                 const startedAt = performance.now();
@@ -194,31 +212,12 @@ export const useImagesQuery = ({
                 );
                 const elapsedMs = Math.round(performance.now() - startedAt);
                 console.log(`[Perf] useImagesQuery: load more ${elapsedMs}ms`);
-                return { images, isFull: images.length >= PAGE_SIZE };
+                return toImagesPage(images, sortOption);
             }
         },
         persister: keepChangesWhileLoading(prioritizePinned),
         initialPageParam: undefined as PaginationCursor | undefined,
-        getNextPageParam: (lastPage) => {
-            // As read, not as shown now: a removal shortens the page, but more images still follow it.
-            const lastImage = lastPage.images.at(-1);
-            if (!lastPage.isFull || !lastImage) return undefined;
-
-            // Determine sort value based on current sort
-            // This needs access to 'sortOption' which is in closure scope
-            let val: string | number;
-
-            // Map sort options to field values
-            if (sortOption === 'name_asc' || sortOption === 'name_desc') val = lastImage.filename;
-            else if (sortOption === 'size_asc' || sortOption === 'size_desc') val = lastImage.fileSize || 0;
-            else val = lastImage.displayTimestamp ?? lastImage.timestamp;
-
-            return {
-                val,
-                id: lastImage.id,
-                isPinned: lastImage.isPinned ? 1 : 0,
-            };
-        },
+        getNextPageParam: (lastPage) => lastPage.nextCursor,
         placeholderData: (previousData, previousQuery) => {
             if (!previousData) return undefined;
 
