@@ -460,7 +460,6 @@ const CollectionOperationsConsumer = ({ onOperations }: { onOperations: (operati
         setAllCollections,
         refreshCollections: library.refreshCollections,
         setFilters: library.setFilters,
-        setImages: library.setImages,
         activeCollectionId: library.filters.collectionId,
     });
     React.useEffect(() => {
@@ -7880,6 +7879,34 @@ describe('Library Integration (Provider Stack)', () => {
         expect(consoleError).toHaveBeenCalledWith('[Sync] Failed to rebuild facet cache after sync', expect.any(Error));
         consoleError.mockRestore();
     });
+
+    it.each(['aborted', 'failed'] as const)('reloads the open Maintenance list after a manual sync that %s partway', async (outcome) => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let hook: ReturnType<typeof useLibraryContext> | undefined;
+        renderStack((h) => (hook = h));
+        await waitFor(() => expect(hook?.isLoaded).toBe(true));
+        await act(async () => hook?.setSettings({ invokeAiPath: 'D:/AmbitFixtures/InvokeAI' }));
+        // The batches saved before this point stay in the library.
+        const laterBatch = createDeferred<ReturnType<typeof createNoopInvokeSyncResult>>();
+        mocks.syncImages.mockClear();
+        mocks.syncImages.mockReturnValueOnce(laterBatch.promise);
+        let syncing: ReturnType<SyncHook['startInvokeSync']> | undefined;
+        act(() => {
+            syncing = hook?.startInvokeSync({ mode: 'manual' });
+        });
+        await waitFor(() => expect(mocks.syncImages).toHaveBeenCalledOnce());
+        const contentVersion = useLibraryStore.getState().libraryContentVersion;
+
+        if (outcome === 'aborted') act(() => hook?.cancelSync());
+        await act(async () => {
+            laterBatch.reject(new Error(outcome === 'aborted' ? 'Aborted' : 'database is locked'));
+            expect(await syncing).toMatchObject({ status: outcome });
+        });
+
+        expect(useLibraryStore.getState().libraryContentVersion).toBeGreaterThan(contentVersion);
+        consoleError.mockRestore();
+    });
+
     it('aborts a manual cache claim when completion fails after facet rebuild and allows retry', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         let hook: ReturnType<typeof useLibraryContext> | undefined;

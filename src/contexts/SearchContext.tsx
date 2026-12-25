@@ -19,7 +19,7 @@ import { appRepository } from '../services/repository';
 import { getDb } from '../services/db/connection';
 
 import { Facets, LibraryStats, ValidFacetNames } from '../services/db/searchRepo';
-import { checkHiddenContentAvailability, rebuildThumbnailFacetCache, updateFavorite, updatePinned } from '../services/db/imageRepo';
+import { checkHiddenContentAvailability, rebuildThumbnailFacetCache } from '../services/db/imageRepo';
 import { clearAllCollectionThumbnailCaches } from '../services/db/collectionRepo';
 import { useImagesQuery, type ImagesQueryKey } from '../hooks/useImagesQuery';
 import { useLibraryStatsQuery } from '../hooks/useLibraryStatsQuery';
@@ -34,27 +34,17 @@ import { isBrowserMockMode } from '../services/runtime';
 import { getEffectiveImageKind, normalizeImageKindFilter, normalizeMediaTypeFilter, shouldPrefetchResultPages } from '../utils/filterState';
 import { getPrivacyScopeMaskedKeywords } from '../utils/maskingUtils';
 import { useLibraryStore } from '../stores/libraryStore';
-import {
-    hasSameImageOrder,
-    patchImageFlagsInQueryCaches,
-    revertImageFieldsInList,
-    revertImageFieldsInQueryCaches,
-} from '../utils/imageQueryCache';
-import { beginImageFieldWrite } from '../utils/imageFieldWrites';
 import { galleryImageHolder, useLoadedImages } from '../utils/loadedImages';
-import { applyOptimisticPinOrder } from '../utils/imageOptimisticUpdates';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useCollectionStore } from '../stores/collectionStore';
 import { privacyMaskRefreshCoordinator } from '../utils/privacyMaskRefreshCoordinator';
 import { measureStartupPhase, startupDiagnostics } from '../utils/startupDiagnostics';
 import { isInvokeOwnerScopeAdmitted, isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
-import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
 import { ToastContext } from './ToastContext';
 
 interface SearchContextType {
     images: AIImage[];
     imagesQueryKey: ImagesQueryKey;
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     filters: FilterState;
     setFilters: React.Dispatch<React.SetStateAction<FilterState>>;
     sortOption: SortOption;
@@ -91,8 +81,6 @@ interface SearchContextType {
     fetchData: (isLoadMore: boolean, isSilent?: boolean) => Promise<void>;
     recentSearches: string[];
     setRecentSearches: React.Dispatch<React.SetStateAction<string[]>>;
-    toggleFavorite: (id: string) => Promise<void>;
-    togglePin: (id: string, isPinned?: boolean) => Promise<void>;
 
     // Transient state moved to useLibraryStore
 
@@ -150,7 +138,6 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const privacyMaskIndexStatus = useSettingsStore((state) => state.privacyMaskIndexStatus);
     const privacyMaskIndexRetryToken = useSettingsStore((state) => state.privacyMaskIndexRetryToken);
     const setPrivacyMaskIndexState = useSettingsStore((state) => state.setPrivacyMaskIndexState);
-    const refreshSmartCounts = useCollectionStore((state) => state.refreshSmartCounts);
     const keywordStatsEnabled = useLibraryStore((state) => state.keywordStatsEnabled);
 
     // Zustand Store Access
@@ -399,15 +386,8 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         return queryData.pages.flatMap((p) => p.images);
     }, [queryData]);
 
-    // Use query data if available, otherwise fallback to store (for transitions or overrides)
-    // Actually, we should sync query data TO store or just expose it directly?
-    // Exposing directly is better but we have setImages...
-    // Let's rely on Query Data for display.
-    // BUT we need 'setImages' to work for optimistic updates (favorites/pins).
-    // React Query cache can be updated via setQueryData, but setImages is simpler if we sync.
-    // For now, let's allow setImages to override, OR sync Query -> Store.
-
-    // SYNC PATTERN: When query data changes, update Store. This keeps store as "Source of Truth" for UI.
+    // The store's list is a copy of the query's pages, refilled at every change to them. A change made only
+    // to the list would disappear then, so changes go through src/utils/loadedImages.ts.
     // The collection (or Library, null) whose page the store holds; undefined until a page arrives.
     const storedViewCollectionIdRef = React.useRef<string | null | undefined>(undefined);
     // The InvokeAI owner whose page the store holds; null until a page arrives.
@@ -585,90 +565,6 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             await Promise.all(refreshTasks);
         },
         [queryClient, refreshCollections]
-    );
-
-    const refreshCollectionsAfterImageFlagChange = useCallback(() => {
-        void refreshCollections(true);
-
-        const activeCollectionId = useSearchStore.getState().filters.collectionId;
-        if (!activeCollectionId) return;
-
-        void refreshSmartCounts({
-            collectionIds: [activeCollectionId],
-            includeArchived: true,
-            includePromptSearch: true,
-            markPending: true,
-        });
-    }, [refreshCollections, refreshSmartCounts]);
-
-    const toggleFavorite = useCallback(
-        async (id: string) => {
-            if (refuseWriteDuringOwnerSwitch(notifyToast)) return;
-            const imgs = useSearchStore.getState().images;
-            const img = imgs.find((i) => i.id === id);
-            if (!img) return;
-            const newVal = !img.isFavorite;
-            const write = beginImageFieldWrite('isFavorite', [{ id, previous: img.isFavorite, next: newVal }]);
-
-            try {
-                setImages(imgs.map((i) => (i.id === id ? { ...i, isFavorite: newVal } : i)));
-                patchImageFlagsInQueryCaches(queryClient, [id], { isFavorite: newVal });
-                await updateFavorite(id, newVal);
-                write.settle();
-                refreshCollectionsAfterImageFlagChange();
-            } catch (e) {
-                console.error('Toggle favorite failed', e);
-                // Revert only this image's favorite: the user may have opened another view (#484) or
-                // changed its other fields meanwhile (#492).
-                const reverts = write.settle([id]);
-                setImages((current) => revertImageFieldsInList(current, reverts));
-                revertImageFieldsInQueryCaches(queryClient, reverts);
-            }
-        },
-        [queryClient, refreshCollectionsAfterImageFlagChange, setImages, notifyToast]
-    );
-
-    const togglePin = useCallback(
-        async (id: string, isPinned?: boolean) => {
-            if (refuseWriteDuringOwnerSwitch(notifyToast)) return;
-            const imgs = useSearchStore.getState().images;
-            const img = imgs.find((i) => i.id === id);
-            if (!img) return;
-            const newVal = isPinned !== undefined ? isPinned : !img.isPinned;
-            const nextImages = applyOptimisticPinOrder(imgs, [id], newVal, filters.collectionId !== null);
-            const write = beginImageFieldWrite('isPinned', [{ id, previous: img.isPinned, next: newVal }]);
-
-            try {
-                setImages(nextImages);
-                patchImageFlagsInQueryCaches(
-                    queryClient,
-                    [id],
-                    { isPinned: newVal },
-                    {
-                        previousOrder: imgs,
-                        nextOrder: nextImages,
-                        reorderQueryKey: imagesQueryKey,
-                    }
-                );
-                await updatePinned(id, newVal);
-                write.settle();
-                refreshCollectionsAfterImageFlagChange();
-            } catch (e) {
-                console.error('Toggle pin failed', e);
-                const reverts = write.settle([id]);
-                if (reverts.size === 0) return;
-                // As in useAppActions: the snapshot order fits only when the pin goes back to what this
-                // write found; otherwise, or once the list moved on, reload so the pin is sorted again.
-                const fullRevert = reverts.get(id)?.isPinned === img.isPinned;
-                if (!fullRevert || !hasSameImageOrder(useSearchStore.getState().images, nextImages)) {
-                    void queryClient.invalidateQueries({ queryKey: ['images'] });
-                }
-                const order = fullRevert ? { previousOrder: nextImages, nextOrder: imgs } : {};
-                setImages((current) => revertImageFieldsInList(current, reverts, order));
-                revertImageFieldsInQueryCaches(queryClient, reverts, { ...order, reorderQueryKey: imagesQueryKey });
-            }
-        },
-        [filters.collectionId, imagesQueryKey, notifyToast, queryClient, refreshCollectionsAfterImageFlagChange, setImages]
     );
 
     // ... Missing: setRecentSearches, loadFacet, availableHiddenContent
@@ -956,7 +852,6 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             value={{
                 images: privacyExposureBlocked ? [] : images,
                 imagesQueryKey,
-                setImages,
                 filters,
                 setFilters: setFiltersWhileBrowsable,
                 sortOption,
@@ -998,8 +893,6 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                 fetchData,
                 recentSearches,
                 setRecentSearches,
-                toggleFavorite,
-                togglePin,
                 availableHiddenContent,
                 refreshHiddenAvailability,
                 isFacetsLoading: isFacetsFetching,

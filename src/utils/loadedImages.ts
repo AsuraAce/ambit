@@ -63,11 +63,14 @@ export const readWithChanges = async <T>(read: () => Promise<T>, applyTo: (resul
 export const readImagesWithChanges = (read: () => Promise<AIImage[]>): Promise<AIImage[]> =>
     readWithChanges(read, (images, change) => change(images));
 
-/** The image as an open view shows it, or undefined when no view holds it. */
-export const findLoadedImage = (id: string): AIImage | undefined => {
+/**
+ * The image as an open view shows it, or undefined when no view holds it. The views' copies can differ, as a
+ * list row holds less than the full record: `matches` skips the copies it returns false for.
+ */
+export const findLoadedImage = (id: string, matches: (image: AIImage) => boolean = () => true): AIImage | undefined => {
     for (const view of VIEWS) {
         const image = holders.get(view)?.find(id);
-        if (image) return image;
+        if (image && matches(image)) return image;
     }
     return undefined;
 };

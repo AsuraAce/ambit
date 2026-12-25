@@ -1,18 +1,18 @@
 import * as React from 'react';
 import { act, render, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { AIImage, AppSettings, Collection, FilterState, SortOption } from '../../types';
 import type { ImagesQueryKey } from '../../hooks/useImagesQuery';
 import { SearchProvider, useSearch } from '../SearchContext';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { privacyMaskRefreshCoordinator } from '../../utils/privacyMaskRefreshCoordinator';
 import { useInvokeOwnerScopeStore } from '../../stores/invokeOwnerScopeStore';
-import { countPendingImageFieldWritesForTests } from '../../utils/imageFieldWrites';
 import { findLoadedImage, updateLoadedImage } from '../../utils/loadedImages';
 import { ToastContext } from '../ToastContext';
-import { OWNER_SWITCH_TOAST, endOwnerSwitchForTest, startOwnerSwitchForTest } from '../../test/ownerSwitch';
+import { endOwnerSwitchForTest, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 
 type SearchValue = ReturnType<typeof useSearch>;
+type StoreValue = SearchValue & { setImages: Mock<(next: AIImage[] | ((previous: AIImage[]) => AIImage[])) => void> };
 
 const mocks = vi.hoisted(() => ({
     settings: { current: {} as unknown },
@@ -42,17 +42,11 @@ const mocks = vi.hoisted(() => ({
     checkHiddenContentAvailability: vi.fn(),
     rebuildThumbnailFacetCache: vi.fn().mockResolvedValue(undefined),
     clearAllCollectionThumbnailCaches: vi.fn().mockResolvedValue(undefined),
-    updateFavorite: vi.fn(),
-    updatePinned: vi.fn(),
-    patchImageFlagsInQueryCaches: vi.fn(),
-    revertImageFieldsInQueryCaches: vi.fn(),
     updateImagesQueryCaches: vi.fn(),
-    applyOptimisticPinOrder: vi.fn(),
     incrementFacetCacheVersion: vi.fn(),
     incrementScopeCountsVersion: vi.fn(),
     incrementLibraryContentVersion: vi.fn(),
     shouldPrefetchResultPages: vi.fn(),
-    refreshSmartCounts: vi.fn(),
     invalidateRetainedThumbnails: vi.fn(),
     invalidatePrivacyScopedCounts: vi.fn(),
     refreshPrivacyScopedCounts: vi.fn(),
@@ -97,8 +91,6 @@ vi.mock('../../utils/filterState', async (importOriginal) => ({
 vi.mock('../../services/db/imageRepo', () => ({
     checkHiddenContentAvailability: mocks.checkHiddenContentAvailability,
     rebuildThumbnailFacetCache: mocks.rebuildThumbnailFacetCache,
-    updateFavorite: mocks.updateFavorite,
-    updatePinned: mocks.updatePinned,
 }));
 vi.mock('../../services/db/collectionRepo', () => ({
     clearAllCollectionThumbnailCaches: mocks.clearAllCollectionThumbnailCaches,
@@ -118,8 +110,8 @@ vi.mock('../../stores/libraryStore', () => ({
 }));
 vi.mock('../../stores/collectionStore', () => ({
     useCollectionStore: Object.assign(
-        (selector: (state: { refreshSmartCounts: typeof mocks.refreshSmartCounts; initializationError: boolean }) => unknown) =>
-            selector({ refreshSmartCounts: mocks.refreshSmartCounts, initializationError: mocks.collectionsFailed.current }),
+        (selector: (state: { initializationError: boolean }) => unknown) =>
+            selector({ initializationError: mocks.collectionsFailed.current }),
         {
             getState: () => ({
                 invalidateRetainedThumbnails: mocks.invalidateRetainedThumbnails,
@@ -131,12 +123,7 @@ vi.mock('../../stores/collectionStore', () => ({
 }));
 vi.mock('../../utils/imageQueryCache', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../utils/imageQueryCache')>()),
-    patchImageFlagsInQueryCaches: mocks.patchImageFlagsInQueryCaches,
-    revertImageFieldsInQueryCaches: mocks.revertImageFieldsInQueryCaches,
     updateImagesQueryCaches: mocks.updateImagesQueryCaches,
-}));
-vi.mock('../../utils/imageOptimisticUpdates', () => ({
-    applyOptimisticPinOrder: mocks.applyOptimisticPinOrder,
 }));
 
 const baseFilters: FilterState = {
@@ -263,9 +250,6 @@ describe('SearchProvider', () => {
         mocks.checkHiddenContentAvailability.mockResolvedValue({ hasIntermediates: false, hasGrids: false, hasInvokeImageAssets: false });
         mocks.buildSqlWhereClause.mockReturnValue({ where: 'deleted_at IS NULL', params: ['value'] });
         mocks.refreshPrivacyMaskIndex.mockResolvedValue({ changed: false, updated: 0 });
-        mocks.updateFavorite.mockResolvedValue(undefined);
-        mocks.updatePinned.mockResolvedValue(undefined);
-        mocks.applyOptimisticPinOrder.mockImplementation((images: AIImage[]) => images);
         mocks.shouldPrefetchResultPages.mockReturnValue(false);
         mocks.browserMockMode.current = false;
         privacyMaskRefreshCoordinator.resetForTests();
@@ -536,7 +520,7 @@ describe('SearchProvider', () => {
         };
 
         renderProvider();
-        await waitFor(() => expect((mocks.searchState.current as SearchValue).setImages).toHaveBeenCalledWith([first]));
+        await waitFor(() => expect((mocks.searchState.current as StoreValue).setImages).toHaveBeenCalledWith([first]));
         await waitFor(() => expect(latest.activeSqlWhere).toBe('deleted_at IS NULL'));
         expect(latest.totalImages).toBe(4);
         expect(latest.globalTotal).toBe(9);
@@ -1015,8 +999,8 @@ describe('SearchProvider', () => {
             await waitFor(() => expect(latest.imagesFailed).toBe(true));
             expectFailedClosed();
 
-            // An import that prepends into the store while the error shows is not drawn either.
-            act(() => (mocks.searchState.current as SearchValue).setImages([outside]));
+            // Images that reach the store while the error shows are not drawn either.
+            act(() => (mocks.searchState.current as StoreValue).setImages([outside]));
             show(view);
             expectFailedClosed();
             expect(observed.flat()).not.toContain(outside.id);
@@ -1232,7 +1216,7 @@ describe('SearchProvider', () => {
         const view = renderProvider();
         expect(findLoadedImage(original.id)).toBe(original);
 
-        const setImages = (mocks.searchState.current as SearchValue).setImages as ReturnType<typeof vi.fn>;
+        const { setImages } = mocks.searchState.current as StoreValue;
         setImages.mockClear();
         updateLoadedImage(original.id, (current) => ({ ...current, notes: 'A note' }));
 
@@ -1245,74 +1229,6 @@ describe('SearchProvider', () => {
 
         view.unmount();
         expect(findLoadedImage(original.id)).toBeUndefined();
-    });
-
-    it('optimistically toggles favorites and pins, including explicit pin values', async () => {
-        const original = image();
-        const untouched = image({ id: 'image-2' });
-        const pinned = image({ isPinned: true });
-        (mocks.searchState.current as SearchValue).images = [original, untouched];
-        (mocks.searchState.current as SearchValue).filters = { ...baseFilters, collectionId: 'smart-prompt' };
-        mocks.applyOptimisticPinOrder.mockReturnValue([pinned]);
-        renderProvider();
-
-        await act(() => latest.toggleFavorite('missing'));
-        await act(() => latest.toggleFavorite(original.id));
-        await act(() => latest.togglePin('missing'));
-        await act(() => latest.togglePin(original.id, true));
-
-        expect(mocks.updateFavorite).toHaveBeenCalledWith(original.id, true);
-        expect(mocks.updatePinned).toHaveBeenCalledWith(original.id, true);
-        const refreshCollections = (
-            mocks.collections.current as {
-                refreshCollections: ReturnType<typeof vi.fn>;
-            }
-        ).refreshCollections;
-        expect(refreshCollections).toHaveBeenCalledTimes(2);
-        expect(refreshCollections).toHaveBeenCalledWith(true);
-        expect(mocks.refreshSmartCounts).toHaveBeenCalledTimes(2);
-        expect(mocks.refreshSmartCounts).toHaveBeenCalledWith({
-            collectionIds: ['smart-prompt'],
-            includeArchived: true,
-            includePromptSearch: true,
-            markPending: true,
-        });
-        expect(mocks.patchImageFlagsInQueryCaches).toHaveBeenCalledWith(mocks.queryClient, [original.id], { isFavorite: true });
-        const optimisticFavoriteImages = ((mocks.searchState.current as SearchValue).setImages as ReturnType<typeof vi.fn>).mock
-            .calls[0][0] as AIImage[];
-        expect(optimisticFavoriteImages[1]).toBe(untouched);
-        expect(mocks.applyOptimisticPinOrder).toHaveBeenCalledWith(
-            [expect.objectContaining({ id: original.id, isFavorite: true }), untouched],
-            [original.id],
-            true,
-            true
-        );
-    });
-
-    // #527: during an owner switch the backend scope belongs to the target owner, so the write would land in
-    // the wrong owner's view and the optimistic change would show something that never happened.
-    it('refuses favorite and pin toggles while an owner switch is pending', async () => {
-        const original = image();
-        (mocks.searchState.current as SearchValue).images = [original];
-        const addToast = vi.fn();
-        render(
-            <ToastContext.Provider value={{ addToast, removeToast: vi.fn() }}>
-                <SearchProvider>
-                    <Consumer />
-                </SearchProvider>
-            </ToastContext.Provider>
-        );
-        startOwnerSwitchForTest();
-
-        await act(() => latest.toggleFavorite(original.id));
-        await act(() => latest.togglePin(original.id, true));
-
-        expect(addToast).toHaveBeenCalledTimes(2);
-        expect(addToast).toHaveBeenCalledWith(OWNER_SWITCH_TOAST, 'info');
-        expect(mocks.updateFavorite).not.toHaveBeenCalled();
-        expect(mocks.updatePinned).not.toHaveBeenCalled();
-        expect((mocks.searchState.current as SearchValue).setImages).not.toHaveBeenCalled();
-        expect(mocks.patchImageFlagsInQueryCaches).not.toHaveBeenCalled();
     });
 
     // #527 R3: clearing filters starts a new search, which would read the target owner's rows while Freya's
@@ -1336,167 +1252,6 @@ describe('SearchProvider', () => {
         endOwnerSwitchForTest();
         act(() => latest.clearAllFilters());
         expect(clearAllFilters).toHaveBeenCalledOnce();
-    });
-
-    it('rolls optimistic favorite and pin updates back after persistence failures', async () => {
-        const original = image({ isPinned: true });
-        const next = image({ isPinned: false });
-        (mocks.searchState.current as SearchValue).images = [original];
-        mocks.updateFavorite.mockRejectedValueOnce(new Error('favorite failed'));
-        mocks.updatePinned.mockRejectedValueOnce(new Error('pin failed'));
-        mocks.applyOptimisticPinOrder.mockReturnValue([next]);
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        renderProvider();
-
-        await act(() => latest.toggleFavorite(original.id));
-        await act(() => latest.togglePin(original.id));
-
-        // Each rollback reverts only the field its write changed (#492).
-        expect(mocks.revertImageFieldsInQueryCaches).toHaveBeenNthCalledWith(
-            1,
-            mocks.queryClient,
-            new Map([[original.id, { isFavorite: false }]])
-        );
-        expect(mocks.revertImageFieldsInQueryCaches).toHaveBeenNthCalledWith(
-            2,
-            mocks.queryClient,
-            new Map([[original.id, { isPinned: true }]]),
-            {
-                previousOrder: [next],
-                nextOrder: [original],
-                reorderQueryKey: latest.imagesQueryKey,
-            }
-        );
-    });
-
-    it('keeps the newly opened view when a favorite or pin write from the previous view fails (#484)', async () => {
-        // The rollback may revert only what the write changed; restoring the old view's snapshot would
-        // put images from outside the open collection on screen.
-        const libraryImage = image({ id: 'library' });
-        const holidayImage = image({ id: 'holiday' });
-        const state = mocks.searchState.current as SearchValue;
-        state.images = [libraryImage];
-        mocks.applyOptimisticPinOrder.mockImplementation((images: AIImage[]) => images);
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        let failFavorite: (error: Error) => void = () => undefined;
-        let failPin: (error: Error) => void = () => undefined;
-        mocks.updateFavorite.mockReturnValueOnce(new Promise((_, reject) => (failFavorite = reject)));
-        mocks.updatePinned.mockReturnValueOnce(new Promise((_, reject) => (failPin = reject)));
-        renderProvider();
-
-        let favoriteWrite: Promise<void> = Promise.resolve();
-        let pinWrite: Promise<void> = Promise.resolve();
-        act(() => {
-            favoriteWrite = latest.toggleFavorite(libraryImage.id);
-            pinWrite = latest.togglePin(libraryImage.id);
-        });
-        state.images = [holidayImage];
-        await act(async () => {
-            failFavorite(new Error('favorite failed'));
-            failPin(new Error('pin failed'));
-            await Promise.all([favoriteWrite, pinWrite]);
-        });
-
-        expect(state.images).toEqual([holidayImage]);
-        // The caches revert only the image each write touched, and only the field it changed.
-        expect(mocks.revertImageFieldsInQueryCaches).toHaveBeenNthCalledWith(
-            1,
-            mocks.queryClient,
-            new Map([[libraryImage.id, { isFavorite: false }]])
-        );
-        expect(mocks.revertImageFieldsInQueryCaches).toHaveBeenNthCalledWith(
-            2,
-            mocks.queryClient,
-            new Map([[libraryImage.id, { isPinned: false }]]),
-            expect.objectContaining({ nextOrder: [{ ...libraryImage, isFavorite: true }] })
-        );
-        // The list moved on, so the reverted pin is re-sorted from the database.
-        expect(mocks.queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
-    });
-
-    // A failed write reverts only the field it changed: the other action's change is in the database
-    // and must stay on screen (#492).
-    it.each([
-        ['favorite', 'pin', { isFavorite: false, isPinned: true }],
-        ['pin', 'favorite', { isFavorite: true, isPinned: false }],
-    ] as const)('reverts only the %s when its write fails and a %s landed meanwhile (#492)', async (failing, landing, expected) => {
-        const pictured = image();
-        const state = mocks.searchState.current as SearchValue;
-        state.images = [pictured];
-        mocks.applyOptimisticPinOrder.mockImplementation((images: AIImage[], ids: string[], isPinned: boolean) =>
-            images.map((item) => (ids.includes(item.id) ? { ...item, isPinned } : item))
-        );
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        let fail: (error: Error) => void = () => undefined;
-        const failingWrite = failing === 'favorite' ? mocks.updateFavorite : mocks.updatePinned;
-        failingWrite.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
-        const toggle = (kind: 'favorite' | 'pin') =>
-            kind === 'favorite' ? latest.toggleFavorite(pictured.id) : latest.togglePin(pictured.id);
-        renderProvider();
-
-        let pendingWrite: Promise<void> = Promise.resolve();
-        act(() => {
-            pendingWrite = toggle(failing);
-        });
-        await act(() => toggle(landing));
-        await act(async () => {
-            fail(new Error('database is locked'));
-            await pendingWrite;
-        });
-
-        expect(state.images).toEqual([expect.objectContaining({ id: pictured.id, ...expected })]);
-        expect(countPendingImageFieldWritesForTests()).toBe(0);
-    });
-
-    // When a failed pin falls back to an earlier write's value rather than its own starting value, the
-    // snapshot order belongs to neither; the list must reload so the pin is sorted again (#492).
-    it('reloads instead of restoring the snapshot order when a failed pin falls back to an earlier write', async () => {
-        const pictured = image();
-        const state = mocks.searchState.current as SearchValue;
-        state.images = [pictured];
-        mocks.applyOptimisticPinOrder.mockImplementation((images: AIImage[], ids: string[], isPinned: boolean) =>
-            images.map((item) => (ids.includes(item.id) ? { ...item, isPinned } : item))
-        );
-        vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const fails: Array<(error: Error) => void> = [];
-        for (let i = 0; i < 3; i += 1) {
-            mocks.updatePinned.mockReturnValueOnce(new Promise((_, reject) => fails.push(reject)));
-        }
-        renderProvider();
-
-        // Pin, unpin, pin again: all three writes are still pending.
-        const writes: Promise<void>[] = [];
-        act(() => {
-            writes.push(latest.togglePin(pictured.id));
-        });
-        act(() => {
-            writes.push(latest.togglePin(pictured.id));
-        });
-        act(() => {
-            writes.push(latest.togglePin(pictured.id));
-        });
-        mocks.queryClient.invalidateQueries.mockClear();
-        mocks.revertImageFieldsInQueryCaches.mockClear();
-
-        // The unpin fails while the later pin is pending: nothing to revert. Then the last pin fails:
-        // the first pin is still pending, so the image shows pinned, which is not what the last write found.
-        await act(async () => {
-            fails[1](new Error('database is locked'));
-            fails[2](new Error('database is locked'));
-            await Promise.all([writes[1], writes[2]]);
-        });
-
-        expect(state.images).toEqual([expect.objectContaining({ id: pictured.id, isPinned: true })]);
-        expect(mocks.queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
-        expect(mocks.revertImageFieldsInQueryCaches).toHaveBeenCalledWith(mocks.queryClient, new Map([[pictured.id, { isPinned: true }]]), {
-            reorderQueryKey: latest.imagesQueryKey,
-        });
-
-        await act(async () => {
-            fails[0](new Error('database is locked'));
-            await writes[0];
-        });
-        expect(countPendingImageFieldWritesForTests()).toBe(0);
     });
 
     it('loads and persists recent searches and hidden-content preferences', async () => {

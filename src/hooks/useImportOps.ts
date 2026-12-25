@@ -1,11 +1,9 @@
 ﻿import * as React from 'react';
 import { useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AIImage, AppSettings, GeneratorTool, ImportMode, MonitoredFolder, SortOption, getDetectedSourceKind } from '../types';
-import { getEffectiveDisplayTimestamp } from '../utils/imageDates';
+import { AIImage, AppSettings, GeneratorTool, ImportMode, MonitoredFolder, getDetectedSourceKind } from '../types';
 import { useToast } from './useToast';
 import { useLibraryStore } from '../stores/libraryStore';
-import { useSearchStore } from '../stores/searchStore';
 import { useSearch } from '../contexts/SearchContext';
 import {
     processWebFiles,
@@ -26,9 +24,7 @@ import { formatUnscannableRootsWarning } from '../utils/importSourceStatus';
 import { getThumbnailDir } from '../services/thumbnailService';
 import { ensureFolderAccessible } from '../services/assetScope';
 import { rebuildFacetCache } from '../services/db/imageRepo';
-import { hasActiveResultFilters } from '../utils/filterState';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
-import { isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 
 interface ImportOptions {
     mode?: ImportMode;
@@ -65,27 +61,13 @@ export const formatDetectedImageKindCounts = (images: AIImage[]): string => {
     return `${counts.generated} Generated, ${counts.photograph} Photo${counts.photograph === 1 ? '' : 's'}, ${counts.other} Other`;
 };
 
-const sortNewestFirst = (images: AIImage[]): AIImage[] =>
-    [...images].sort((a, b) => getEffectiveDisplayTimestamp(b) - getEffectiveDisplayTimestamp(a));
-
-// The Library sorts by display date, not import time, so new images belong above the loaded list only
-// under the newest-first sort and when none is older than the image now on top (#476).
-const belongsOnTop = (newImages: AIImage[], loaded: AIImage[], sortOption: SortOption): boolean => {
-    if (sortOption !== 'date_desc') return false;
-    const top = loaded[0];
-    if (!top) return true;
-    const topTimestamp = getEffectiveDisplayTimestamp(top);
-    return newImages.every((image) => getEffectiveDisplayTimestamp(image) >= topTimestamp);
-};
-
 interface UseImportOpsProps {
     images: AIImage[];
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     refreshCollections: () => Promise<void>;
     settings: AppSettings;
 }
 
-export const useImportOps = ({ images, setImages, refreshCollections, settings: _settings }: UseImportOpsProps) => {
+export const useImportOps = ({ images, refreshCollections, settings: _settings }: UseImportOpsProps) => {
     const { addToast } = useToast();
     const { beginImportRun, setImportProgressForRun, finishImportRun } = useLibraryStore();
     const { refreshHiddenAvailability, refreshMetadata } = useSearch();
@@ -105,25 +87,12 @@ export const useImportOps = ({ images, setImages, refreshCollections, settings: 
                 if (uniqueNewImages.length > 500 || (result.stats.processed > 0 && result.stats.imported > 0)) {
                     console.log(`[ImportOps] Batch import detected. Triggering full metadata refresh.`);
                     await refreshMetadata();
-                } else if (
-                    // During a user owner switch (#527) the store keeps the previous owner's view, and an automatic
-                    // import belongs to the target owner: refetch, which the store takes only after the swap.
-                    isOwnerSwitchPending(useInvokeOwnerScopeStore.getState()) ||
-                    hasActiveResultFilters(useSearchStore.getState().filters) ||
-                    !belongsOnTop(uniqueNewImages, images, useSearchStore.getState().sortOption)
-                ) {
-                    // New images may not belong in the collection, search or filtered view open now (an import
-                    // can outlast a view change), nor ahead of a collection's pinned images (#462), so that view
-                    // refetches with its own filters and order. The refetch runs on, so the toast does not
-                    // wait for every loaded page; refetch errors land in query state.
-                    void queryClient.invalidateQueries({ queryKey: ['images'] });
-                    await refreshCollections();
                 } else {
-                    setImages((prev) => {
-                        const reallyUnique = uniqueNewImages.filter((n) => !prev.some((p) => p.id === n.id));
-                        if (reallyUnique.length === 0) return prev;
-                        return [...sortNewestFirst(reallyUnique), ...prev];
-                    });
+                    // Only the database knows whether and where new images belong in the view open now (#462,
+                    // #476), and during an owner switch the store takes the result only after the swap (#527).
+                    // The refetch runs on, so the toast does not wait for every loaded page; its errors land
+                    // in query state.
+                    void queryClient.invalidateQueries({ queryKey: ['images'] });
                     await refreshCollections();
                 }
 
@@ -163,7 +132,7 @@ export const useImportOps = ({ images, setImages, refreshCollections, settings: 
                 }
             }
         },
-        [images, queryClient, setImages, addToast, refreshCollections, refreshMetadata, refreshHiddenAvailability]
+        [images, queryClient, addToast, refreshCollections, refreshMetadata, refreshHiddenAvailability]
     );
 
     // A filesystem root is skipped on every scan until the user replaces it, so say so in every mode.

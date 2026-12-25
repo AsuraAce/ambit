@@ -8,25 +8,17 @@ import { useMaintenanceOps } from './useMaintenanceOps';
 
 interface UseFileOperationsProps {
     images: AIImage[];
-    setImages: React.Dispatch<React.SetStateAction<AIImage[]>>;
     refreshCollections: () => Promise<void>;
     refreshCollectionThumbnails: () => Promise<void>;
     settings: AppSettings;
 }
 
-export const useFileOperations = ({
-    images,
-    setImages,
-    refreshCollections,
-    refreshCollectionThumbnails,
-    settings,
-}: UseFileOperationsProps) => {
+export const useFileOperations = ({ images, refreshCollections, refreshCollectionThumbnails, settings }: UseFileOperationsProps) => {
     const { isImporting, isRegeneratingThumbnails } = useLibraryStore();
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const importOps = useImportOps({
         images,
-        setImages,
         refreshCollections,
         settings,
     });

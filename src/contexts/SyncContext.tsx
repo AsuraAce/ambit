@@ -2803,6 +2803,8 @@ export const SyncProvider: React.FC<{
                 ) {
                     try {
                         await invokeSyncTrace.measure(operationId, 'partial-recovery', () => refreshAfterOwnerScopeChange());
+                        // The sync can have saved images before it stopped.
+                        useLibraryStore.getState().incrementLibraryContentVersion();
                     } catch (recoveryError) {
                         ownerScopeAdmissionRef.current = null;
                         setInvokeOwnerScopeState({

@@ -3,13 +3,10 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { useImportOps } from '../useImportOps';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 import { useLibraryStore } from '../../stores/libraryStore';
-import { useSearchStore } from '../../stores/searchStore';
 import { GeneratorTool } from '../../types';
 import type { AIImage, AppSettings, MonitoredFolder } from '../../types';
 import type { ImportResult } from '../../services/importService';
-import type { Dispatch, SetStateAction } from 'react';
 import { QueryClient } from '@tanstack/react-query';
-import { createDefaultFilters } from '../../utils/filterState';
 
 type ScanFileEntry = { path: string; modified: number; size: number };
 type CommandOk<T> = { status: 'ok'; data: T };
@@ -121,12 +118,10 @@ describe('useImportOps', () => {
     } as AppSettings;
 
     const renderImportOps = (settingsOverrides: Partial<AppSettings> = {}, images: AIImage[] = []) => {
-        const setImages = vi.fn<Dispatch<SetStateAction<AIImage[]>>>();
         const refreshCollections = vi.fn().mockResolvedValue(undefined);
         const hook = renderHook(() =>
             useImportOps({
                 images,
-                setImages,
                 refreshCollections,
                 settings: {
                     ...settings,
@@ -134,12 +129,11 @@ describe('useImportOps', () => {
                 },
             })
         );
-        return { ...hook, setImages, refreshCollections };
+        return { ...hook, refreshCollections };
     };
 
     beforeEach(() => {
         vi.clearAllMocks();
-        useSearchStore.setState({ filters: createDefaultFilters(), sortOption: 'date_desc' });
         useLibraryStore.setState({
             isImporting: false,
             importProgress: null,
@@ -563,14 +557,10 @@ describe('useImportOps', () => {
                 stats: { processed: 2, imported: 0, skipped: 1, errors: 1 },
             })
         );
-        const { result, setImages, refreshCollections } = renderImportOps({}, [existing]);
+        const { result, refreshCollections } = renderImportOps({}, [existing]);
 
         await act(async () => result.current.handleWebFiles([new File(['x'], 'image.png')]));
 
-        expect(setImages).toHaveBeenCalledTimes(1);
-        const update = setImages.mock.calls[0][0] as (value: AIImage[]) => AIImage[];
-        expect(update([existing])).toEqual([added, existing]);
-        expect(update([added, existing])).toEqual([added, existing]);
         expect(refreshCollections).toHaveBeenCalledTimes(1);
         expect(mocks.addToast).toHaveBeenCalledWith(
             'Imported 1 item (1 Generated, 0 Photos, 0 Other). (Skipped 1 duplicates) Skipped 1 unchanged or ignored file. 1 failed.',
@@ -579,124 +569,18 @@ describe('useImportOps', () => {
         expect(mocks.refreshHiddenAvailability).toHaveBeenCalledTimes(1);
     });
 
-    // #462: a small import used to prepend its images into whatever view was open, so they showed in a
-    // collection or search they do not belong to, ahead of a collection's pinned images (#461).
-    it.each([
-        ['a collection', createDefaultFilters({ collectionId: 'collection-a' })],
-        ['a search', createDefaultFilters({ searchQuery: 'sunset' })],
-        ['a filter', createDefaultFilters({ favoritesOnly: true })],
-    ])('refetches %s instead of adding a small import to its list', async (_view, filters) => {
-        useSearchStore.setState({ filters });
+    // Only the database knows whether a new image belongs in the open view and where it sorts (#462, #476).
+    it('has the open view read a small import from the database', async () => {
         const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
         mocks.processWebFiles.mockResolvedValueOnce(importResult({ images: [importedImage('added')] }));
-        const { result, setImages, refreshCollections } = renderImportOps({}, [importedImage('existing')]);
+        const { result, refreshCollections } = renderImportOps({}, [importedImage('existing')]);
 
         await act(async () => result.current.handleWebFiles([new File(['x'], 'image.png')]));
 
-        expect(setImages).not.toHaveBeenCalled();
+        expect(mocks.refreshMetadata).not.toHaveBeenCalled();
         expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
         expect(refreshCollections).toHaveBeenCalledTimes(1);
         invalidateQueries.mockRestore();
-    });
-
-    it('refetches the view open when a small import finishes, not the one it started in', async () => {
-        const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
-        const pending = deferred<ImportResult>();
-        mocks.processWebFiles.mockReturnValueOnce(pending.promise);
-        const { result, setImages } = renderImportOps({}, [importedImage('existing')]);
-
-        let importDone!: Promise<void>;
-        act(() => {
-            importDone = result.current.handleWebFiles([new File(['x'], 'image.png')]);
-        });
-        useSearchStore.setState({ filters: createDefaultFilters({ collectionId: 'collection-a' }) });
-        await act(async () => {
-            pending.resolve(importResult({ images: [importedImage('added')] }));
-            await importDone;
-        });
-
-        expect(setImages).not.toHaveBeenCalled();
-        expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
-        invalidateQueries.mockRestore();
-    });
-
-    // B5 of the #528 review: startup imports keep running during an owner switch. Their rows belong to the target
-    // owner, so they must not be prepended into the previous owner's view that the store still shows.
-    it('refetches instead of prepending an automatic import while an owner switch is pending', async () => {
-        const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
-        mocks.processNativePaths.mockResolvedValueOnce(importResult({ images: [importedImage('oscar-row', 2000)] }));
-        const { result, setImages } = renderImportOps({}, [importedImage('freya-row')]);
-        startOwnerSwitchForTest();
-        try {
-            await act(async () => {
-                await result.current.handleImportPaths(['D:/Invoke/outputs/images/oscar.png'], undefined, { mode: 'startup' });
-            });
-            expect(mocks.processNativePaths).toHaveBeenCalled();
-            expect(setImages).not.toHaveBeenCalled();
-            expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
-        } finally {
-            endOwnerSwitchForTest();
-            invalidateQueries.mockRestore();
-        }
-    });
-
-    it('prepends a small import in the unfiltered Library without a refetch', async () => {
-        const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
-        mocks.processWebFiles.mockResolvedValueOnce(importResult({ images: [importedImage('added')] }));
-        const { result, setImages } = renderImportOps({}, [importedImage('existing')]);
-
-        await act(async () => result.current.handleWebFiles([new File(['x'], 'image.png')]));
-
-        const update = setImages.mock.calls[0][0] as (value: AIImage[]) => AIImage[];
-        expect(update([importedImage('existing')]).map((image) => image.id)).toEqual(['added', 'existing']);
-        expect(invalidateQueries).not.toHaveBeenCalledWith({ queryKey: ['images'] });
-        invalidateQueries.mockRestore();
-    });
-
-    // #476: the Library sorts by display date, so a small import belongs on top only under the
-    // newest-first sort and when it is not older than the card on top; otherwise it would sit at the
-    // top until the next refetch.
-    it.each([['date_asc'], ['name_asc'], ['name_desc'], ['size_desc'], ['size_asc']] as const)(
-        'refetches the unfiltered Library sorted by %s instead of prepending a small import',
-        async (sortOption) => {
-            useSearchStore.setState({ sortOption });
-            const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
-            mocks.processWebFiles.mockResolvedValueOnce(importResult({ images: [importedImage('added', 2000)] }));
-            const { result, setImages, refreshCollections } = renderImportOps({}, [importedImage('existing')]);
-
-            await act(async () => result.current.handleWebFiles([new File(['x'], 'image.png')]));
-
-            expect(setImages).not.toHaveBeenCalled();
-            expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
-            expect(refreshCollections).toHaveBeenCalledTimes(1);
-            invalidateQueries.mockRestore();
-        }
-    );
-
-    it('refetches the newest-first Library when a small import is older than the card on top', async () => {
-        const invalidateQueries = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
-        mocks.processWebFiles.mockResolvedValueOnce(
-            importResult({ images: [importedImage('new-photo', 2000), importedImage('old-photo', 500)] })
-        );
-        const { result, setImages } = renderImportOps({}, [importedImage('existing', 1000)]);
-
-        await act(async () => result.current.handleWebFiles([new File(['x'], 'image.png')]));
-
-        expect(setImages).not.toHaveBeenCalled();
-        expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
-        invalidateQueries.mockRestore();
-    });
-
-    it('prepends newer small imports newest first in the newest-first Library', async () => {
-        mocks.processWebFiles.mockResolvedValueOnce(
-            importResult({ images: [importedImage('newer', 2000), importedImage('newest', 3000)] })
-        );
-        const { result, setImages } = renderImportOps({}, [importedImage('existing', 1000)]);
-
-        await act(async () => result.current.handleWebFiles([new File(['x'], 'image.png')]));
-
-        const update = setImages.mock.calls[0][0] as (value: AIImage[]) => AIImage[];
-        expect(update([importedImage('existing', 1000)]).map((image) => image.id)).toEqual(['newest', 'newer', 'existing']);
     });
 
     it('uses metadata refresh for imported batches reported by the backend', async () => {
@@ -706,12 +590,11 @@ describe('useImportOps', () => {
                 stats: { processed: 1, imported: 1, skipped: 0, errors: 0 },
             })
         );
-        const { result, setImages, refreshCollections } = renderImportOps();
+        const { result, refreshCollections } = renderImportOps();
 
         await act(async () => result.current.handleWebFiles([new File(['x'], 'image.png')]));
 
         expect(mocks.refreshMetadata).toHaveBeenCalledTimes(1);
-        expect(setImages).not.toHaveBeenCalled();
         expect(refreshCollections).not.toHaveBeenCalled();
         expect(mocks.addToast).toHaveBeenCalledWith('Imported 1 item (1 Generated, 0 Photos, 0 Other).', 'success');
     });

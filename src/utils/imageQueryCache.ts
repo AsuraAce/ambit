@@ -120,12 +120,21 @@ export const updateImagesQueryCaches = (
     });
 };
 
-export const removeImagesFromQueryCaches = (queryClient: QueryClient, ids: Iterable<string>): void => {
+const showsCollection = (queryKey: QueryKey, collectionId: string): boolean => {
+    const filters = queryKey[1];
+    return typeof filters === 'object' && filters !== null && 'collectionId' in filters && filters.collectionId === collectionId;
+};
+
+/**
+ * Drops images from the gallery's saved pages: everywhere for images that left the library, or with
+ * `collectionId` only from that collection's views, for images that stay in the library.
+ */
+export const removeImagesFromQueryCaches = (queryClient: QueryClient, ids: Iterable<string>, collectionId?: string): void => {
     const idSet = new Set(ids);
     if (idSet.size === 0) return;
 
     getImagesQueriesData(queryClient).forEach(([queryKey, data]) => {
-        if (!data) return;
+        if (!data || (collectionId !== undefined && !showsCollection(queryKey, collectionId))) return;
 
         const removedIds = new Set<string>();
         const pages = data.pages.map((page) => {
@@ -146,21 +155,11 @@ export const removeImagesFromQueryCaches = (queryClient: QueryClient, ids: Itera
             counts
                 ? {
                       totalCount: Math.max(0, counts.totalCount - removedCount),
-                      globalCount: Math.max(0, counts.globalCount - removedCount),
+                      globalCount: collectionId === undefined ? Math.max(0, counts.globalCount - removedCount) : counts.globalCount,
                   }
                 : counts
         );
     });
-};
-
-export const patchImageFlagsInQueryCaches = (
-    queryClient: QueryClient,
-    ids: Iterable<string>,
-    patch: Pick<Partial<AIImage>, 'isFavorite' | 'isPinned'>,
-    options?: ImageQueryOrderOptions
-): void => {
-    const idSet = new Set(ids);
-    updateImagesQueryCaches(queryClient, (image) => (idSet.has(image.id) ? { ...image, ...patch } : image), options);
 };
 
 /**
@@ -175,8 +174,8 @@ export const revertImageFields = (image: AIImage, reverts: ImageFieldReverts): A
 };
 
 /**
- * Reverts an optimistic change in the store's image list the way revertImageFieldsInQueryCaches does
- * in the caches: each image in `reverts` gets its reverted fields back, and `nextOrder` returns only
+ * Reverts an optimistic change in the store's image list the way updateImagesQueryCaches does in the
+ * caches: each image in `reverts` gets its reverted fields back, and `nextOrder` returns only
  * while the list still has `previousOrder`. A list that now belongs to another view keeps its own images.
  */
 export const revertImageFieldsInList = (
@@ -191,12 +190,4 @@ export const revertImageFieldsInList = (
     }
     const reverted = images.map(revert);
     return reverted.some((image, index) => image !== images[index]) ? reverted : images;
-};
-
-export const revertImageFieldsInQueryCaches = (
-    queryClient: QueryClient,
-    reverts: ImageFieldReverts,
-    options?: ImageQueryOrderOptions
-): void => {
-    updateImagesQueryCaches(queryClient, (image) => revertImageFields(image, reverts), options);
 };

@@ -42,6 +42,27 @@ export default tseslint.config(
             // synchronously; callers and Promise-returning interfaces rely on that.
             '@typescript-eslint/require-await': 'off',
             'react-hooks/exhaustive-deps': 'error',
+            'no-restricted-syntax': [
+                'error',
+                {
+                    selector: "Identifier[name='setImages']",
+                    message:
+                        "A change made only to the gallery's list disappears at the next refill (#711). Use updateLoadedImage(s) or removeLoadedImages from src/utils/loadedImages.ts.",
+                },
+            ],
+        },
+    },
+    {
+        // The gallery's own code: the store, its refill from the query, its pin order and the factory reset.
+        files: [
+            'src/stores/searchStore.ts',
+            'src/utils/loadedImages.ts',
+            'src/contexts/SearchContext.tsx',
+            'src/contexts/SyncContext.tsx',
+            'src/hooks/useAppActions.ts',
+        ],
+        rules: {
+            'no-restricted-syntax': 'off',
         },
     },
     {

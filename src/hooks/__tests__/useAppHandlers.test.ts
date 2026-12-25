@@ -845,6 +845,33 @@ describe('useAppHandlers', () => {
             expect([...shown.values()]).toEqual(asShown(saved));
         });
 
+        // A list row can hold an empty prompt while the viewer shows the full record's.
+        const prompts: [string, 'positivePrompt' | 'negativePrompt', (handlers: Handlers) => Promise<void>][] = [
+            ['prompt', 'positivePrompt', (h) => h.handleUpdatePrompt('img1', '')],
+            ['negative prompt', 'negativePrompt', (h) => h.handleUpdateNegativePrompt('img1', '')],
+        ];
+        const openWithEmptyRow = (field: 'positivePrompt' | 'negativePrompt') => {
+            openViews(saved);
+            const row = shown.get('maintenance') as AIImage;
+            shown.set('maintenance', { ...row, metadata: { ...row.metadata, [field]: '' } });
+        };
+
+        it.each(prompts)('clears a %s that only the viewer shows', async (_name, field, clear) => {
+            openWithEmptyRow(field);
+            const { result } = renderHandlers();
+            await act(async () => clear(result.current));
+            expect(mockUpdateImageMetadataFields).toHaveBeenCalledWith('img1', { [field]: '' });
+            for (const view of views) expect(shown.get(view)?.metadata[field]).toBe('');
+        });
+
+        it.each(prompts)('shows a %s again when clearing it was not saved', async (_name, field, clear) => {
+            mockUpdateImageMetadataFields.mockRejectedValueOnce(new Error('database is locked'));
+            openWithEmptyRow(field);
+            const { result } = renderHandlers();
+            await act(async () => clear(result.current));
+            expect(shown.get('viewer')?.metadata[field]).toBe(saved.metadata[field]);
+        });
+
         it('shows the original after a revert', async () => {
             const original = { ...saved.metadata, positivePrompt: 'Original' };
             mockGetImagesByIds.mockResolvedValue([{ ...saved, metadata: original, originalMetadata: original }]);

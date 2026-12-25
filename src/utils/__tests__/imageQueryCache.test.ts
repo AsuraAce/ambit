@@ -3,12 +3,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { GeneratorTool, type AIImage } from '../../types';
 import {
     getImageCountsQueryKey,
-    patchImageFlagsInQueryCaches,
     removeImagesFromQueryCaches,
+    revertImageFields,
     revertImageFieldsInList,
-    revertImageFieldsInQueryCaches,
     updateImagesQueryCaches,
+    type ImageFieldReverts,
 } from '../imageQueryCache';
+
+type OrderOptions = Parameters<typeof updateImagesQueryCaches>[2];
+
+// How a pin or favourite is set in the saved pages, and put back.
+const patchImageFlagsInQueryCaches = (queryClient: QueryClient, ids: string[], flags: Partial<AIImage>, options?: OrderOptions) =>
+    updateImagesQueryCaches(queryClient, (item) => (ids.includes(item.id) ? { ...item, ...flags } : item), options);
+const revertImageFieldsInQueryCaches = (queryClient: QueryClient, reverts: ImageFieldReverts, options?: OrderOptions) =>
+    updateImagesQueryCaches(queryClient, (item) => revertImageFields(item, reverts), options);
 
 const image = (id: string, flags: Partial<AIImage> = {}): AIImage => ({
     id,
@@ -57,6 +65,31 @@ describe('imageQueryCache', () => {
         expect(queryClient.getQueryData(getImageCountsQueryKey(key))).toEqual({ totalCount: 1, globalCount: 3 });
         // A scope whose cached pages never held the removed images keeps its count until it refreshes.
         expect(queryClient.getQueryData(getImageCountsQueryKey(['images', { scope: 'other' }]))).toEqual({ totalCount: 9, globalCount: 5 });
+    });
+
+    // An image taken out of a collection stays in the library.
+    it('drops images from one collection only and keeps the library total', () => {
+        const queryClient = new QueryClient();
+        const collection = ['images', { collectionId: 'one' }, 'date_desc'] as const;
+        const others = [
+            ['images', { collectionId: null }, 'date_desc'],
+            ['images', { collectionId: 'two' }, 'date_desc'],
+        ] as const;
+        const data = { pages: [{ images: [image('1'), image('2')] }], pageParams: [undefined] };
+        const counts = { totalCount: 2, globalCount: 5 };
+        [collection, ...others].forEach((key) => {
+            queryClient.setQueryData(key, data);
+            queryClient.setQueryData(getImageCountsQueryKey(key), counts);
+        });
+
+        removeImagesFromQueryCaches(queryClient, ['1'], 'one');
+
+        expect(queryClient.getQueryData<typeof data>(collection)?.pages[0].images.map((item) => item.id)).toEqual(['2']);
+        expect(queryClient.getQueryData(getImageCountsQueryKey(collection))).toEqual({ totalCount: 1, globalCount: 5 });
+        others.forEach((key) => {
+            expect(queryClient.getQueryData(key)).toBe(data);
+            expect(queryClient.getQueryData(getImageCountsQueryKey(key))).toBe(counts);
+        });
     });
 
     it('does not adjust an image cache that no longer contains the removed ids', () => {

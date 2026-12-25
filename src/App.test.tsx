@@ -192,10 +192,8 @@ const mocks = vi.hoisted(() => ({
     privacyExposureBlocked: false,
     imagesFailed: false,
     filters: null as unknown as FilterState,
-    setImages: vi.fn(),
     setFilters: vi.fn(),
     setSortOption: vi.fn(),
-    toggleFavorite: vi.fn(),
     clearAllFilters: vi.fn(),
     churnClearAllFiltersIdentity: false,
     setRecentSearches: vi.fn(),
@@ -390,7 +388,6 @@ vi.mock('./stores/collectionStore', () => ({
 vi.mock('./contexts/SearchContext', () => ({
     useSearch: () => ({
         images: mocks.images,
-        setImages: mocks.setImages,
         imagesQueryKey: ['images'],
         filters: mocks.filters,
         setFilters: mocks.setFilters,
@@ -402,7 +399,6 @@ vi.mock('./contexts/SearchContext', () => ({
         privacyExposureBlocked: mocks.privacyExposureBlocked,
         imagesFailed: mocks.imagesFailed,
         isLibraryReady: !mocks.privacyExposureBlocked,
-        toggleFavorite: mocks.toggleFavorite,
         clearAllFilters: mocks.churnClearAllFiltersIdentity ? () => mocks.clearAllFilters() : mocks.clearAllFilters,
         recentSearches: ['old'],
         setRecentSearches: mocks.setRecentSearches,

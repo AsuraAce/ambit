@@ -48,9 +48,10 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
 
     const handleUpdatePrompt = async (id: string, prompt: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = findLoadedImage(id);
+        // Unchanged only when every open view shows this prompt already: a list row's can be empty while the
+        // viewer shows the full record's.
+        const img = findLoadedImage(id, (image) => (image.metadata.positivePrompt ?? '') !== prompt);
         if (!img) return;
-        if ((img.metadata.positivePrompt ?? '') === prompt) return;
 
         await saveMetadataEdit(img, 'positivePrompt', addToast, {
             updates: { positivePrompt: prompt },
@@ -61,9 +62,8 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
 
     const handleUpdateNegativePrompt = async (id: string, negativePrompt: string) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = findLoadedImage(id);
+        const img = findLoadedImage(id, (image) => (image.metadata.negativePrompt ?? '') !== negativePrompt);
         if (!img) return;
-        if ((img.metadata.negativePrompt ?? '') === negativePrompt) return;
 
         await saveMetadataEdit(img, 'negativePrompt', addToast, {
             updates: { negativePrompt },
