@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.1](https://github.com/AsuraAce/ambit/compare/v0.18.0...v0.18.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **library:** keep changes made while images load and reload Maintenance after a sync ([#726](https://github.com/AsuraAce/ambit/issues/726)) ([43960a3](https://github.com/AsuraAce/ambit/commit/43960a3766cc05a5de65585536a45e27c277bf6e))
+* **library:** keep the sort order when pinning and act on the whole selection ([#732](https://github.com/AsuraAce/ambit/issues/732)) ([f185681](https://github.com/AsuraAce/ambit/commit/f18568118de65e58b7a48c69789b4bc34ceb431c))
+* **viewer:** show the remove question above the viewer and forget it on cancel ([#724](https://github.com/AsuraAce/ambit/issues/724)) ([635215e](https://github.com/AsuraAce/ambit/commit/635215ef9344b1d6ef4c4cb2cdf7b45130bc97a3))
+
+
+### Performance Improvements
+
+* **filters:** refresh tool and unknown-model filters without full scans ([#712](https://github.com/AsuraAce/ambit/issues/712)) ([c2522e3](https://github.com/AsuraAce/ambit/commit/c2522e35474815e33b8f730d3af60f798f26f333))
+
 ## [0.18.0](https://github.com/AsuraAce/ambit/compare/v0.17.0...v0.18.0) (2026-12-24)
 
 
