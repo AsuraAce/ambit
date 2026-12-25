@@ -1,6 +1,6 @@
 import type { AIImage, ImageMetadata, VideoMetadataField } from '../types';
-import { beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
-import { updateLoadedImage } from '../utils/loadedImages';
+import { applyMetadataEdit, beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
+import { onlyImage, showImageFieldWrite, updateLoadedImage } from '../utils/loadedImages';
 import { getImagesByIds, revertImageMetadata, updateImageMetadataFields } from './db/imageRepo';
 
 type AddToast = (message: string, type: 'success' | 'error' | 'warning') => void;
@@ -23,25 +23,6 @@ interface MetadataWrites {
     /** A revert landed and the image has not been read back since. */
     reverted: boolean;
 }
-
-// An undefined value removes its key: the viewers let a key on the gallery row, even an undefined one,
-// hide the value in the full record.
-const patchKeys = <T extends object>(target: T | undefined, patch: Partial<T>): T => {
-    const patched = { ...target, ...patch } as T;
-    for (const key of Object.keys(patch) as (keyof T)[]) {
-        if (patch[key] === undefined) Reflect.deleteProperty(patched, key);
-    }
-    return patched;
-};
-
-const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AIImage => {
-    const metadata = patchKeys(image.metadata, value.metadata);
-    if (Object.keys(value.fieldSources).length > 0) {
-        metadata.fieldSources = patchKeys(metadata.fieldSources, value.fieldSources);
-        if (Object.keys(metadata.fieldSources).length === 0) delete metadata.fieldSources;
-    }
-    return { ...image, metadata };
-};
 
 const metadataWrites = new Map<string, MetadataWrites>();
 
@@ -107,10 +88,12 @@ export const saveMetadataEdit = async (
     };
     const originalMetadata = img.originalMetadata || { ...metadata };
 
-    updateLoadedImage(id, (current) => ({
-        ...applyMetadataEdit(current, next),
-        ...(keepsOriginal ? { originalMetadata: current.originalMetadata || originalMetadata } : {}),
-    }));
+    showImageFieldWrite(
+        onlyImage(id, (current) => ({
+            ...applyMetadataEdit(current, next),
+            ...(keepsOriginal ? { originalMetadata: current.originalMetadata || originalMetadata } : {}),
+        }))
+    );
     // Recorded after the optimistic update, so a throw there leaves no unsettled write behind.
     const write = beginImageFieldWrite(field, [{ id, previous, next }]);
     const originalWrite = beginImageFieldWrite(
@@ -124,10 +107,12 @@ export const saveMetadataEdit = async (
         const revert = write.settle([id]).get(id);
         const originalRevert = originalWrite.settle([id]).get(id);
         if (revert || originalRevert) {
-            updateLoadedImage(id, (current) => ({
-                ...(revert ? applyMetadataEdit(current, revert[field]) : current),
-                ...originalRevert,
-            }));
+            showImageFieldWrite(
+                onlyImage(id, (current) => ({
+                    ...(revert ? applyMetadataEdit(current, revert[field]) : current),
+                    ...originalRevert,
+                }))
+            );
         }
         addToast(failedMessage, 'error');
         await showRevertedImage(id, addToast);

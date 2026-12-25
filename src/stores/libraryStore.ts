@@ -239,6 +239,8 @@ interface LibraryState {
     facetCacheVersion: number;
     // Separates optional count probes across gallery refreshes, including in-flight responses.
     scopeCountsVersion: number;
+    // Rises when a sync, import or folder refresh changed the library, so the open Maintenance lists reload.
+    libraryContentVersion: number;
     keywordStatsEnabled: boolean;
 
     // Actions
@@ -284,6 +286,7 @@ interface LibraryState {
     cancelMissingScan: () => void;
     incrementFacetCacheVersion: () => void;
     incrementScopeCountsVersion: () => void;
+    incrementLibraryContentVersion: () => void;
     setKeywordStatsEnabled: (enabled: boolean) => void;
 
     // Background Healing Actions
@@ -356,6 +359,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
     lastMissingScanResult: null,
     facetCacheVersion: 0,
     scopeCountsVersion: 0,
+    libraryContentVersion: 0,
     keywordStatsEnabled: false,
 
     // Background Healing State
@@ -594,6 +598,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         }),
     incrementFacetCacheVersion: () => set((state) => ({ facetCacheVersion: state.facetCacheVersion + 1 })),
     incrementScopeCountsVersion: () => set((state) => ({ scopeCountsVersion: state.scopeCountsVersion + 1 })),
+    incrementLibraryContentVersion: () => set((state) => ({ libraryContentVersion: state.libraryContentVersion + 1 })),
     setKeywordStatsEnabled: (enabled) => set({ keywordStatsEnabled: enabled }),
 
     // Background Healing Actions

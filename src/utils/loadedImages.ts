@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { AIImage } from '../types';
+import { pendingImageFieldChange } from './imageFieldWrites';
 import { removeImagesFromQueryCaches, updateImagesQueryCaches } from './imageQueryCache';
-
-type ImageChange = (image: AIImage) => AIImage;
+import { changeImages, recordChanges, recordForRunningReads, type ImageChange, type ListChange } from './runningReads';
 
 /** A view that keeps its own copies of images while it is open. */
 export interface LoadedImageHolder {
@@ -46,6 +46,23 @@ export const useLoadedImages = (view: LoadedImageView, holder: LoadedImageHolder
     );
 };
 
+/**
+ * Reads images from the database for an open view. `applyTo` puts the changes made on screen while the
+ * read ran, and those still being saved when it started, on the images it returned.
+ */
+export const readWithChanges = async <T>(read: () => Promise<T>, applyTo: (result: T, change: ListChange) => T): Promise<T> => {
+    const changes = recordChanges(pendingImageFieldChange());
+    try {
+        return applyTo(await read(), changes.apply);
+    } finally {
+        changes.stop();
+    }
+};
+
+/** `readWithChanges` for a read that returns one list. */
+export const readImagesWithChanges = (read: () => Promise<AIImage[]>): Promise<AIImage[]> =>
+    readWithChanges(read, (images, change) => change(images));
+
 /** The image as an open view shows it, or undefined when no view holds it. */
 export const findLoadedImage = (id: string): AIImage | undefined => {
     for (const view of VIEWS) {
@@ -55,29 +72,39 @@ export const findLoadedImage = (id: string): AIImage | undefined => {
     return undefined;
 };
 
+/** `change` for one image, leaving the others alone. */
+export const onlyImage =
+    (id: string, change: ImageChange): ImageChange =>
+    (image) =>
+        image.id === id ? change(image) : image;
+
 /**
  * Changes images in every open view. Return only the changed fields on top of the given image: each
  * view passes its own copy, and another action may have changed the other fields meanwhile.
  */
 export const updateLoadedImages = (change: ImageChange): void => {
     holders.forEach((holder) => holder.update(change));
+    recordForRunningReads((images) => changeImages(images, change));
 };
 
 /** `updateLoadedImages` for one image. */
-export const updateLoadedImage = (id: string, change: ImageChange): void => {
-    updateLoadedImages((image) => (image.id === id ? change(image) : image));
+export const updateLoadedImage = (id: string, change: ImageChange): void => updateLoadedImages(onlyImage(id, change));
+
+/**
+ * `updateLoadedImages` for what `beginImageFieldWrite` records: showing the new value, and putting the old
+ * one back. A running read takes the write itself, and only if it does not fail: the value put back can be
+ * older than what the read finds.
+ */
+export const showImageFieldWrite = (change: ImageChange): void => {
+    holders.forEach((holder) => holder.update(change));
 };
 
 /** Takes images that left the library out of every open view. */
 export const removeLoadedImages = (ids: Iterable<string>): void => {
     const removedIds = new Set(ids);
-    if (removedIds.size > 0) holders.forEach((holder) => holder.remove(removedIds));
-};
-
-/** Applies `change` to a list; returns the same list when no image in it changed. */
-export const changeImages = (images: AIImage[], change: ImageChange): AIImage[] => {
-    const next = images.map(change);
-    return next.some((image, index) => image !== images[index]) ? next : images;
+    if (removedIds.size === 0) return;
+    holders.forEach((holder) => holder.remove(removedIds));
+    recordForRunningReads((images) => withoutImages(images, removedIds));
 };
 
 /** The list without the images in `ids`; the same list when it holds none of them. */

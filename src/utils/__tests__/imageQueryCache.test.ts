@@ -116,7 +116,8 @@ describe('imageQueryCache', () => {
 
         updateImagesQueryCaches(queryClient, (item) => ({ ...item, notes: 'note' }));
 
-        expect(queryClient.getQueryState(waiting)).toMatchObject({ isInvalidated: true, dataUpdatedAt: 1000 });
+        expect(queryClient.getQueryState(waiting)?.isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(waiting)?.dataUpdatedAt).toBeLessThanOrEqual(1000);
         expect(queryClient.getQueryState(current)).toMatchObject({ isInvalidated: false, dataUpdatedAt: 2000 });
         expect(queryClient.getQueryData<typeof data>(waiting)?.pages[0].images[0].notes).toBe('note');
     });

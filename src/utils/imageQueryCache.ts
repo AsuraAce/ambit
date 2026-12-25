@@ -39,7 +39,7 @@ const pageImagesChanged = (pages: ImagesPage[], nextPages: ImagesPage[]): boolea
             page.images.some((image, imageIndex) => image !== nextPages[pageIndex]?.images[imageIndex])
     );
 
-const repartitionImages = (images: readonly AIImage[], pages: ImagesPage[]): ImagesPage[] => {
+const repartitionImages = <Page extends ImagesPage>(images: readonly AIImage[], pages: Page[]): Page[] => {
     let offset = 0;
     return pages.map((page) => {
         const pageLength = page.images.length;
@@ -47,6 +47,13 @@ const repartitionImages = (images: readonly AIImage[], pages: ImagesPage[]): Ima
         offset += pageLength;
         return { ...page, images: nextImages };
     });
+};
+
+/** The pages with every pinned image before the others, each group in the order it had. */
+export const withPinnedFirst = <Page extends ImagesPage>(pages: Page[]): Page[] => {
+    const images = pages.flatMap((page) => page.images);
+    const ordered = [...images.filter((image) => image.isPinned), ...images.filter((image) => !image.isPinned)];
+    return hasSameImageOrder(images, ordered) ? pages : repartitionImages(ordered, pages);
 };
 
 const queryKeysMatch = (left: QueryKey, right: QueryKey): boolean => left === right || JSON.stringify(left) === JSON.stringify(right);
@@ -89,6 +96,17 @@ const updateImagesQueryData = (
     return changed ? { ...data, pages } : data;
 };
 
+/** Sets a query's data and leaves it as outdated as it was; setting data alone marks it as just loaded. */
+const patchQueryData = (queryClient: QueryClient, queryKey: QueryKey, data: ImagesQueryData): void => {
+    const state = queryClient.getQueryState(queryKey);
+    // Leaving a view cancels its reload and returns to the state set here, without the invalidated mark
+    // added below. Only the age then still says that the data is outdated.
+    queryClient.setQueryData(queryKey, data, { updatedAt: state?.isInvalidated ? 0 : state?.dataUpdatedAt });
+    if (state?.isInvalidated) {
+        void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+    }
+};
+
 export const updateImagesQueryCaches = (
     queryClient: QueryClient,
     updateImage: (image: AIImage) => AIImage,
@@ -98,12 +116,7 @@ export const updateImagesQueryCaches = (
         if (!data) return;
         const nextData = updateImagesQueryData(data, queryKey, updateImage, options);
         if (nextData === data) return;
-        // Setting data marks a query as just loaded; a patch must not hide that it still needs a reload.
-        const state = queryClient.getQueryState(queryKey);
-        queryClient.setQueryData(queryKey, nextData, { updatedAt: state?.dataUpdatedAt });
-        if (state?.isInvalidated) {
-            void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
-        }
+        patchQueryData(queryClient, queryKey, nextData);
     });
 };
 
@@ -126,7 +139,7 @@ export const removeImagesFromQueryCaches = (queryClient: QueryClient, ids: Itera
 
         if (removedIds.size === 0) return;
 
-        queryClient.setQueryData(queryKey, { ...data, pages });
+        patchQueryData(queryClient, queryKey, { ...data, pages });
 
         const removedCount = removedIds.size;
         queryClient.setQueryData<ImageCounts>(getImageCountsQueryKey(queryKey), (counts) =>

@@ -22,7 +22,8 @@ import { useLibraryContext } from '../../../contexts/LibraryContext';
 import { getImagesByIds, getRemovedImagesByIds } from '../../../services/db/imageRepo';
 import { regenerateAllUnoptimized } from '../../../services/thumbnailService';
 import type { DeleteRemovedImagesResult, ExactDuplicateResolution } from '../../../bindings';
-import { changeImages, useLoadedImages, withoutImages } from '../../../utils/loadedImages';
+import { readImagesWithChanges, useLoadedImages, withoutImages } from '../../../utils/loadedImages';
+import { changeImages } from '../../../utils/runningReads';
 import { isImageMasked } from '../../../utils/maskingUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -103,6 +104,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     const lastDuplicateScanResult = useLibraryStore((s) => s.lastDuplicateScanResult);
     const cancelDuplicateScan = useLibraryStore((s) => s.cancelDuplicateScan);
     const lastMissingScanResult = useLibraryStore((s) => s.lastMissingScanResult);
+    const libraryContentVersion = useLibraryStore((s) => s.libraryContentVersion);
     const { activeSqlWhere, activeSqlParams } = useLibraryContext();
     const queryClient = useQueryClient();
     const refreshCollectionThumbnails = useCollectionStore((state) => state.refreshCollectionThumbnails);
@@ -135,6 +137,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     useEffect(() => () => onViewerOpenChange(false), [onViewerOpenChange]);
 
     // --- Data Hooks ---
+    const isReloadPaused = viewingImageId !== null || compareImages !== null || deleteConfirmationIds !== null || removedAction !== null;
     const {
         isLoading,
         initializedTabs,
@@ -155,7 +158,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         setLocalMissingImages,
         setLocalDuplicateCandidates,
         setLocalIntermediateImages,
-    } = useMaintenanceData(activeTab, thumbnailsScope);
+    } = useMaintenanceData(activeTab, thumbnailsScope, isReloadPaused);
 
     // --- Computed Data ---
     const activeImages = useMemo(() => images.filter((img) => !img.isDeleted), [images]);
@@ -210,8 +213,9 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
 
     const targetImage = useMemo(() => {
         if (!viewingImageId) return null;
-        // Search in all pools to find the image object
+        // The open tab first: another tab's list can be older until the user returns to it.
         const allPool = [
+            ...currentList,
             ...missingImages,
             ...localUntaggedImages,
             ...localDeletedImages,
@@ -228,6 +232,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         removedViewerId,
         removedViewerImage,
         viewingImageId,
+        currentList,
         missingImages,
         localUntaggedImages,
         localDeletedImages,
@@ -260,9 +265,22 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         setLastSelectedId: _setLastSelectedId,
     } = useSelection(currentList);
 
+    // Delete acts on the whole selection, so a reloaded list takes what it no longer shows out of it.
+    const [selectableList, setSelectableList] = useState(currentList);
+    if (currentList !== selectableList) {
+        setSelectableList(currentList);
+        if (selectedIds.size > 0) {
+            const listedIds = new Set(currentList.map((image) => image.id));
+            const stillListed = [...selectedIds].filter((id) => listedIds.has(id));
+            if (stillListed.length < selectedIds.size) setSelectedIds(new Set(stillListed));
+        }
+    }
+
     useLoadedImages('maintenance', {
+        // The open tab first, as in targetImage.
         find: (id) =>
             [
+                activeTab === 'trash' ? [] : currentList,
                 missingImages,
                 localUntaggedImages,
                 localUnoptimizedImages,
@@ -297,20 +315,32 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         [activeTab, clearSelection]
     );
 
-    const fetchMissingImages = useCallback(async (ids: string[]) => {
-        try {
-            const fetched = await getImagesByIds(ids);
-            setFetchedMissingImages(fetched);
-        } catch (e) {
-            console.error('Failed to fetch missing images', e);
-        }
+    // Only the latest scan or reload may set the list: an earlier read can end after it.
+    const missingReadRef = useRef(0);
+    const scannedVersionRef = useRef(libraryContentVersion);
+    const fetchMissingImages = useCallback((ids: string[]): Promise<void> => {
+        const read = ++missingReadRef.current;
+        scannedVersionRef.current = useLibraryStore.getState().libraryContentVersion;
+        return readImagesWithChanges(() => getImagesByIds(ids))
+            .then((fetched) => {
+                if (read === missingReadRef.current) setFetchedMissingImages(fetched);
+            })
+            .catch((e) => console.error('Failed to fetch missing images', e));
     }, []);
+
+    // Reloading Missing does not cover what a scan found: the scan does not mark those in the database.
+    useEffect(() => {
+        if (activeTab !== 'missing' || isReloadPaused || scannedVersionRef.current === libraryContentVersion) return;
+        scannedVersionRef.current = libraryContentVersion;
+        if (fetchedMissingImages.length > 0) void fetchMissingImages(fetchedMissingImages.map((image) => image.id));
+    }, [activeTab, fetchMissingImages, fetchedMissingImages, isReloadPaused, libraryContentVersion]);
 
     const handleScanComplete = useCallback(
         async (ids: string[]) => {
             if (ids.length > 0) {
                 await fetchMissingImages(ids);
             } else {
+                missingReadRef.current += 1;
                 setFetchedMissingImages([]);
             }
         },
@@ -327,11 +357,10 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     }
 
     useEffect(() => {
-        if (!lastMissingScanResult || lastMissingScanResult.missingIds.length === 0) return;
-        getImagesByIds(lastMissingScanResult.missingIds)
-            .then((fetched) => setFetchedMissingImages(fetched))
-            .catch((e) => console.error('Failed to fetch missing images', e));
-    }, [lastMissingScanResult]);
+        if (!lastMissingScanResult) return;
+        if (lastMissingScanResult.missingIds.length === 0) missingReadRef.current += 1;
+        else void fetchMissingImages(lastMissingScanResult.missingIds);
+    }, [fetchMissingImages, lastMissingScanResult]);
 
     // Wrapper for selection to match expected signature in sub-components if needed
     // Most subcomponents expect `onItemClick: (id, index, e) => void`

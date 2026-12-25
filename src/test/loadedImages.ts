@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { AIImage } from '../types';
-import { changeImages, galleryImageHolder, registerLoadedImages, withoutImages } from '../utils/loadedImages';
+import { galleryImageHolder, registerLoadedImages, withoutImages } from '../utils/loadedImages';
+import { changeImages } from '../utils/runningReads';
 
 const PAGES_KEY = ['images', { scope: 'open-views' }] as const;
 

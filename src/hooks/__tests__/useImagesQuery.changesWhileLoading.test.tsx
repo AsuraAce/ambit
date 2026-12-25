@@ -1,0 +1,309 @@
+import * as React from 'react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AIImage, AppSettings } from '../../types';
+import { saveMetadataEdit } from '../../services/metadataEdits';
+import { createDefaultFilters } from '../../utils/filterState';
+import { beginImageFieldWrite } from '../../utils/imageFieldWrites';
+import { galleryImageHolder, registerLoadedImages, removeLoadedImages, updateLoadedImage } from '../../utils/loadedImages';
+import { useImagesQuery } from '../useImagesQuery';
+
+const mocks = vi.hoisted(() => ({ searchImages: vi.fn(), updateImageMetadataFields: vi.fn() }));
+
+vi.mock('../../services/runtime', () => ({ isBrowserMockMode: () => false }));
+vi.mock('../../services/db/searchRepo', () => ({
+    searchImages: mocks.searchImages,
+    countImages: vi.fn().mockResolvedValue(0),
+    countGlobalImages: vi.fn().mockResolvedValue(0),
+}));
+vi.mock('../../services/db/imageRepo', () => ({
+    getImagesByIds: vi.fn(),
+    revertImageMetadata: vi.fn(),
+    updateImageMetadataFields: mocks.updateImageMetadataFields,
+}));
+
+const PAGE_SIZE = 1000;
+const settings = { maskingMode: 'blur', maskedKeywords: [], promptMaskingEnabled: false } as unknown as AppSettings;
+
+const image = (id: string, overrides: Partial<AIImage> = {}): AIImage =>
+    ({
+        id,
+        filename: `${id}.png`,
+        timestamp: 1,
+        isFavorite: false,
+        isPinned: false,
+        metadata: { positivePrompt: 'old prompt' },
+        ...overrides,
+    }) as AIImage;
+
+const fullPage = (prefix: string): AIImage[] => Array.from({ length: PAGE_SIZE }, (_, index) => image(`${prefix}${index}`));
+
+/** Reads that end when the test says so, in the order they were started. */
+const heldReads = () => {
+    const reads: { resolve: (images: AIImage[]) => void; reject: (error: Error) => void }[] = [];
+    mocks.searchImages.mockImplementation(() => new Promise<AIImage[]>((resolve, reject) => reads.push({ resolve, reject })));
+    return {
+        end: async (index: number, images: AIImage[]) => {
+            await waitFor(() => expect(reads.length).toBeGreaterThan(index));
+            await act(async () => reads[index].resolve(images));
+        },
+        fail: async (index: number) => {
+            await waitFor(() => expect(reads.length).toBeGreaterThan(index));
+            await act(async () => reads[index].reject(new Error('database is locked')));
+        },
+        started: (count: number) => waitFor(() => expect(reads).toHaveLength(count)),
+    };
+};
+
+// What the user changes while images load must stay on screen: the read may have started before the
+// change reached the database, and its result replaces what is shown (#679).
+describe('useImagesQuery: changes made while images load', () => {
+    let queryClient: QueryClient;
+    let closeGallery: () => void;
+
+    beforeEach(() => {
+        mocks.searchImages.mockReset();
+        mocks.updateImageMetadataFields.mockReset();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        closeGallery = registerLoadedImages(
+            'gallery',
+            galleryImageHolder(
+                queryClient,
+                () => [],
+                () => {}
+            )
+        );
+    });
+
+    afterEach(() => {
+        closeGallery();
+        queryClient.clear();
+        vi.restoreAllMocks();
+    });
+
+    const openGallery = (collectionId: string | null = null) => {
+        const filters = createDefaultFilters({ collectionId });
+        const { result, unmount } = renderHook(
+            () => useImagesQuery({ filters, sortOption: 'date_desc', settings, privacyEnabled: false, allCollections: [] }),
+            { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> }
+        );
+        const shown = () => result.current.data?.pages.flatMap((page) => page.images) ?? [];
+        return { result, shown, close: unmount, find: (id: string) => shown().find((item) => item.id === id) };
+    };
+
+    const reload = () => act(async () => void queryClient.invalidateQueries({ queryKey: ['images'] }));
+
+    it('keeps a favorite set during the first load', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.started(1);
+
+        updateLoadedImage('a', (current) => ({ ...current, isFavorite: true }));
+        await reads.end(0, [image('a'), image('b')]);
+
+        await waitFor(() => expect(gallery.find('a')?.isFavorite).toBe(true));
+        expect(gallery.find('b')?.isFavorite).toBe(false);
+    });
+
+    it('keeps an edit to an image whose page was already read when the other pages still load', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        const [first, second] = [fullPage('a'), [image('b0')]];
+        await reads.end(0, first);
+        await act(async () => void gallery.result.current.fetchNextPage());
+        await reads.end(1, second);
+        await waitFor(() => expect(gallery.shown()).toHaveLength(PAGE_SIZE + 1));
+
+        await reload();
+        await reads.end(2, first);
+        await reads.started(4);
+        updateLoadedImage('a0', (current) => ({ ...current, notes: 'edited' }));
+        await reads.end(3, second);
+
+        await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+        expect(gallery.find('a0')?.notes).toBe('edited');
+    });
+
+    it('keeps an edit to a loaded image while more images load', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, fullPage('a'));
+        await waitFor(() => expect(gallery.result.current.hasNextPage).toBe(true));
+
+        await act(async () => void gallery.result.current.fetchNextPage());
+        await reads.started(2);
+        act(() => updateLoadedImage('a0', (current) => ({ ...current, notes: 'edited' })));
+        await reads.end(1, [image('b0')]);
+
+        await waitFor(() => expect(gallery.find('b0')).toBeDefined());
+        expect(gallery.find('a0')?.notes).toBe('edited');
+    });
+
+    it('keeps an edit made before loading more failed once and was tried again', async () => {
+        queryClient.setDefaultOptions({ queries: { retry: 1, retryDelay: 1 } });
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, fullPage('a'));
+        await waitFor(() => expect(gallery.result.current.hasNextPage).toBe(true));
+
+        await act(async () => void gallery.result.current.fetchNextPage());
+        await reads.started(2);
+        act(() => updateLoadedImage('a0', (current) => ({ ...current, notes: 'edited' })));
+        await reads.fail(1);
+        await reads.end(2, [image('b0')]);
+
+        await waitFor(() => expect(gallery.find('b0')).toBeDefined());
+        expect(gallery.find('a0')?.notes).toBe('edited');
+    });
+
+    it('keeps a prompt edit that was still being saved when the load started', async () => {
+        let endSave!: () => void;
+        mocks.updateImageMetadataFields.mockReturnValue(new Promise<void>((resolve) => (endSave = resolve)));
+        const reads = heldReads();
+        const saved = saveMetadataEdit(image('a'), 'positivePrompt', vi.fn(), {
+            updates: { positivePrompt: 'new prompt' },
+            sourceFields: ['positivePrompt'],
+            failedMessage: 'Failed',
+        });
+
+        const gallery = openGallery();
+        await reads.started(1);
+        endSave();
+        await saved;
+        await reads.end(0, [image('a')]);
+
+        await waitFor(() => expect(gallery.find('a')).toBeDefined());
+        expect(gallery.find('a')?.metadata.positivePrompt).toBe('new prompt');
+        expect(gallery.find('a')?.metadata.fieldSources).toEqual({ positivePrompt: 'user_override' });
+        expect(gallery.find('a')?.originalMetadata?.positivePrompt).toBe('old prompt');
+    });
+
+    it('shows the saved prompt again when the save fails during the load', async () => {
+        let failSave!: (error: Error) => void;
+        mocks.updateImageMetadataFields.mockReturnValue(new Promise<void>((_, reject) => (failSave = reject)));
+        const reads = heldReads();
+        const saved = saveMetadataEdit(image('a'), 'positivePrompt', vi.fn(), {
+            updates: { positivePrompt: 'new prompt' },
+            sourceFields: ['positivePrompt'],
+            failedMessage: 'Failed',
+        });
+
+        const gallery = openGallery();
+        await reads.started(1);
+        failSave(new Error('database is locked'));
+        await saved;
+        await reads.end(0, [image('a')]);
+
+        await waitFor(() => expect(gallery.find('a')).toBeDefined());
+        expect(gallery.find('a')?.metadata).toEqual({ positivePrompt: 'old prompt' });
+    });
+
+    // The value from before the edit can be older than what a sync wrote meanwhile (#711).
+    it('shows the synced prompt when an edit made during the reload is not saved', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, [image('a')]);
+        await waitFor(() => expect(gallery.find('a')).toBeDefined());
+
+        await reload();
+        await reads.started(2);
+        mocks.updateImageMetadataFields.mockRejectedValue(new Error('database is locked'));
+        await act(async () => {
+            await saveMetadataEdit(image('a'), 'positivePrompt', vi.fn(), {
+                updates: { positivePrompt: 'new prompt' },
+                sourceFields: ['positivePrompt'],
+                failedMessage: 'Failed',
+            });
+        });
+        expect(gallery.find('a')?.metadata.positivePrompt).toBe('old prompt');
+        await reads.end(1, [image('a', { metadata: { positivePrompt: 'synced prompt' } as AIImage['metadata'] })]);
+
+        await waitFor(() => expect(gallery.find('a')?.metadata).toEqual({ positivePrompt: 'synced prompt' }));
+    });
+
+    // Leaving the view cancels its reload. Its images are then still the old ones, also after a change to them.
+    it('reloads a view that was left during its reload when it opens again', async () => {
+        queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 5 * 60 * 1000 } });
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, [image('a')]);
+        await waitFor(() => expect(gallery.find('a')).toBeDefined());
+
+        await reload();
+        await reads.started(2);
+        act(() => updateLoadedImage('a', (current) => ({ ...current, isMissing: true })));
+        gallery.close();
+
+        const reopened = openGallery();
+        await reads.started(3);
+        await reads.end(2, [image('synced'), image('a')]);
+        await waitFor(() => expect(reopened.find('synced')).toBeDefined());
+    });
+
+    it('stops reading the pages of a view that was left', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, fullPage('a'));
+        await act(async () => void gallery.result.current.fetchNextPage());
+        await reads.end(1, [image('b0')]);
+        await waitFor(() => expect(gallery.find('b0')).toBeDefined());
+
+        await reload();
+        await reads.started(3);
+        gallery.close();
+        await reads.end(2, fullPage('a'));
+
+        await reads.started(3);
+    });
+
+    it('does not load more after every image of the last page was removed', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        const page = fullPage('a');
+        await reads.end(0, page);
+        await waitFor(() => expect(gallery.result.current.hasNextPage).toBe(true));
+
+        act(() => removeLoadedImages(page.map(({ id }) => id)));
+
+        await waitFor(() => expect(gallery.shown()).toEqual([]));
+        expect(gallery.result.current.hasNextPage).toBe(false);
+    });
+
+    it('leaves out an image removed during the load, and can still load more', async () => {
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.started(1);
+
+        removeLoadedImages(['a0']);
+        await reads.end(0, fullPage('a'));
+
+        await waitFor(() => expect(gallery.shown()).toHaveLength(PAGE_SIZE - 1));
+        expect(gallery.find('a0')).toBeUndefined();
+        // One image short of a page does not mean the library ends here.
+        expect(gallery.result.current.hasNextPage).toBe(true);
+    });
+
+    it('moves an image pinned during a collection load to the pinned ones', async () => {
+        const reads = heldReads();
+        const gallery = openGallery('collection-1');
+        await reads.started(1);
+
+        updateLoadedImage('c', (current) => ({ ...current, isPinned: true }));
+        await reads.end(0, [image('a', { isPinned: true }), image('b'), image('c')]);
+
+        await waitFor(() => expect(gallery.shown().map(({ id }) => id)).toEqual(['a', 'c', 'b']));
+    });
+
+    it('takes the database value once a change was saved before the load started', async () => {
+        const write = beginImageFieldWrite('isFavorite', [{ id: 'a', previous: false, next: true }]);
+        write.settle();
+        const reads = heldReads();
+        const gallery = openGallery();
+        await reads.end(0, [image('a', { isFavorite: false })]);
+
+        await waitFor(() => expect(gallery.find('a')?.isFavorite).toBe(false));
+    });
+});

@@ -1666,6 +1666,8 @@ describe('Library Integration (Provider Stack)', () => {
 
             // The catch-up and its dock entry are done while the repair still waits for its claim.
             expect(outcome).toEqual({ status: 'completed' });
+            // The open Maintenance list reloads with the gallery.
+            expect(useLibraryStore.getState().libraryContentVersion).toBeGreaterThan(0);
             expect(messages).not.toContain('Updating startup filters...');
             expect(mocks.beginActiveInvokeScopeCacheBuild).toHaveBeenCalled();
             expect(mocks.commitActiveInvokeScopeCache).not.toHaveBeenCalled();
@@ -1758,6 +1760,27 @@ describe('Library Integration (Provider Stack)', () => {
             settings: { invokeDbSnapshot: InvokeDbSnapshotState };
         };
         expect(snapshotUpdater(await mocks.appRepository.load()).settings.invokeDbSnapshot.lastSyncedAt).toBe(0);
+    });
+
+    it('reloads the open Maintenance list with the gallery when a manual sync fails after its import', async () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let hook: ReturnType<typeof useLibraryContext> | undefined;
+        renderStack((h) => (hook = h));
+        await waitFor(() => expect(hook?.isLoaded).toBe(true));
+        await act(async () => {
+            hook?.setSettings({ invokeAiPath: 'D:/AmbitFixtures/InvokeAI/databases', lastSyncedAt: 100, importOrphans: false });
+        });
+        mocks.syncImages.mockResolvedValueOnce({ ...createNoopInvokeSyncResult(), imported: 2, maxTimestamp: 200 });
+        mocks.rebuildFacetCache.mockRejectedValueOnce(new Error('disk is busy'));
+        const contentVersion = useLibraryStore.getState().libraryContentVersion;
+
+        await act(async () => {
+            await hook?.startInvokeSync({ mode: 'manual', afterTimestamp: 0 });
+        });
+
+        expect(consoleError).toHaveBeenCalledWith('[Sync] Failed to rebuild facet cache after sync', expect.any(Error));
+        expect(useLibraryStore.getState().libraryContentVersion).toBeGreaterThan(contentVersion);
+        consoleError.mockRestore();
     });
 
     it('honors explicit orphan recovery for manual Invoke sync', async () => {
@@ -1968,6 +1991,7 @@ describe('Library Integration (Provider Stack)', () => {
                 expect(libraryHook?.isLibraryReady).toBe(true);
             }
             const revision = useLibraryStore.getState().facetCacheVersion;
+            const contentVersion = useLibraryStore.getState().libraryContentVersion;
             const page = createDeferred<[]>();
             const counts = createDeferred<typeof emptyCounts>();
             mocks.searchImages.mockReturnValueOnce(delayedPage ? page.promise : Promise.resolve([]));
@@ -1998,6 +2022,10 @@ describe('Library Integration (Provider Stack)', () => {
             });
             // Neither a facet rebuild nor optional work should be needed before the new page.
             expect(useLibraryStore.getState().facetCacheVersion).toBe(revision);
+            if (source === 'invoke' || source === 'generic') {
+                // The open Maintenance list reloads too.
+                expect(useLibraryStore.getState().libraryContentVersion).toBeGreaterThan(contentVersion);
+            }
             if (delayedPage) {
                 await waitFor(() => expect(libraryHook?.scopeResultCount).toBeUndefined());
                 expect(mocks.countLibraryScopes).not.toHaveBeenCalled();

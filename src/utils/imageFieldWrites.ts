@@ -1,4 +1,5 @@
 import type { AIImage, ImageMetadata } from '../types';
+import { changeImages, recordForRunningReads, type ListChange } from './runningReads';
 
 /** The metadata fields a user can edit in the viewer. */
 export type MetadataEditField = 'positivePrompt' | 'negativePrompt' | 'overrideModel' | 'tool' | 'generationMode';
@@ -37,19 +38,25 @@ interface PendingValue {
 
 // Every unsettled write per image field, in the order they were issued; the database applies
 // them in that order, so the latest one that does not fail is what it ends up holding.
-const chains = new Map<string, { base: ImageWriteValues[ImageWriteField]; writes: PendingValue[] }>();
+const chains = new Map<string, { field: ImageWriteField; id: string; base: ImageWriteValues[ImageWriteField]; writes: PendingValue[] }>();
 const chainKey = (field: ImageWriteField, id: string) => `${field}:${id}`;
 
 export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, changes: readonly ImageFieldChange<F>[]): ImageFieldWrite<F> => {
     const entries = new Map<string, PendingValue>();
     for (const { id, previous, next } of changes) {
         const key = chainKey(field, id);
-        const chain = chains.get(key) ?? { base: previous, writes: [] };
+        const chain = chains.get(key) ?? { field, id, base: previous, writes: [] };
         const entry: PendingValue = { value: next, status: 'pending' };
         chain.writes.push(entry);
         chains.set(key, chain);
         entries.set(id, entry);
     }
+    recordForRunningReads((images) =>
+        changeImages(images, (image) => {
+            const entry = entries.get(image.id);
+            return entry ? applyWrite(image, field, entry) : image;
+        })
+    );
 
     let settled = false;
     return {
@@ -79,6 +86,53 @@ export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, change
             return reverts;
         },
     };
+};
+
+// An undefined value removes its key: the viewers let a key on the gallery row, even an undefined one,
+// hide the value in the full record.
+const patchKeys = <T extends object>(target: T | undefined, patch: Partial<T>): T => {
+    const patched = { ...target, ...patch } as T;
+    for (const key of Object.keys(patch) as (keyof T)[]) {
+        if (patch[key] === undefined) Reflect.deleteProperty(patched, key);
+    }
+    return patched;
+};
+
+/** The image with one metadata edit set, or put back. */
+export const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AIImage => {
+    const metadata = patchKeys(image.metadata, value.metadata);
+    if (Object.keys(value.fieldSources).length > 0) {
+        metadata.fieldSources = patchKeys(metadata.fieldSources, value.fieldSources);
+        if (Object.keys(metadata.fieldSources).length === 0) delete metadata.fieldSources;
+    }
+    return { ...image, metadata };
+};
+
+const isMetadataEditValue = (value: ImageWriteValues[ImageWriteField]): value is MetadataEditValue =>
+    typeof value === 'object' && value !== null && 'fieldSources' in value && 'metadata' in value;
+
+/** The image as the database has it once this write lands. A write that failed by now changes nothing. */
+const applyWrite = (image: AIImage, field: ImageWriteField, { value, status }: PendingValue): AIImage => {
+    if (status === 'failed') return image;
+    if (isMetadataEditValue(value)) return applyMetadataEdit(image, value);
+    // The database keeps the original it already has.
+    if (field === 'originalMetadata' && image.originalMetadata) return image;
+    return { ...image, [field]: value };
+};
+
+/**
+ * Every write that is unsettled now, as a change to a list. A database read that starts now may still
+ * miss them. Whether a write failed is looked up when the change is made.
+ */
+export const pendingImageFieldChange = (): ListChange => {
+    const pending = new Map<string, { field: ImageWriteField; write: PendingValue }[]>();
+    chains.forEach(({ field, id, writes }) => {
+        pending.set(id, [...(pending.get(id) ?? []), ...writes.map((write) => ({ field, write }))]);
+    });
+    return (images) =>
+        changeImages(images, (image) =>
+            (pending.get(image.id) ?? []).reduce((current, { field, write }) => applyWrite(current, field, write), image)
+        );
 };
 
 /** For tests only: the number of image fields with an unsettled write. */
