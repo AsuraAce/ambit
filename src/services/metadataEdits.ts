@@ -1,5 +1,5 @@
 import type { AIImage, ImageMetadata, VideoMetadataField } from '../types';
-import { beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
+import { applyMetadataEdit, beginImageFieldWrite, type MetadataEditField, type MetadataEditValue } from '../utils/imageFieldWrites';
 import { updateLoadedImage } from '../utils/loadedImages';
 import { getImagesByIds, revertImageMetadata, updateImageMetadataFields } from './db/imageRepo';
 
@@ -23,25 +23,6 @@ interface MetadataWrites {
     /** A revert landed and the image has not been read back since. */
     reverted: boolean;
 }
-
-// An undefined value removes its key: the viewers let a key on the gallery row, even an undefined one,
-// hide the value in the full record.
-const patchKeys = <T extends object>(target: T | undefined, patch: Partial<T>): T => {
-    const patched = { ...target, ...patch } as T;
-    for (const key of Object.keys(patch) as (keyof T)[]) {
-        if (patch[key] === undefined) Reflect.deleteProperty(patched, key);
-    }
-    return patched;
-};
-
-const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AIImage => {
-    const metadata = patchKeys(image.metadata, value.metadata);
-    if (Object.keys(value.fieldSources).length > 0) {
-        metadata.fieldSources = patchKeys(metadata.fieldSources, value.fieldSources);
-        if (Object.keys(metadata.fieldSources).length === 0) delete metadata.fieldSources;
-    }
-    return { ...image, metadata };
-};
 
 const metadataWrites = new Map<string, MetadataWrites>();
 

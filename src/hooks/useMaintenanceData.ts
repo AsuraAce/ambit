@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { AIImage } from '../types';
 import { useLibraryContext } from './useLibraryContext';
 import { useLibraryStore } from '../stores/libraryStore';
+import { readImagesWithChanges } from '../utils/loadedImages';
 import * as db from '../services/db/maintenanceRepo';
 import type { FileHashBackfillResult } from '../bindings';
 
@@ -29,10 +30,12 @@ const FAILED_DUPLICATE_SCAN_RESULT: FileHashBackfillResult = {
     wasCancelled: false,
 };
 
-export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 'global' | 'filtered') => {
+/** `isReloadPaused` holds back the reload after a sync while the user works on an image of the list. */
+export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 'global' | 'filtered', isReloadPaused = false) => {
     const { activeSqlWhere, activeSqlParams } = useLibraryContext();
     const isScanningDuplicates = useLibraryStore((s) => s.isScanningDuplicates);
     const lastDuplicateScanResult = useLibraryStore((s) => s.lastDuplicateScanResult);
+    const libraryContentVersion = useLibraryStore((s) => s.libraryContentVersion);
 
     const [initializedTabs, setInitializedTabs] = useState<Set<string>>(new Set());
     const [loadingTabs, setLoadingTabs] = useState<Set<MaintenanceTab>>(new Set());
@@ -43,6 +46,8 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
     const latestRequestIdsRef = useRef<Map<MaintenanceTab, number>>(new Map());
     const inFlightRequestsRef = useRef<Map<MaintenanceTab, InFlightMaintenanceRequest>>(new Map());
     const lastRequestOptionsRef = useRef<Map<MaintenanceTab, MaintenanceRefreshOptions>>(new Map());
+    // The library content each tab was last read at.
+    const requestedVersionsRef = useRef<Map<MaintenanceTab, number>>(new Map());
 
     const [localDeletedImages, setLocalDeletedImages] = useState<AIImage[]>([]);
     const [localUntaggedImages, setLocalUntaggedImages] = useState<AIImage[]>([]);
@@ -58,8 +63,10 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
             const scope = options.scope ?? 'global';
             const where = scope === 'filtered' ? activeSqlWhere : '';
             const params = scope === 'filtered' ? [...activeSqlParams] : [];
+            const contentVersion = useLibraryStore.getState().libraryContentVersion;
             const signature = JSON.stringify([
                 tab,
+                contentVersion,
                 scope,
                 where,
                 params,
@@ -80,6 +87,7 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
             nextRequestIdRef.current = requestId;
             latestRequestIdsRef.current.set(tab, requestId);
             lastRequestOptionsRef.current.set(tab, { ...options, scope });
+            requestedVersionsRef.current.set(tab, contentVersion);
 
             setLoadingTabs((prev) => {
                 const next = new Set(prev);
@@ -103,16 +111,16 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
                         const data = await db.getDeletedImages();
                         if (isCurrentRequest()) setLocalDeletedImages(data);
                     } else if (tab === 'missing') {
-                        const data = await db.getMissingImages();
+                        const data = await readImagesWithChanges(() => db.getMissingImages());
                         if (isCurrentRequest()) setLocalMissingImages(data);
                     } else if (tab === 'untagged') {
-                        const data = await db.getUntaggedImages(where, params);
+                        const data = await readImagesWithChanges(() => db.getUntaggedImages(where, params));
                         if (isCurrentRequest()) setLocalUntaggedImages(data);
                     } else if (tab === 'thumbnails') {
                         // Fetch count first (fast), then limited preview
                         const [count, data] = await Promise.all([
                             db.getUnoptimizedImagesCount(where, params, options.includeUpgradeable),
-                            db.getUnoptimizedImages(where, params, options.includeUpgradeable),
+                            readImagesWithChanges(() => db.getUnoptimizedImages(where, params, options.includeUpgradeable)),
                         ]);
                         if (isCurrentRequest()) {
                             setUnoptimizedTotalCount(count);
@@ -136,7 +144,7 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
                             }
                         }
 
-                        const data = await db.getDuplicateCandidates();
+                        const data = await readImagesWithChanges(() => db.getDuplicateCandidates());
                         if (isCurrentRequest()) {
                             setLocalDuplicateCandidates(data);
                             setSuccessfulTabs((prev) => new Set(prev).add(tab));
@@ -148,7 +156,7 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
                                 .backfillImageFileHashes()
                                 .then(async (result) => {
                                     store.setLastDuplicateScanResult(result);
-                                    const refreshed = await db.getDuplicateCandidates();
+                                    const refreshed = await readImagesWithChanges(() => db.getDuplicateCandidates());
                                     setLocalDuplicateCandidates(refreshed);
                                     setSuccessfulTabs((prev) => new Set(prev).add(tab));
                                     setLoadErrorTabs((prev) => {
@@ -170,7 +178,7 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
 
                         return;
                     } else {
-                        const data = await db.getIntermediateImages(where, params);
+                        const data = await readImagesWithChanges(() => db.getIntermediateImages(where, params));
                         if (isCurrentRequest()) setLocalIntermediateImages(data);
                     }
 
@@ -242,10 +250,19 @@ export const useMaintenanceData = (activeTab: MaintenanceTab, _thumbnailsScope: 
         }
     }, [activeTab, initializedTabs, isScanningDuplicates, lastDuplicateScanResult, refreshData]);
 
+    // A sync reloads the gallery; a list left as it was would decide edits and toggles from older values
+    // (#711). A tab that is not open reloads when the user returns to it.
+    const hasLoadedActiveTab = successfulTabs.has(activeTab);
+    useEffect(() => {
+        if (isReloadPaused || !hasLoadedActiveTab) return;
+        if (requestedVersionsRef.current.get(activeTab) === libraryContentVersion) return;
+        void refreshData(activeTab, false, { ...lastRequestOptionsRef.current.get(activeTab), runHashBackfill: false });
+    }, [activeTab, hasLoadedActiveTab, isReloadPaused, libraryContentVersion, refreshData]);
+
     return {
         isLoading,
         hasActiveLoadError: loadErrorTabs.has(activeTab),
-        hasLoadedActiveTab: successfulTabs.has(activeTab),
+        hasLoadedActiveTab,
         retryActiveTab,
         initializedTabs, // Export this so the UI knows if a tab has been scanned
         localDeletedImages,

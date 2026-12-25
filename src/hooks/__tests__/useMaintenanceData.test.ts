@@ -2,6 +2,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useMaintenanceData, type MaintenanceTab } from '../useMaintenanceData';
 import { useLibraryStore } from '../../stores/libraryStore';
+import { updateLoadedImage } from '../../utils/loadedImages';
 
 // --- Mocks ---
 const mockGetDeletedImages = vi.fn().mockResolvedValue([]);
@@ -379,6 +380,103 @@ describe('useMaintenanceData', () => {
         expect(result.current.hasLoadedActiveTab).toBe(true);
         expect(result.current.hasActiveLoadError).toBe(true);
         error.mockRestore();
+    });
+
+    it('keeps an edit made while a list loads', async () => {
+        // The read may have started before the edit reached the database (#679).
+        const read = deferred<{ id: string; notes: string }[]>();
+        mockGetUntaggedImages.mockReturnValueOnce(read.promise);
+        const { result } = renderHook(() => useMaintenanceData('untagged', 'global'));
+
+        let refreshed!: Promise<void>;
+        act(() => {
+            refreshed = result.current.refreshData('untagged');
+        });
+        await waitFor(() => expect(mockGetUntaggedImages).toHaveBeenCalled());
+        updateLoadedImage('a', (image) => ({ ...image, notes: 'edited' }));
+        await act(async () => {
+            read.resolve([
+                { id: 'a', notes: 'old' },
+                { id: 'b', notes: 'old' },
+            ]);
+            await refreshed;
+        });
+
+        expect(result.current.localUntaggedImages.map(({ notes }) => notes)).toEqual(['edited', 'old']);
+    });
+
+    describe('after a sync', () => {
+        const syncEnds = () => act(async () => useLibraryStore.getState().incrementLibraryContentVersion());
+
+        // Older rows decide what a failed save puts back and which way a toggle goes (#711).
+        it('reloads the open list with its scope, without the loader', async () => {
+            const { result } = renderHook(() => useMaintenanceData('untagged', 'global'));
+            await act(() => result.current.refreshData('untagged', true, { scope: 'filtered' }));
+            const read = deferred<{ id: string }[]>();
+            mockGetUntaggedImages.mockReturnValueOnce(read.promise);
+
+            await syncEnds();
+
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(2);
+            expect(mockGetUntaggedImages).toHaveBeenLastCalledWith('WHERE x=1', [1]);
+            expect(result.current.isLoading).toBe(false);
+            await act(async () => read.resolve([{ id: 'synced' }]));
+            expect(result.current.localUntaggedImages.map(({ id }) => id)).toEqual(['synced']);
+        });
+
+        it('replaces a read that started before the sync ended', async () => {
+            const { result } = renderHook(() => useMaintenanceData('untagged', 'global'));
+            await act(() => result.current.refreshData('untagged'));
+            const older = deferred<{ id: string }[]>();
+            mockGetUntaggedImages.mockReturnValueOnce(older.promise).mockResolvedValueOnce([{ id: 'after' }]);
+            act(() => void result.current.refreshData('untagged', false));
+
+            await syncEnds();
+            await act(async () => older.resolve([{ id: 'before' }]));
+
+            expect(result.current.localUntaggedImages.map(({ id }) => id)).toEqual(['after']);
+        });
+
+        it('waits while the user works on an image of the list', async () => {
+            const { result, rerender } = renderHook(({ paused }) => useMaintenanceData('untagged', 'global', paused), {
+                initialProps: { paused: true },
+            });
+            await act(() => result.current.refreshData('untagged'));
+
+            await syncEnds();
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(1);
+
+            await act(async () => rerender({ paused: false }));
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(2);
+        });
+
+        it('reloads another tab only when the user returns to it, and never scans by itself', async () => {
+            const { result, rerender } = renderHook(({ tab }) => useMaintenanceData(tab, 'global'), {
+                initialProps: { tab: 'untagged' as MaintenanceTab },
+            });
+            await act(() => result.current.refreshData('untagged'));
+            await act(async () => rerender({ tab: 'intermediates' }));
+
+            await syncEnds();
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(1);
+            // Never opened before, so it still waits for the user to start it.
+            expect(mockGetIntermediateImages).not.toHaveBeenCalled();
+
+            await act(async () => rerender({ tab: 'untagged' }));
+            expect(mockGetUntaggedImages).toHaveBeenCalledTimes(2);
+        });
+
+        it('reloads duplicates without hashing files again', async () => {
+            const { result } = renderHook(() => useMaintenanceData('duplicates', 'global'));
+            await act(() => result.current.refreshData('duplicates', false, { runHashBackfill: true }));
+            expect(mockBackfillImageFileHashes).toHaveBeenCalledTimes(1);
+            const reads = mockGetDuplicateCandidates.mock.calls.length;
+
+            await syncEnds();
+
+            expect(mockGetDuplicateCandidates).toHaveBeenCalledTimes(reads + 1);
+            expect(mockBackfillImageFileHashes).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('hydrates duplicates from an existing persisted scan result', async () => {

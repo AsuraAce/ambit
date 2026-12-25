@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { AIImage } from '../types';
+import { pendingImageFieldChange } from './imageFieldWrites';
 import { removeImagesFromQueryCaches, updateImagesQueryCaches } from './imageQueryCache';
 
 type ImageChange = (image: AIImage) => AIImage;
@@ -46,6 +47,37 @@ export const useLoadedImages = (view: LoadedImageView, holder: LoadedImageHolder
     );
 };
 
+/** A change to a list; returns the same list when it changes nothing. */
+type ListChange = (images: AIImage[]) => AIImage[];
+
+// What changed since each running read started. The read may have missed it in the database, and its
+// result replaces the copies the change was made to (#679).
+const runningReads = new Set<ListChange[]>();
+
+const recordForRunningReads = (change: ListChange): void => {
+    runningReads.forEach((changes) => changes.push(change));
+};
+
+/**
+ * Reads images from the database for an open view. `applyTo` puts the changes made on screen while the
+ * read ran, and those still being saved when it started, on the images it returned.
+ */
+export const readWithChanges = async <T>(read: () => Promise<T>, applyTo: (result: T, change: ListChange) => T): Promise<T> => {
+    const pendingChange = pendingImageFieldChange();
+    const changes: ListChange[] = [(images) => changeImages(images, pendingChange)];
+    runningReads.add(changes);
+    try {
+        const result = await read();
+        return applyTo(result, (images) => changes.reduce((current, change) => change(current), images));
+    } finally {
+        runningReads.delete(changes);
+    }
+};
+
+/** `readWithChanges` for a read that returns one list. */
+export const readImagesWithChanges = (read: () => Promise<AIImage[]>): Promise<AIImage[]> =>
+    readWithChanges(read, (images, change) => change(images));
+
 /** The image as an open view shows it, or undefined when no view holds it. */
 export const findLoadedImage = (id: string): AIImage | undefined => {
     for (const view of VIEWS) {
@@ -61,6 +93,7 @@ export const findLoadedImage = (id: string): AIImage | undefined => {
  */
 export const updateLoadedImages = (change: ImageChange): void => {
     holders.forEach((holder) => holder.update(change));
+    recordForRunningReads((images) => changeImages(images, change));
 };
 
 /** `updateLoadedImages` for one image. */
@@ -71,7 +104,9 @@ export const updateLoadedImage = (id: string, change: ImageChange): void => {
 /** Takes images that left the library out of every open view. */
 export const removeLoadedImages = (ids: Iterable<string>): void => {
     const removedIds = new Set(ids);
-    if (removedIds.size > 0) holders.forEach((holder) => holder.remove(removedIds));
+    if (removedIds.size === 0) return;
+    holders.forEach((holder) => holder.remove(removedIds));
+    recordForRunningReads((images) => withoutImages(images, removedIds));
 };
 
 /** Applies `change` to a list; returns the same list when no image in it changed. */

@@ -2513,6 +2513,7 @@ export const SyncProvider: React.FC<{
                         const invalidateStartedAt = liveWatchNow();
                         // Exclude pre-update count responses even when no facets changed.
                         useLibraryStore.getState().incrementScopeCountsVersion();
+                        useLibraryStore.getState().incrementLibraryContentVersion();
                         const invalidatePromise = queryClient.invalidateQueries({ queryKey: ['images'] });
                         debugLiveWatchPerf('Live image refresh invalidation triggered', {
                             cycleId: livePerfContext?.cycleId,
@@ -2593,6 +2594,7 @@ export const SyncProvider: React.FC<{
                         // collections are current. The filter counts are repaired quietly afterwards
                         // (#426); a failed repair is logged and leaves the cache dirty for the next start.
                         setFinalizationProgress('Updating gallery...');
+                        useLibraryStore.getState().incrementLibraryContentVersion();
                         await invokeSyncTrace.measure(operationId, 'gallery', () =>
                             queryClient.invalidateQueries({ queryKey: ['images'] })
                         );
@@ -3026,6 +3028,7 @@ export const SyncProvider: React.FC<{
                             const invalidateStartedAt = liveWatchNow();
                             // Exclude pre-update count responses even when no facets changed.
                             useLibraryStore.getState().incrementScopeCountsVersion();
+                            useLibraryStore.getState().incrementLibraryContentVersion();
                             const invalidatePromise = queryClient.invalidateQueries({ queryKey: ['images'] });
                             debugLiveWatchPerf('Generic live image refresh invalidation triggered', {
                                 cycleId: cyclePerfContext?.cycleId,

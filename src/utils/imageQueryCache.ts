@@ -39,7 +39,7 @@ const pageImagesChanged = (pages: ImagesPage[], nextPages: ImagesPage[]): boolea
             page.images.some((image, imageIndex) => image !== nextPages[pageIndex]?.images[imageIndex])
     );
 
-const repartitionImages = (images: readonly AIImage[], pages: ImagesPage[]): ImagesPage[] => {
+const repartitionImages = <Page extends ImagesPage>(images: readonly AIImage[], pages: Page[]): Page[] => {
     let offset = 0;
     return pages.map((page) => {
         const pageLength = page.images.length;
@@ -47,6 +47,13 @@ const repartitionImages = (images: readonly AIImage[], pages: ImagesPage[]): Ima
         offset += pageLength;
         return { ...page, images: nextImages };
     });
+};
+
+/** The pages with every pinned image before the others, each group in the order it had. */
+export const withPinnedFirst = <Page extends ImagesPage>(pages: Page[]): Page[] => {
+    const images = pages.flatMap((page) => page.images);
+    const ordered = [...images.filter((image) => image.isPinned), ...images.filter((image) => !image.isPinned)];
+    return hasSameImageOrder(images, ordered) ? pages : repartitionImages(ordered, pages);
 };
 
 const queryKeysMatch = (left: QueryKey, right: QueryKey): boolean => left === right || JSON.stringify(left) === JSON.stringify(right);

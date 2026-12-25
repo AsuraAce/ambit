@@ -1341,6 +1341,49 @@ describe('MaintenanceView', () => {
         await waitFor(() => expect(onRemoveFromLibrary).toHaveBeenCalledWith(['kept']));
     });
 
+    it('drops images a reload no longer lists from the selection', async () => {
+        maintenanceDataMock.localMissingImages = [createImage({ id: 'gone' }), createImage({ id: 'kept' })];
+        const onRemoveFromLibrary = vi.fn().mockResolvedValue(undefined);
+        renderView({ onRemoveFromLibrary });
+        fireEvent.click(screen.getByText('Select All Missing'));
+
+        maintenanceDataMock.localMissingImages = [createImage({ id: 'kept' }), createImage({ id: 'new' })];
+        act(() => useLibraryStore.getState().incrementLibraryContentVersion());
+        fireEvent.click(screen.getByText('Delete Missing'));
+
+        await waitFor(() => expect(onRemoveFromLibrary).toHaveBeenCalledWith(['kept']));
+    });
+
+    // The scan does not mark files missing in the database, so reloading Missing would not return them.
+    it('reads scanned missing images again after a sync, once the viewer is closed', async () => {
+        imageRepoMock.getImagesByIds.mockResolvedValue([createImage({ id: 'missing-scan', notes: 'old' })]);
+        renderView();
+        fireEvent.click(await screen.findByText('Scan Missing'));
+        fireEvent.click(await screen.findByText('Open Missing Viewer'));
+        imageRepoMock.getImagesByIds.mockClear();
+        imageRepoMock.getImagesByIds.mockResolvedValue([createImage({ id: 'missing-scan', notes: 'synced' })]);
+
+        await act(async () => useLibraryStore.getState().incrementLibraryContentVersion());
+        expect(imageRepoMock.getImagesByIds).not.toHaveBeenCalled();
+        expect(findLoadedImage('missing-scan')?.notes).toBe('old');
+
+        fireEvent.click(screen.getByText('Close Viewer'));
+        await waitFor(() => expect(findLoadedImage('missing-scan')?.notes).toBe('synced'));
+        expect(imageRepoMock.getImagesByIds).toHaveBeenCalledExactlyOnceWith(['missing-scan']);
+    });
+
+    it('takes an image from the open tab, not from an older list of another tab', () => {
+        maintenanceDataMock.initializedTabs.add('untagged');
+        maintenanceDataMock.localMissingImages = [createImage({ notes: 'older' })];
+        maintenanceDataMock.localUntaggedImages = [createImage({ notes: 'current' })];
+        renderView();
+        expect(findLoadedImage('image-1')?.notes).toBe('older');
+
+        fireEvent.click(screen.getByText('Tab untagged'));
+
+        expect(findLoadedImage('image-1')?.notes).toBe('current');
+    });
+
     // useAppActions changes the listed copy; its tests cover what a new kind changes.
     it('passes image kind changes from the maintenance viewer on', () => {
         maintenanceDataMock.localMissingImages = [createImage({ id: 'photo-missing' })];

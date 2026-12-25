@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, type InfiniteData, type Query, type QueryPersister } from '@tanstack/react-query';
 import { measureStartupPhase } from '../utils/startupDiagnostics';
-import { FilterState, SortOption, AppSettings, Collection, PaginationCursor } from '../types';
+import { AIImage, FilterState, SortOption, AppSettings, Collection, PaginationCursor } from '../types';
 import { searchImages, countImages, countGlobalImages } from '../services/db/searchRepo';
 import { buildSqlWhereClause } from '../utils/sqlHelpers';
 import { isBrowserMockMode } from '../services/runtime';
@@ -10,7 +10,8 @@ import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
 import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
-import { getImageCountsQueryKey } from '../utils/imageQueryCache';
+import { getImageCountsQueryKey, withPinnedFirst } from '../utils/imageQueryCache';
+import { readWithChanges } from '../utils/loadedImages';
 
 interface UseImagesQueryProps {
     filters: FilterState;
@@ -49,6 +50,34 @@ const isSameView = (previousKey: readonly unknown[] | undefined, currentKey: Ima
 
 const canKeepPreviousResult = (previousKey: readonly unknown[] | undefined, currentKey: ImagesQueryKey): boolean =>
     isSameView(previousKey, currentKey) && hasMatchingPrivacyScope(previousKey, currentKey, IMAGES_KEY_PRIVACY_AT);
+
+interface ImagesPage {
+    images: AIImage[];
+    /** The read filled the page, so more images may follow it. */
+    isFull: boolean;
+}
+
+type LoadedPages = InfiniteData<ImagesPage, PaginationCursor | undefined>;
+
+/**
+ * Keeps what the user changes while pages load (#679). `persister` is the one option that wraps a whole
+ * load: a refresh reads every loaded page in turn, and a change can come after its page was read. The
+ * types describe a single page, but an infinite query passes and expects all of them.
+ */
+const keepChangesWhileLoading = (prioritizePinned: boolean) =>
+    (async (load: (context: unknown) => Promise<LoadedPages>, context: unknown, query: Query) => {
+        const loaded = await readWithChanges(
+            () => load(context),
+            (result, change) => ({ ...result, pages: result.pages.map((page) => ({ ...page, images: change(page.images) })) })
+        );
+        const shownPages = (query.state.data as LoadedPages | undefined)?.pages;
+        if (query.state.fetchMeta?.fetchMore && shownPages) {
+            // Loading more returns the earlier pages as they were when it started: keep the current ones.
+            return { ...loaded, pages: [...shownPages, ...loaded.pages.slice(shownPages.length)] };
+        }
+        // A pin changed meanwhile moves its image, as it does when nothing is loading.
+        return prioritizePinned ? { ...loaded, pages: withPinnedFirst(loaded.pages) } : loaded;
+    }) as unknown as QueryPersister<ImagesPage, ImagesQueryKey, PaginationCursor | undefined>;
 
 export const useImagesQuery = ({
     filters,
@@ -91,6 +120,8 @@ export const useImagesQuery = ({
         [effectiveMaskedKeywords, filters, invokeOwnerScopeKey, privacyEnabled, settings.maskingMode, smartFilterHash, sortOption]
     );
 
+    const prioritizePinned = filters.collectionId !== null;
+
     const buildWhere = () => buildSqlWhereClause(filters, privacyEnabled, settings.maskingMode, effectiveMaskedKeywords, allCollections);
 
     const query = useInfiniteQuery({
@@ -99,7 +130,7 @@ export const useImagesQuery = ({
             if (useBrowserMocks) {
                 const cursor = pageParam;
                 const page = searchBrowserMockImages(filters, sortOption, PAGE_SIZE, cursor?.id, { privacyEnabled, settings });
-                return { images: page.images };
+                return { images: page.images, isFull: page.images.length >= PAGE_SIZE };
             }
 
             const { where, params, collectionId, loraName } = buildWhere();
@@ -135,8 +166,6 @@ export const useImagesQuery = ({
                     break;
             }
 
-            const prioritizePinned = filters.collectionId !== null;
-
             // The first page never waits for its counts, which run in their own query below.
             // collectionId/loraName enables INNER JOIN optimization for filtered queries
             if (pageParam === undefined) {
@@ -146,7 +175,7 @@ export const useImagesQuery = ({
                 );
                 const elapsedMs = Math.round(performance.now() - startedAt);
                 console.log(`[Perf] useImagesQuery: initial fetch ${elapsedMs}ms, returned ${images.length} images`);
-                return { images };
+                return { images, isFull: images.length >= PAGE_SIZE };
             } else {
                 const cursor = pageParam;
                 const startedAt = performance.now();
@@ -163,13 +192,15 @@ export const useImagesQuery = ({
                 );
                 const elapsedMs = Math.round(performance.now() - startedAt);
                 console.log(`[Perf] useImagesQuery: load more ${elapsedMs}ms`);
-                return { images };
+                return { images, isFull: images.length >= PAGE_SIZE };
             }
         },
+        persister: keepChangesWhileLoading(prioritizePinned),
         initialPageParam: undefined as PaginationCursor | undefined,
         getNextPageParam: (lastPage) => {
-            if (lastPage.images.length < PAGE_SIZE) return undefined;
-            const lastImage = lastPage.images[lastPage.images.length - 1];
+            // As read, not as shown now: a removal shortens the page, but more images still follow it.
+            const lastImage = lastPage.images.at(-1);
+            if (!lastPage.isFull || !lastImage) return undefined;
 
             // Determine sort value based on current sort
             // This needs access to 'sortOption' which is in closure scope

@@ -570,6 +570,7 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
     const refreshMetadata = useCallback(
         async (scope: MetadataRefreshScope = 'full') => {
+            useLibraryStore.getState().incrementLibraryContentVersion();
             const refreshTasks: Promise<unknown>[] = [queryClient.invalidateQueries({ queryKey: ['images'] })];
 
             if (scope === 'full') {

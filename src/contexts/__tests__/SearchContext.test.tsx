@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
     applyOptimisticPinOrder: vi.fn(),
     incrementFacetCacheVersion: vi.fn(),
     incrementScopeCountsVersion: vi.fn(),
+    incrementLibraryContentVersion: vi.fn(),
     shouldPrefetchResultPages: vi.fn(),
     refreshSmartCounts: vi.fn(),
     invalidateRetainedThumbnails: vi.fn(),
@@ -110,6 +111,7 @@ vi.mock('../../stores/libraryStore', () => ({
             getState: () => ({
                 incrementFacetCacheVersion: mocks.incrementFacetCacheVersion,
                 incrementScopeCountsVersion: mocks.incrementScopeCountsVersion,
+                incrementLibraryContentVersion: mocks.incrementLibraryContentVersion,
             }),
         }
     ),
@@ -1118,8 +1120,11 @@ describe('SearchProvider', () => {
 
         await act(() => latest.fetchData(true));
         await act(() => latest.fetchData(false, true));
+        expect(mocks.incrementLibraryContentVersion).not.toHaveBeenCalled();
         await act(() => latest.refreshMetadata('images-only'));
         await act(() => latest.refreshMetadata());
+        // Each tells the open Maintenance list to reload too.
+        expect(mocks.incrementLibraryContentVersion).toHaveBeenCalledTimes(2);
         act(() => latest.clearAllFilters());
         await act(() => latest.loadMoreImages());
 

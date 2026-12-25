@@ -37,14 +37,17 @@ interface PendingValue {
 
 // Every unsettled write per image field, in the order they were issued; the database applies
 // them in that order, so the latest one that does not fail is what it ends up holding.
-const chains = new Map<string, { base: ImageWriteValues[ImageWriteField]; writes: PendingValue[] }>();
+const chains = new Map<
+    string,
+    { field: ImageWriteField; id: string; base: ImageWriteValues[ImageWriteField]; writes: PendingValue[] }
+>();
 const chainKey = (field: ImageWriteField, id: string) => `${field}:${id}`;
 
 export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, changes: readonly ImageFieldChange<F>[]): ImageFieldWrite<F> => {
     const entries = new Map<string, PendingValue>();
     for (const { id, previous, next } of changes) {
         const key = chainKey(field, id);
-        const chain = chains.get(key) ?? { base: previous, writes: [] };
+        const chain = chains.get(key) ?? { field, id, base: previous, writes: [] };
         const entry: PendingValue = { value: next, status: 'pending' };
         chain.writes.push(entry);
         chains.set(key, chain);
@@ -79,6 +82,46 @@ export const beginImageFieldWrite = <F extends ImageWriteField>(field: F, change
             return reverts;
         },
     };
+};
+
+// An undefined value removes its key: the viewers let a key on the gallery row, even an undefined one,
+// hide the value in the full record.
+const patchKeys = <T extends object>(target: T | undefined, patch: Partial<T>): T => {
+    const patched = { ...target, ...patch } as T;
+    for (const key of Object.keys(patch) as (keyof T)[]) {
+        if (patch[key] === undefined) Reflect.deleteProperty(patched, key);
+    }
+    return patched;
+};
+
+/** The image with one metadata edit set, or put back. */
+export const applyMetadataEdit = (image: AIImage, value: MetadataEditValue): AIImage => {
+    const metadata = patchKeys(image.metadata, value.metadata);
+    if (Object.keys(value.fieldSources).length > 0) {
+        metadata.fieldSources = patchKeys(metadata.fieldSources, value.fieldSources);
+        if (Object.keys(metadata.fieldSources).length === 0) delete metadata.fieldSources;
+    }
+    return { ...image, metadata };
+};
+
+const isMetadataEditValue = (value: ImageWriteValues[ImageWriteField]): value is MetadataEditValue =>
+    typeof value === 'object' && value !== null && 'fieldSources' in value && 'metadata' in value;
+
+/**
+ * The values of every write that is unsettled now, as a change to an image. A database read that starts
+ * now may still miss them.
+ */
+export const pendingImageFieldChange = (): ((image: AIImage) => AIImage) => {
+    const pending = new Map<string, ((image: AIImage) => AIImage)[]>();
+    chains.forEach(({ field, id, writes }) => {
+        const latest = writes.filter((write) => write.status !== 'failed').at(-1);
+        if (!latest) return;
+        const { value } = latest;
+        const change = (image: AIImage): AIImage =>
+            isMetadataEditValue(value) ? applyMetadataEdit(image, value) : { ...image, [field as keyof AIImage]: value };
+        pending.set(id, [...(pending.get(id) ?? []), change]);
+    });
+    return (image) => (pending.get(image.id) ?? []).reduce((current, change) => change(current), image);
 };
 
 /** For tests only: the number of image fields with an unsettled write. */
