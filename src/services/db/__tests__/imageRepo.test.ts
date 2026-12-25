@@ -719,6 +719,12 @@ describe('imageRepo batch removal', () => {
 
         await getImagesByIds([id], { includeOwnerHidden: true });
         expect((db.select.mock.calls as unknown as [string, unknown[]?][])[1]?.[0]).toContain('FROM images AS images');
+
+        // Read for a whole selection at once, so the large metadata must stay out.
+        await getImagesByIds([id], { light: true });
+        const lightSql = (db.select.mock.calls as unknown as [string, unknown[]?][])[2]?.[0];
+        expect(lightSql).toContain('images.is_favorite, images.is_pinned');
+        expect(lightSql).not.toContain('metadata_json');
     });
 
     it('finds only flat InvokeAI image rows for stale path repair', async () => {

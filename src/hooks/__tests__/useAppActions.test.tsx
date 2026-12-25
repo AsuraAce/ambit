@@ -29,6 +29,7 @@ const mockSetImages = vi.fn();
 const mockToggleImageFavorite = vi.fn();
 const mockToggleImagePin = vi.fn();
 const mockSetImageMasks = vi.fn();
+const mockGetImagesByIds = vi.fn();
 // Each call returns a new value, so writes that share one deadline are easy to tell apart.
 let mockDeadlineCount = 0;
 const mockFlagWriteDeadline = vi.fn(() => (mockDeadlineCount += 1));
@@ -84,6 +85,7 @@ vi.mock('../../services/db/imageRepo', () => ({
         return mockToggleImagePin(id, isPinned);
     },
     setImageMasks: (updates: unknown) => mockSetImageMasks(updates),
+    getImagesByIds: (ids: string[], options?: unknown) => mockGetImagesByIds(ids, options),
     setImageSourceKind: (ids: string[], value: string | null) => mockSetImageSourceKind(ids, value),
     rebuildThumbnailFacetCache: () => mockRebuildThumbnailFacetCache(),
     markAsDeleted: vi.fn(),
@@ -227,6 +229,7 @@ describe('useAppActions', () => {
         mockToggleImageFavorite.mockResolvedValue(undefined);
         mockToggleImagePin.mockResolvedValue(undefined);
         mockSetImageMasks.mockResolvedValue(undefined);
+        mockGetImagesByIds.mockImplementation(async (ids: string[]) => mockStoreImages.filter((image) => ids.includes(image.id)));
         mockSetImageSourceKind.mockResolvedValue(1);
         mockRebuildThumbnailFacetCache.mockResolvedValue(undefined);
         mockBackfillParameterColumns.mockResolvedValue(0);
@@ -736,6 +739,225 @@ describe('useAppActions', () => {
         errorSpy.mockRestore();
     });
 
+    describe('pin order in a collection', () => {
+        const picture = (id: string, timestamp: number, isPinned = false): MockImage => ({
+            id,
+            filename: id,
+            timestamp,
+            isPinned,
+            isFavorite: false,
+        });
+        const sortedByName = { ...props, imagesQueryKey: ['images', { collectionId: 'col1' }, 'name_asc'] as unknown as ImagesQueryKey };
+
+        // The database keeps the chosen sort inside the pinned and the unpinned group, so a pin may
+        // move only its own image (#728).
+        it('keeps a collection sorted by name when an image is pinned and unpinned', async () => {
+            mockStoreImages = [picture('a', 10), picture('b', 40), picture('c', 20), picture('d', 30)];
+            const { result } = renderHook(() => useAppActions(sortedByName));
+
+            await act(async () => result.current.handlePinImage('c', true));
+            expect(shownIds()).toEqual(['c', 'a', 'b', 'd']);
+
+            await act(async () => result.current.handlePinImage('c', false));
+            expect(shownIds()).toEqual(['a', 'b', 'c', 'd']);
+        });
+
+        it('keeps a collection sorted by name when a selection is pinned', async () => {
+            mockStoreImages = [picture('b', 40, true), picture('a', 10), picture('c', 20), picture('d', 30)];
+            const { result } = renderHook(() => useAppActions({ ...sortedByName, selectedIds: new Set(['d', 'a']) }));
+
+            await act(async () => result.current.handleBulkPin());
+
+            expect(shownIds()).toEqual(['a', 'b', 'd', 'c']);
+        });
+
+        // A visible cell keeps the handler of the render that made it while more images load (#720).
+        it('moves a pinned image to the top when the handler is older than the loaded list', async () => {
+            mockStoreImages = [picture('new', 30), picture('old', 20)];
+            const { result } = renderHook(() => useAppActions(props));
+            mockLiveImages = [...mockStoreImages, picture('older', 10)];
+
+            await act(async () => result.current.handlePinImage('old', true));
+
+            expect(shownIds()).toEqual(['old', 'new', 'older']);
+        });
+    });
+
+    // A selection survives a search or filter change, so selected images can be missing from the results (#719).
+    describe('with selected images outside the current results', () => {
+        const outside = { ...mockStoreImages[0], id: 'outside', filename: 'outside.png' } as unknown as AIImage;
+        const earlierSearchKey = ['images', { collectionId: 'col1', searchQuery: 'before' }, 'date_desc'];
+        const flags = [
+            ['handleBulkFavorite', 'isFavorite', () => mockToggleImageFavorite, 'Failed to update favorite state'],
+            ['handleBulkPin', 'isPinned', () => mockToggleImagePin, 'Failed to update pinned images'],
+        ] as const;
+        const renderWithSelection = (...selected: string[]) => {
+            const client = new QueryClient();
+            client.setQueryData(earlierSearchKey, { pages: [{ images: [outside] }], pageParams: [undefined] });
+            openGallery(client);
+            const { result } = renderHook(() => useAppActions({ ...props, selectedIds: new Set(selected) }));
+            const cached = () => client.getQueryData<{ pages: { images: AIImage[] }[] }>(earlierSearchKey)?.pages[0].images[0];
+            return { result, cached };
+        };
+        const inDatabase = (ids: string[]) => [...mockStoreImages, outside].filter((image) => ids.includes(image.id));
+        beforeEach(() => {
+            mockGetImagesByIds.mockImplementation(async (ids: string[]) => inDatabase(ids));
+        });
+
+        it.each(flags)('%s sets the flag when no selected image has it', async (handler, field, getWrite) => {
+            const { result, cached } = renderWithSelection('outside');
+
+            await act(async () => result.current[handler]());
+
+            expect(getWrite()).toHaveBeenCalledExactlyOnceWith('outside', true);
+            expect(cached()?.[field]).toBe(true);
+        });
+
+        it.each(flags)('%s sets the flag when only the image outside the results lacks it', async (handler, _field, getWrite) => {
+            const { result } = renderWithSelection('2', 'outside');
+
+            await act(async () => result.current[handler]());
+
+            expect(getWrite().mock.calls).toEqual([
+                ['2', true],
+                ['outside', true],
+            ]);
+        });
+
+        it.each(flags)('%s puts the old value back when the write fails', async (handler, field, getWrite, errorToast) => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            getWrite().mockRejectedValueOnce(new Error('database is locked'));
+            const { result, cached } = renderWithSelection('outside');
+
+            await act(async () => result.current[handler]());
+            await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith(errorToast, 'error'));
+
+            expect(cached()).toEqual({ ...outside, [field]: false });
+            errorSpy.mockRestore();
+        });
+
+        it.each(flags)('%s changes nothing when the images cannot be read', async (handler, _field, getWrite, errorToast) => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            mockGetImagesByIds.mockRejectedValue(new Error('database is locked'));
+            const { result, cached } = renderWithSelection('outside');
+
+            await act(async () => result.current[handler]());
+
+            expect(getWrite()).not.toHaveBeenCalled();
+            expect(cached()).toBe(outside);
+            expect(mockAddToast).toHaveBeenCalledExactlyOnceWith(errorToast, 'error');
+            errorSpy.mockRestore();
+        });
+
+        // The pinned images may belong at the top of the open collection, which cannot show them by itself.
+        it('reloads the gallery after pinning images it does not hold', async () => {
+            const { result } = renderHook(() => ({
+                actions: useAppActions({ ...props, selectedIds: new Set(['1', 'outside']) }),
+                queryClient: useQueryClient(),
+            }));
+            const invalidateQueries = vi.spyOn(result.current.queryClient, 'invalidateQueries');
+
+            await act(async () => result.current.actions.handleBulkPin());
+
+            expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
+        });
+
+        // A reload while the write waits can have put the pin first, so taking back the flag is not enough.
+        it('reloads the gallery when pinning images it does not hold fails', async () => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            mockToggleImagePin.mockRejectedValueOnce(new Error('database is locked'));
+            const { result } = renderHook(() => ({
+                actions: useAppActions({ ...props, selectedIds: new Set(['1', 'outside']) }),
+                queryClient: useQueryClient(),
+            }));
+            const invalidateQueries = vi.spyOn(result.current.queryClient, 'invalidateQueries');
+
+            await act(async () => result.current.actions.handleBulkPin());
+
+            expect(mockAddToast).toHaveBeenCalledWith('Failed to update pinned images', 'error');
+            expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
+            errorSpy.mockRestore();
+        });
+
+        it('reads the selection without the large metadata', async () => {
+            const { result } = renderWithSelection('outside');
+            await act(async () => result.current.handleBulkFavorite());
+            expect(mockGetImagesByIds).toHaveBeenCalledExactlyOnceWith(['outside'], { light: true });
+        });
+
+        describe('while the selection is being read', () => {
+            let finishRead: () => void;
+            beforeEach(() => {
+                // The rows as the database has them when the read starts.
+                mockGetImagesByIds.mockImplementation((ids: string[]) => {
+                    const rows = inDatabase(ids);
+                    return new Promise((resolve) => (finishRead = () => resolve(rows)));
+                });
+            });
+
+            it.each(flags)('%s still changes the images that leave the results', async (handler, _field, getWrite) => {
+                const { result } = renderWithSelection('1', 'outside');
+
+                act(() => result.current[handler]());
+                mockLiveImages = [];
+                await act(async () => finishRead());
+
+                expect(getWrite().mock.calls).toEqual([
+                    ['1', true],
+                    ['outside', true],
+                ]);
+            });
+
+            it('takes a favorite changed meanwhile into account', async () => {
+                mockGetImagesByIds.mockImplementation((ids: string[]) => {
+                    const rows = inDatabase(ids).map((image) => (image.id === 'outside' ? { ...image, isFavorite: true } : image));
+                    return new Promise((resolve) => (finishRead = () => resolve(rows)));
+                });
+                const { result } = renderWithSelection('1', 'outside');
+
+                act(() => result.current.handleBulkFavorite());
+                await act(async () => result.current.handleFavoriteImage('1'));
+                mockToggleImageFavorite.mockClear();
+                await act(async () => finishRead());
+
+                // Every selected image is a favorite by now, so the action removes them all.
+                expect(mockToggleImageFavorite.mock.calls).toEqual([
+                    ['1', false],
+                    ['outside', false],
+                ]);
+            });
+
+            it('reloads the gallery instead of ordering a view opened meanwhile', async () => {
+                mockStoreFilters = { collectionId: null };
+                const { result } = renderHook(() => ({
+                    actions: useAppActions({ ...props, selectedIds: new Set(['outside']) }),
+                    queryClient: useQueryClient(),
+                }));
+                const invalidateQueries = vi.spyOn(result.current.queryClient, 'invalidateQueries');
+
+                act(() => result.current.actions.handleBulkPin());
+                mockLiveImages = [mockStoreImages[0], outside];
+                await act(async () => finishRead());
+
+                expect(mockToggleImagePin).toHaveBeenCalledExactlyOnceWith('outside', true);
+                expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['images'] });
+            });
+
+            it.each(flags)('%s changes nothing once an owner switch started', async (handler, _field, getWrite) => {
+                const { result, cached } = renderWithSelection('outside');
+
+                act(() => result.current[handler]());
+                act(startOwnerSwitchForTest);
+                await act(async () => finishRead());
+                act(endOwnerSwitchForTest);
+
+                expect(getWrite()).not.toHaveBeenCalled();
+                expect(cached()).toBe(outside);
+                expect(mockAddToast).toHaveBeenCalledExactlyOnceWith(OWNER_SWITCH_TOAST, 'info');
+            });
+        });
+    });
+
     it('masks explicit, selected, and last-selected targets with every override mode', async () => {
         const { result } = renderHook(() => useAppActions(props));
         await act(async () => result.current.handleBulkMask('1', true));
@@ -988,6 +1210,7 @@ describe('useAppActions', () => {
         expect(mockToggleImageFavorite).toHaveBeenCalledWith('1', true);
         expect(mockToggleImagePin).toHaveBeenCalledWith('1', true);
         viewer.unmount();
+        mockLiveImages = undefined;
 
         mockToggleImageFavorite.mockClear();
         const bulk = renderHook(() => useAppActions(props));
