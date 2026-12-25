@@ -851,7 +851,11 @@ export const getAllImages = async (
     return rows.map(mapRowToImage);
 };
 
-export const getImagesByIds = async (ids: string[], options: { includeOwnerHidden?: boolean } = {}): Promise<AIImage[]> => {
+/** `light` reads the images as the gallery lists them, without the large metadata fields. */
+export const getImagesByIds = async (
+    ids: string[],
+    options: { includeOwnerHidden?: boolean; light?: boolean } = {}
+): Promise<AIImage[]> => {
     if (ids.length === 0) return [];
     if (isBrowserMockMode()) {
         const idSet = new Set(ids);
@@ -868,7 +872,8 @@ export const getImagesByIds = async (ids: string[], options: { includeOwnerHidde
         const placeholders = chunk.map(() => '?').join(',');
         const source = options.includeOwnerHidden ? 'images' : 'scoped_images';
         const ownerScope = options.includeOwnerHidden ? '' : ' AND invoke_scope_hidden = 0';
-        const query = `SELECT ${getImageFieldsFull()} FROM ${source} AS images WHERE images.id IN (${placeholders})${ownerScope}`;
+        const fields = options.light ? getImageFieldsLight() : getImageFieldsFull();
+        const query = `SELECT ${fields} FROM ${source} AS images WHERE images.id IN (${placeholders})${ownerScope}`;
         const rows = await db.select<ImageRow[]>(query, chunk);
         allImages = [...allImages, ...rows.map(mapRowToImage)];
     }

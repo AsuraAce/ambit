@@ -7,6 +7,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useCollectionStore } from '../stores/collectionStore';
 import {
     flagWriteDeadline,
+    getImagesByIds,
     rebuildThumbnailFacetCache,
     setImageSourceKind,
     setImageMasks,
@@ -17,7 +18,7 @@ import { backfillParameterColumns } from '../services/db/maintenanceRepo';
 import { useLibraryStore } from '../stores/libraryStore';
 import { hasSameImageOrder, revertImageFields, revertImageFieldsInList, updateImagesQueryCaches } from '../utils/imageQueryCache';
 import { beginImageFieldWrite, type ImageFieldChange } from '../utils/imageFieldWrites';
-import { findLoadedImage, onlyImage, showImageFieldWrite, updateLoadedImages } from '../utils/loadedImages';
+import { findLoadedImage, onlyImage, readImagesWithChanges, showImageFieldWrite, updateLoadedImages } from '../utils/loadedImages';
 import { applyOptimisticPinOrder } from '../utils/imageOptimisticUpdates';
 import type { ImagesQueryKey } from './useImagesQuery';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
@@ -95,8 +96,43 @@ export const useAppActions = ({
 
     const { openModal, closeModal, pendingViewerDeleteId, setPendingViewerDeleteId } = modals;
 
+    // Read from the store at the time of the click: a visible cell keeps the handler of an earlier render
+    // while more images load (#720).
+    const galleryImages = () => useSearchStore.getState().images;
+
     // The gallery first: it reloads after a sync, while the Maintenance lists can still hold older flags.
-    const findImage = (id: string) => images.find((image) => image.id === id) ?? findLoadedImage(id);
+    const findImages = (ids: readonly string[]): AIImage[] => {
+        const galleryById = new Map(galleryImages().map((image) => [image.id, image]));
+        return ids.flatMap((id) => galleryById.get(id) ?? findLoadedImage(id) ?? []);
+    };
+
+    // A selection survives a search or filter change, so it can hold images that no open view does.
+    // Their current flags come from the database (#719).
+    const changeSelectedImages = async (change: (selected: AIImage[]) => void, errorMessage: string) => {
+        const ids = Array.from(selectedIds);
+        const loaded = findImages(ids);
+        if (loaded.length === ids.length) {
+            change(loaded);
+            return;
+        }
+
+        const loadedIds = new Set(loaded.map((image) => image.id));
+        const missingIds = ids.filter((id) => !loadedIds.has(id));
+        try {
+            const read = await readImagesWithChanges(() => getImagesByIds(missingIds, { light: true }));
+            if (refuseWriteDuringOwnerSwitch(addToast)) return;
+            // The views can have changed during the read.
+            const current = new Map([...read, ...findImages(ids)].map((image) => [image.id, image]));
+            if (current.size === 0) throw new Error('None of the selected images are in the library');
+            change(ids.flatMap((id) => current.get(id) ?? []));
+        } catch (error) {
+            console.error('[Selection] Failed to change the selected images', error);
+            addToast(errorMessage, 'error');
+        }
+    };
+
+    // Pinned images come first only in a collection.
+    const pinnedFirstSort = filters.collectionId ? imagesQueryKey[2] : null;
 
     // Pin order belongs to the gallery alone, so it is a step of its own after the pins changed everywhere.
     // It applies only while the list still has `previousOrder`.
@@ -252,20 +288,20 @@ export const useAppActions = ({
 
     const handleBulkFavorite = () => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const anyUnfavorite = images.some((img) => selectedIds.has(img.id) && !img.isFavorite);
+        void changeSelectedImages((selected) => {
+            const ids = new Set(selected.map((img) => img.id));
+            const anyUnfavorite = selected.some((img) => !img.isFavorite);
 
-        showImageFieldWrite((img) => (selectedIds.has(img.id) ? { ...img, isFavorite: anyUnfavorite } : img));
-        void persistFavoriteChanges(Array.from(selectedIds), anyUnfavorite, images);
+            showImageFieldWrite((img) => (ids.has(img.id) ? { ...img, isFavorite: anyUnfavorite } : img));
+            void persistFavoriteChanges([...ids], anyUnfavorite, selected);
 
-        addToast(
-            `${anyUnfavorite ? 'Favorited' : 'Unfavorited'} ${selectedIds.size} ${selectedIds.size === 1 ? 'item' : 'items'}`,
-            'success'
-        );
+            addToast(`${anyUnfavorite ? 'Favorited' : 'Unfavorited'} ${ids.size} ${ids.size === 1 ? 'item' : 'items'}`, 'success');
+        }, 'Failed to update favorite state');
     };
 
     const handleFavoriteImage = (id: string, options: SingleImageActionOptions = {}) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = findImage(id);
+        const [img] = findImages([id]);
         if (!img) return;
 
         const newFavorite = !img.isFavorite;
@@ -277,22 +313,28 @@ export const useAppActions = ({
         }
     };
 
+    /** The gallery's order before and after a pin change; undefined when it does not hold every image, so that it reloads. */
+    const galleryPinOrder = (ids: ReadonlySet<string>, isPinned: boolean) => {
+        const previous = galleryImages();
+        if (previous.filter((image) => ids.has(image.id)).length < ids.size) return undefined;
+        return { previous, next: applyOptimisticPinOrder(previous, ids, isPinned, pinnedFirstSort) };
+    };
+
     const handleBulkPin = () => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const anyUnpinned = images.some((img) => selectedIds.has(img.id) && !img.isPinned);
-        const previousImages = images;
-        const ids = Array.from(selectedIds);
-        const nextImages = applyOptimisticPinOrder(previousImages, ids, anyUnpinned, !!filters.collectionId);
+        const errorMessage = 'Failed to update pinned images';
+        void changeSelectedImages((selected) => {
+            const ids = new Set(selected.map((img) => img.id));
+            const anyUnpinned = selected.some((img) => !img.isPinned);
+            const order = galleryPinOrder(ids, anyUnpinned);
 
-        showImageFieldWrite((image) => (selectedIds.has(image.id) ? { ...image, isPinned: anyUnpinned } : image));
-        reorderGallery(previousImages, nextImages);
+            showImageFieldWrite((image) => (ids.has(image.id) ? { ...image, isPinned: anyUnpinned } : image));
+            if (order) reorderGallery(order.previous, order.next);
 
-        addToast(`${anyUnpinned ? 'Pinned' : 'Unpinned'} ${selectedIds.size} ${selectedIds.size === 1 ? 'item' : 'items'}`, 'info');
-        void persistPinChanges(ids, anyUnpinned, previousImages, 'Failed to update pinned images', {
-            previous: previousImages,
-            next: nextImages,
-        });
-        // await queryClient.invalidateQueries({ queryKey: ['libraryStats'] });
+            addToast(`${anyUnpinned ? 'Pinned' : 'Unpinned'} ${ids.size} ${ids.size === 1 ? 'item' : 'items'}`, 'info');
+            void persistPinChanges([...ids], anyUnpinned, selected, errorMessage, order);
+            // await queryClient.invalidateQueries({ queryKey: ['libraryStats'] });
+        }, errorMessage);
     };
 
     const handleBulkMask = async (targetId?: string, overrideValue?: boolean | null) => {
@@ -488,10 +530,8 @@ export const useAppActions = ({
 
     const handlePinImage = (id: string, newPinned: boolean, options: SingleImageActionOptions = { showToast: true }) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        const img = findImage(id);
-        const order = images.some((image) => image.id === id)
-            ? { previous: images, next: applyOptimisticPinOrder(images, [id], newPinned, !!filters.collectionId) }
-            : undefined;
+        const previousImages = findImages([id]);
+        const order = galleryPinOrder(new Set([id]), newPinned);
 
         showImageFieldWrite(onlyImage(id, (image) => ({ ...image, isPinned: newPinned })));
         if (order) reorderGallery(order.previous, order.next);
@@ -499,7 +539,7 @@ export const useAppActions = ({
         if (options.showToast !== false) {
             addToast(newPinned ? 'Pinned to top' : 'Unpinned', 'info');
         }
-        void persistPinChanges([id], newPinned, img ? [img] : [], 'Failed to update pinned state', order);
+        void persistPinChanges([id], newPinned, previousImages, 'Failed to update pinned state', order);
         // await queryClient.invalidateQueries({ queryKey: ['libraryStats'] });
     };
 
