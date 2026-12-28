@@ -5,7 +5,7 @@ import { createDefaultFilters } from '../../utils/filterState';
 import { useImagesQuery, type ImagesQueryKey } from '../useImagesQuery';
 import { useInvokeOwnerScopeStore } from '../../stores/invokeOwnerScopeStore';
 
-type QueryPage = { images: AIImage[]; isFull?: boolean };
+type QueryPage = { images: AIImage[]; nextCursor?: PaginationCursor };
 type CountsQueryConfig = {
     queryKey: readonly unknown[];
     queryFn: () => Promise<{ totalCount: number; globalCount: number }>;
@@ -245,10 +245,9 @@ describe('useImagesQuery', () => {
         mocks.searchBrowserMockImages.mockReturnValue(browserPage);
         renderImagesHook('name_asc');
 
-        await expect(config().queryFn({ pageParam: undefined })).resolves.toEqual({ images: browserPage.images, isFull: false });
+        await expect(config().queryFn({ pageParam: undefined })).resolves.toEqual({ images: browserPage.images });
         await expect(config().queryFn({ pageParam: { val: 'image.png', id: 'cursor', isPinned: 0 } })).resolves.toEqual({
             images: browserPage.images,
-            isFull: false,
         });
         expect(mocks.searchBrowserMockImages).toHaveBeenNthCalledWith(
             1,
@@ -281,7 +280,7 @@ describe('useImagesQuery', () => {
         mocks.searchImages.mockResolvedValue(firstPageImages);
         renderImagesHook(sortOption);
 
-        await expect(config().queryFn({ pageParam: undefined })).resolves.toEqual({ images: firstPageImages, isFull: false });
+        await expect(config().queryFn({ pageParam: undefined })).resolves.toEqual({ images: firstPageImages });
         expect(mocks.buildSqlWhereClause).toHaveBeenCalledWith(expect.any(Object), true, 'blur', ['secret'], []);
         expect(mocks.searchImages).toHaveBeenCalledWith(
             'WHERE hidden = ?',
@@ -303,7 +302,7 @@ describe('useImagesQuery', () => {
         mocks.searchImages.mockResolvedValue(nextImages);
         renderImagesHook('date_desc', [collection]);
 
-        await expect(config().queryFn({ pageParam: cursor })).resolves.toEqual({ images: nextImages, isFull: false });
+        await expect(config().queryFn({ pageParam: cursor })).resolves.toEqual({ images: nextImages });
         expect(mocks.searchImages).toHaveBeenCalledWith(
             'WHERE hidden = ?',
             [0],
@@ -326,7 +325,7 @@ describe('useImagesQuery', () => {
         mocks.searchImages.mockResolvedValue([image()]);
         renderImagesHook();
 
-        await expect(config().queryFn({ pageParam: undefined })).resolves.toEqual({ images: [image()], isFull: false });
+        await expect(config().queryFn({ pageParam: undefined })).resolves.toEqual({ images: [image()] });
         expect(mocks.countImages).not.toHaveBeenCalled();
         expect(mocks.countGlobalImages).not.toHaveBeenCalled();
     });
@@ -382,31 +381,34 @@ describe('useImagesQuery', () => {
         expect(mocks.countImages).not.toHaveBeenCalled();
     });
 
-    it('creates sort-aware next-page cursors only for full pages', () => {
-        renderImagesHook('date_desc');
-        expect(config().getNextPageParam({ images: [image()], isFull: false })).toBeUndefined();
+    it('creates sort-aware next-page cursors only for full pages', async () => {
+        const cursorAfter = async (sortOption: SortOption, images: AIImage[]) => {
+            mocks.searchImages.mockResolvedValue(images);
+            renderImagesHook(sortOption);
+            return config().getNextPageParam(await config().queryFn({ pageParam: undefined }));
+        };
+        const pageEndingWith = (lastImage: AIImage) => [
+            ...Array.from({ length: 999 }, (_, index) => image({ id: `filler-${index}` })),
+            lastImage,
+        ];
 
-        const page = (lastImage: AIImage): QueryPage => ({
-            isFull: true,
-            images: [...Array.from({ length: 999 }, (_, index) => image({ id: `filler-${index}` })), lastImage],
-        });
+        await expect(cursorAfter('date_desc', [image()])).resolves.toBeUndefined();
 
-        renderImagesHook('name_desc');
-        expect(config().getNextPageParam(page(image({ id: 'name', filename: 'z.png', isPinned: true })))).toEqual({
-            val: 'z.png',
-            id: 'name',
+        // The database sorts by the full path, so the file name alone would continue somewhere else (#733).
+        const named = image({ id: 'C:/images/z.png', filename: 'z.png', isPinned: true });
+        await expect(cursorAfter('name_desc', pageEndingWith(named))).resolves.toEqual({
+            val: 'C:/images/z.png',
+            id: 'C:/images/z.png',
             isPinned: 1,
         });
 
-        renderImagesHook('size_asc');
-        expect(config().getNextPageParam(page(image({ id: 'size', fileSize: undefined })))).toEqual({
+        await expect(cursorAfter('size_asc', pageEndingWith(image({ id: 'size', fileSize: undefined })))).resolves.toEqual({
             val: 0,
             id: 'size',
             isPinned: 0,
         });
 
-        renderImagesHook('date_asc');
-        expect(config().getNextPageParam(page(image({ id: 'date', timestamp: 321 })))).toEqual({
+        await expect(cursorAfter('date_asc', pageEndingWith(image({ id: 'date', timestamp: 321 })))).resolves.toEqual({
             val: 321,
             id: 'date',
             isPinned: 0,

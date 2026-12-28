@@ -259,7 +259,7 @@ describe('useImagesQuery: changes made while images load', () => {
         await reads.started(3);
     });
 
-    it('does not load more after every image of the last page was removed', async () => {
+    it('can still load more after every image of the last page was removed', async () => {
         const reads = heldReads();
         const gallery = openGallery();
         const page = fullPage('a');
@@ -269,7 +269,7 @@ describe('useImagesQuery: changes made while images load', () => {
         act(() => removeLoadedImages(page.map(({ id }) => id)));
 
         await waitFor(() => expect(gallery.shown()).toEqual([]));
-        expect(gallery.result.current.hasNextPage).toBe(false);
+        expect(gallery.result.current.hasNextPage).toBe(true);
     });
 
     it('leaves out an image removed during the load, and can still load more', async () => {
@@ -295,6 +295,25 @@ describe('useImagesQuery: changes made while images load', () => {
         await reads.end(0, [image('a', { isPinned: true }), image('b'), image('c')]);
 
         await waitFor(() => expect(gallery.shown().map(({ id }) => id)).toEqual(['a', 'c', 'b']));
+    });
+
+    // An unpinned image waits at the end of the loaded ones, and is read again with the page it belongs to.
+    it('shows an image pinned again while its page loads once, with the pinned ones', async () => {
+        const reads = heldReads();
+        const gallery = openGallery('collection-1');
+        await reads.end(0, fullPage('a'));
+        await waitFor(() => expect(gallery.result.current.hasNextPage).toBe(true));
+
+        await act(async () => void gallery.result.current.fetchNextPage());
+        await reads.started(2);
+        const waiting = `a${PAGE_SIZE - 1}`;
+        act(() => updateLoadedImage(waiting, (current) => ({ ...current, isPinned: true })));
+        await reads.end(1, [image('b0'), image(waiting), image('b1')]);
+
+        await waitFor(() => expect(gallery.find('b1')).toBeDefined());
+        expect(gallery.shown()[0].id).toBe(waiting);
+        expect(gallery.shown().filter(({ id }) => id === waiting)).toHaveLength(1);
+        expect(gallery.shown()).toHaveLength(PAGE_SIZE + 2);
     });
 
     it('takes the database value once a change was saved before the load started', async () => {

@@ -1,0 +1,164 @@
+import * as React from 'react';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppSettings, SortOption } from '../../types';
+import { getImageFieldsLight } from '../../services/db/repoUtils';
+import { createDefaultFilters } from '../../utils/filterState';
+import { applyOptimisticPinOrder } from '../../utils/imageOptimisticUpdates';
+import { updateImagesQueryCaches } from '../../utils/imageQueryCache';
+import { galleryImageHolder, registerLoadedImages, removeLoadedImages } from '../../utils/loadedImages';
+import { useImagesQuery } from '../useImagesQuery';
+
+const mocks = vi.hoisted(() => ({ getDb: vi.fn() }));
+vi.mock('../../services/db/connection', () => ({ getDb: mocks.getDb, dbMutex: {} }));
+vi.mock('../../services/runtime', () => ({ isBrowserMockMode: () => false }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), convertFileSrc: (path: string) => path }));
+
+const PAGE_SIZE = 1000;
+const TOTAL = 2 * PAGE_SIZE + 100;
+const COLLECTION = 'collection-1';
+const settings = { maskingMode: 'blur', maskedKeywords: [], promptMaskingEnabled: false } as unknown as AppSettings;
+
+const imageColumns = [
+    ...new Set([
+        ...getImageFieldsLight('')
+            .split(',')
+            .map((column) => column.trim())
+            .filter(Boolean),
+        'invoke_scope_hidden',
+        'is_invoke_asset_gen',
+    ]),
+];
+
+// Seven folders that hold the same file names, so a file name alone never says where an image belongs.
+const paths = Array.from(
+    { length: TOTAL },
+    (_, index) => `D:/Images/folder-${index % 7}/${String(Math.floor(index / 7)).padStart(4, '0')}.png`
+);
+const byPath = [...paths].sort();
+
+// Each page must continue exactly where the last one ended: every image once, in the order of the sort.
+describe('gallery paging over SQLite', () => {
+    let db: DatabaseSync;
+    let queryClient: QueryClient;
+    let closeGallery: () => void;
+
+    beforeEach(() => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        db = new DatabaseSync(':memory:');
+        db.exec(`
+            CREATE TABLE images (${imageColumns.join(', ')});
+            CREATE VIEW scoped_images AS SELECT * FROM images;
+            CREATE VIEW scoped_count_images AS SELECT * FROM images;
+            CREATE TABLE scoped_collections (id TEXT);
+            CREATE TABLE collection_images (collection_id TEXT, image_id TEXT);
+            INSERT INTO scoped_collections VALUES ('${COLLECTION}');
+            BEGIN;
+        `);
+        const insertImage = db.prepare(
+            `INSERT INTO images (id, path, timestamp, display_timestamp, file_size, is_pinned, invoke_scope_hidden, is_deleted, media_type, source_kind)
+             VALUES (?, ?, ?, ?, ?, 0, 0, 0, 'image', 'generated')`
+        );
+        const insertMember = db.prepare('INSERT INTO collection_images VALUES (?, ?)');
+        paths.forEach((path, index) => {
+            // Three images share each time and size, so the tie-break decides at the page ends too.
+            const value = Math.floor(index / 3);
+            insertImage.run(path, path, value, value, value);
+            insertMember.run(COLLECTION, path);
+        });
+        db.exec('COMMIT');
+        mocks.getDb.mockResolvedValue({
+            select: async (sql: string, params: SQLInputValue[] = []) => db.prepare(sql).all(...params),
+        });
+        queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        closeGallery = registerLoadedImages(
+            'gallery',
+            galleryImageHolder(
+                queryClient,
+                () => [],
+                () => {}
+            )
+        );
+    });
+
+    afterEach(() => {
+        closeGallery();
+        queryClient.clear();
+        db.close();
+        vi.restoreAllMocks();
+    });
+
+    const pin = (path: string, isPinned: number) => db.prepare('UPDATE images SET is_pinned = ? WHERE id = ?').run(isPinned, path);
+
+    const openGallery = async (sortOption: SortOption, collectionId: string | null = null) => {
+        const filters = createDefaultFilters({ collectionId });
+        const { result } = renderHook(() => useImagesQuery({ filters, sortOption, settings, privacyEnabled: false, allCollections: [] }), {
+            wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+        });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        const images = () => result.current.data?.pages.flatMap((page) => page.images) ?? [];
+        const loadAll = async () => {
+            // One read more than the images need, so a cursor that repeats itself fails instead of looping.
+            for (let reads = 0; reads < 4 && result.current.hasNextPage; reads += 1) {
+                await act(async () => void (await result.current.fetchNextPage()));
+            }
+        };
+        return { result, images, shown: () => images().map(({ id }) => id), loadAll };
+    };
+
+    it.each([null, COLLECTION])('shows every image once, sorted by path, in view %s', async (collectionId) => {
+        const ascending = await openGallery('name_asc', collectionId);
+        await ascending.loadAll();
+        expect(ascending.shown()).toEqual(byPath);
+
+        const descending = await openGallery('name_desc', collectionId);
+        await descending.loadAll();
+        expect(descending.shown()).toEqual([...byPath].reverse());
+    });
+
+    it.each(['date_asc', 'date_desc', 'size_asc', 'size_desc'] as const)('shows every image once sorted by %s', async (sortOption) => {
+        const gallery = await openGallery(sortOption);
+        await gallery.loadAll();
+        expect(gallery.shown()).toHaveLength(TOTAL);
+        expect(new Set(gallery.shown()).size).toBe(TOTAL);
+    });
+
+    it('skips no image after an image from further down is unpinned (#734)', async () => {
+        const late = paths[TOTAL - 1500];
+        pin(late, 1);
+        const gallery = await openGallery('date_desc', COLLECTION);
+        expect(gallery.shown()[0]).toBe(late);
+
+        // What the unpin action does: it changes the image on screen and moves it to its sorted place.
+        pin(late, 0);
+        const previousOrder = gallery.images();
+        act(() =>
+            updateImagesQueryCaches(queryClient, (image) => (image.id === late ? { ...image, isPinned: false } : image), {
+                previousOrder,
+                nextOrder: applyOptimisticPinOrder(previousOrder, [late], false, 'date_desc'),
+                reorderQueryKey: gallery.result.current.queryKey,
+            })
+        );
+        await waitFor(() => expect(gallery.shown().at(-1)).toBe(late));
+        await gallery.loadAll();
+
+        const newestFirst = (db.prepare('SELECT id FROM images ORDER BY display_timestamp DESC, id DESC').all() as { id: string }[]).map(
+            ({ id }) => id
+        );
+        expect(gallery.shown()).toEqual(newestFirst);
+    });
+
+    it('continues after the last image read when that image was removed', async () => {
+        const gallery = await openGallery('name_asc');
+        const lastRead = byPath.slice(0, PAGE_SIZE);
+        db.exec(`UPDATE images SET is_deleted = 1 WHERE id IN (${lastRead.map((path) => `'${path}'`).join(',')})`);
+        act(() => removeLoadedImages(lastRead));
+        await waitFor(() => expect(gallery.shown()).toEqual([]));
+
+        await gallery.loadAll();
+
+        expect(gallery.shown()).toEqual(byPath.slice(PAGE_SIZE));
+    });
+});
