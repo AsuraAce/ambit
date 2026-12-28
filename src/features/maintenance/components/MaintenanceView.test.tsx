@@ -726,6 +726,26 @@ describe('MaintenanceView', () => {
         });
     });
 
+    it.each([
+        ['only the selected items', ['Range Missing', 'Delete Missing'], ['a'], '1 item'],
+        ['only the items listed when it asked', ['Purge Missing'], ['a', 'b'], '2 items'],
+    ])('the list question removes %s', async (_name, clicks, removed, count) => {
+        setConfirmDelete(true);
+        const listed = [createImage({ id: 'a' }), createImage({ id: 'b' })];
+        maintenanceDataMock.localMissingImages = listed;
+        const { props } = renderView();
+        clicks.forEach((label) => fireEvent.click(screen.getByText(label)));
+
+        maintenanceDataMock.localMissingImages = [...listed, createImage({ id: 'new' })];
+        act(() => useLibraryStore.getState().incrementLibraryContentVersion());
+        expect(screen.getByTestId('missing-count').textContent).toBe('3');
+        expect(queryQuestion()?.textContent).toContain(`Remove ${count} from Ambit`);
+        fireEvent.click(screen.getByText('Confirm'));
+
+        await waitFor(() => expect(queryQuestion()).toBeNull());
+        expect(props.onRemoveFromLibrary).toHaveBeenCalledExactlyOnceWith(removed);
+    });
+
     // Missing lists items whose file is gone, so the question must not promise to keep the file.
     it('does not say in Missing that the files stay on disk', () => {
         setConfirmDelete(true);
