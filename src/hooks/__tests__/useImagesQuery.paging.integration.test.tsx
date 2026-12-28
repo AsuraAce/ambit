@@ -186,7 +186,7 @@ describe('gallery paging over SQLite', () => {
                     if (!saved && sql.includes(`LIMIT ${PAGE_SIZE}`)) {
                         saved = true;
                         savePin(pinned, true);
-                        invalidateOtherPinViews(queryClient, ['images', createDefaultFilters()]);
+                        void invalidateOtherPinViews(queryClient, ['images', createDefaultFilters()]);
                     }
                     return rows;
                 },
@@ -194,6 +194,23 @@ describe('gallery paging over SQLite', () => {
 
             const gallery = await openGallery('date_desc', COLLECTION);
             await waitFor(() => expect(gallery.shown()[0]).toBe(pinned));
+            await gallery.loadAll();
+
+            expect(gallery.shown()).toEqual([pinned, ...newestFirst.filter((path) => path !== pinned)]);
+        });
+
+        // Scrolling to the end of the loaded images during a reload cancels it (#740).
+        it('shows an image that was pinned when more images load during the reload', async () => {
+            const pinned = newestFirst[1500];
+            const gallery = await openGallery('date_desc', COLLECTION);
+            savePin(pinned, true);
+
+            await act(async () => {
+                void queryClient.invalidateQueries({ queryKey: ['images'] });
+                await gallery.result.current.fetchNextPage();
+            });
+            await waitFor(() => expect(gallery.shown()[0]).toBe(pinned));
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
             await gallery.loadAll();
 
             expect(gallery.shown()).toEqual([pinned, ...newestFirst.filter((path) => path !== pinned)]);

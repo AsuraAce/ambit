@@ -18,7 +18,6 @@ import { backfillParameterColumns } from '../services/db/maintenanceRepo';
 import { useLibraryStore } from '../stores/libraryStore';
 import {
     hasSameImageOrder,
-    invalidateImageViews,
     invalidateOtherPinViews,
     revertImageFields,
     revertImageFieldsInList,
@@ -163,7 +162,7 @@ export const useAppActions = ({
     // A bulk flag write that fails partway leaves the earlier images changed in the database, so
     // reload the gallery and collection counts from it after the rollback.
     const resyncAfterPartialFlagWrite = React.useCallback(() => {
-        invalidateImageViews(queryClient);
+        void queryClient.invalidateQueries({ queryKey: ['images'] });
         refreshCollectionsAfterImageFlagChange();
     }, [queryClient, refreshCollectionsAfterImageFlagChange]);
 
@@ -194,9 +193,9 @@ export const useAppActions = ({
                 write.settle();
                 if (order) {
                     // Another view may not hold the image yet, and would never load it at its new place (#737).
-                    invalidateOtherPinViews(queryClient, shownQueryKey);
+                    void invalidateOtherPinViews(queryClient, shownQueryKey);
                 } else {
-                    invalidateImageViews(queryClient);
+                    void queryClient.invalidateQueries({ queryKey: ['images'] });
                 }
                 refreshCollectionsAfterImageFlagChange();
             } catch (error) {
