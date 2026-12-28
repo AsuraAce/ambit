@@ -125,6 +125,9 @@ const showsCollection = (queryKey: QueryKey, collectionId: string): boolean => {
     return typeof filters === 'object' && filters !== null && 'collectionId' in filters && filters.collectionId === collectionId;
 };
 
+/** The first loads that get marked again when they end, so that several changes during one cause one reload. */
+const waitingFirstLoads = new WeakSet<Query>();
+
 /**
  * Marks the gallery's views as outdated after a saved change, all of them or those that match `predicate`.
  * A view that loads for the first time goes on with the read it started, which can be older than the change,
@@ -134,15 +137,19 @@ export const invalidateImageViews = (queryClient: QueryClient, predicate?: (quer
     const firstLoads = queryClient
         .getQueryCache()
         .findAll({ queryKey: ['images'], predicate })
-        .filter(({ state }) => state.data === undefined && state.fetchStatus !== 'idle');
+        .filter((query) => query.state.data === undefined && query.state.fetchStatus !== 'idle' && !waitingFirstLoads.has(query));
 
     void queryClient.invalidateQueries({ queryKey: ['images'], predicate });
 
     firstLoads.forEach((query) => {
+        waitingFirstLoads.add(query);
         // `fetch` joins the running load. One that fails or is left behind has no data that could be outdated.
         query.fetch().then(
-            () => void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }),
-            () => {}
+            () => {
+                waitingFirstLoads.delete(query);
+                void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+            },
+            () => waitingFirstLoads.delete(query)
         );
     });
 };

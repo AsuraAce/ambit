@@ -2,7 +2,7 @@ import type React from 'react';
 import { renderHook as renderPlainHook } from '@testing-library/react';
 import { renderHook, act, waitFor } from '../../test/testUtils';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/react-query';
 import { useAppActions } from '../useAppActions';
 import { useModalManager } from '../useModalManager';
 import type { ImagesQueryKey } from '../useImagesQuery';
@@ -1308,12 +1308,10 @@ describe('useAppActions', () => {
         describe('when a view loads for the first time while a pin is saved', () => {
             const startFirstLoad = (queryClient: QueryClient, queryKey: readonly unknown[]) => {
                 let end!: (data: CachedImages) => void;
-                let fail!: (error: Error) => void;
-                const queryFn = () => new Promise<CachedImages>((resolve, reject) => ([end, fail] = [resolve, reject]));
-                const loading = queryClient.fetchQuery({ queryKey, queryFn, retry: false }).catch(() => undefined);
+                const queryFn = () => new Promise<CachedImages>((resolve) => (end = resolve));
+                const loading = queryClient.fetchQuery({ queryKey, queryFn });
                 return {
                     end: () => act(async () => (end({ pages: [{ images: [] }] }), void (await loading))),
-                    fail: () => act(async () => (fail(new Error('database is locked')), void (await loading))),
                     isOutdated: () => queryClient.getQueryState(queryKey)?.isInvalidated,
                 };
             };
@@ -1366,15 +1364,36 @@ describe('useAppActions', () => {
                 await waitFor(() => expect(load.isOutdated()).toBe(true));
             });
 
-            it('does not load a view again when its load failed', async () => {
+            // Only a view that is on screen reads again by itself.
+            const openWhilePinning = async (firstRead: 'ends' | 'fails') => {
                 const { result, queryClient } = renderWithCache();
+                const page: CachedImages = { pages: [{ images: [] }] };
+                let settle!: () => void;
+                const read = vi
+                    .fn(async () => page)
+                    .mockImplementationOnce(
+                        () =>
+                            new Promise((resolve, reject) => {
+                                settle = () => (firstRead === 'ends' ? resolve(page) : reject(new Error('database is locked')));
+                            })
+                    );
                 const queryKey = ['images', { collectionId: 'col2' }, 'date_desc'];
-                const load = startFirstLoad(queryClient, queryKey);
+                const close = new QueryObserver(queryClient, { queryKey, queryFn: read, retry: false }).subscribe(() => {});
 
                 await act(async () => result.current.handlePinImage('1', true, { showToast: false }));
-                await load.fail();
+                await act(async () => result.current.handlePinImage('2', true, { showToast: false }));
+                await act(async () => settle());
+                await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+                close();
+                return read;
+            };
 
-                expect(queryClient.getQueryState(queryKey)).toMatchObject({ status: 'error', fetchStatus: 'idle' });
+            it('reads an open view once more, however many pins were saved', async () => {
+                expect(await openWhilePinning('ends')).toHaveBeenCalledTimes(2);
+            });
+
+            it('does not read an open view again when its load failed', async () => {
+                expect(await openWhilePinning('fails')).toHaveBeenCalledTimes(1);
             });
         });
 
