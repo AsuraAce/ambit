@@ -16,7 +16,13 @@ import {
 } from '../services/db/imageRepo';
 import { backfillParameterColumns } from '../services/db/maintenanceRepo';
 import { useLibraryStore } from '../stores/libraryStore';
-import { hasSameImageOrder, revertImageFields, revertImageFieldsInList, updateImagesQueryCaches } from '../utils/imageQueryCache';
+import {
+    hasSameImageOrder,
+    invalidateOtherPinViews,
+    revertImageFields,
+    revertImageFieldsInList,
+    updateImagesQueryCaches,
+} from '../utils/imageQueryCache';
 import { beginImageFieldWrite, type ImageFieldChange } from '../utils/imageFieldWrites';
 import { findLoadedImage, onlyImage, readImagesWithChanges, showImageFieldWrite, updateLoadedImages } from '../utils/loadedImages';
 import { applyOptimisticPinOrder } from '../utils/imageOptimisticUpdates';
@@ -182,7 +188,10 @@ export const useAppActions = ({
                     written += 1;
                 }
                 write.settle();
-                if (!order) {
+                if (order) {
+                    // Another view may not hold the image yet, and would never load it at its new place (#737).
+                    void invalidateOtherPinViews(queryClient, imagesQueryKey);
+                } else {
                     void queryClient.invalidateQueries({ queryKey: ['images'] });
                 }
                 refreshCollectionsAfterImageFlagChange();
@@ -212,7 +221,7 @@ export const useAppActions = ({
                 addToast(errorMessage, 'error');
             }
         },
-        [refreshCollectionsAfterImageFlagChange, resyncAfterPartialFlagWrite, reorderGallery, addToast, queryClient]
+        [refreshCollectionsAfterImageFlagChange, resyncAfterPartialFlagWrite, reorderGallery, addToast, queryClient, imagesQueryKey]
     );
 
     const persistFavoriteChanges = React.useCallback(

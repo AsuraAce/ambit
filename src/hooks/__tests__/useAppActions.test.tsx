@@ -1281,6 +1281,29 @@ describe('useAppActions', () => {
             expect(cachedIds()).toEqual(['1', '2']);
         });
 
+        // Another saved view may not have loaded the image yet, and its next page asks only for unpinned ones (#737).
+        it('marks the other views that depend on pins as outdated once the pin is saved', async () => {
+            let endPin!: () => void;
+            mockToggleImagePin.mockReturnValueOnce(new Promise<void>((resolve) => (endPin = resolve)));
+            const { result, queryClient } = renderWithCache();
+            const otherCollection = ['images', { collectionId: 'col2' }, 'date_desc'];
+            const otherSort = ['images', { collectionId: 'col1' }, 'name_asc'];
+            const pinnedOnly = ['images', { collectionId: null, pinnedOnly: true }, 'date_desc'];
+            const library = ['images', { collectionId: null, pinnedOnly: false }, 'date_desc'];
+            const outdated = (key: readonly unknown[]) => queryClient.getQueryState(key)?.isInvalidated;
+            [otherCollection, otherSort, pinnedOnly, library].forEach((key) =>
+                queryClient.setQueryData(key, { pages: [{ images: [] }], pageParams: [undefined] })
+            );
+
+            act(() => result.current.handlePinImage('1', true, { showToast: false }));
+            expect([otherCollection, otherSort, pinnedOnly].map(outdated)).toEqual([false, false, false]);
+            await act(async () => endPin());
+
+            await waitFor(() => expect([otherCollection, otherSort, pinnedOnly].map(outdated)).toEqual([true, true, true]));
+            // The open view already shows the pin at its place, and the Library's order does not depend on pins.
+            expect([mockImagesQueryKey, library].map(outdated)).toEqual([false, false]);
+        });
+
         it('keeps a pin that landed while a favorite write was pending when the favorite fails', async () => {
             const favorite = pendingWrite();
             mockToggleImageFavorite.mockReturnValueOnce(favorite.promise);
