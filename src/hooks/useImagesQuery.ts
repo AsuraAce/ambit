@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useInfiniteQuery, useQuery, type InfiniteData, type Query, type QueryPersister } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, type InfiniteData, type Query, type QueryClient, type QueryPersister } from '@tanstack/react-query';
 import { measureStartupPhase } from '../utils/startupDiagnostics';
 import { AIImage, FilterState, SortOption, AppSettings, Collection, PaginationCursor } from '../types';
 import { searchImages, countImages, countGlobalImages } from '../services/db/searchRepo';
@@ -10,7 +10,7 @@ import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
 import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
-import { getImageCountsQueryKey, withPinnedFirst } from '../utils/imageQueryCache';
+import { getImageCountsQueryKey, loadAndKeepOutdated, withPinnedFirst } from '../utils/imageQueryCache';
 import { changesDuring } from '../utils/loadedImages';
 import type { ListChange } from '../utils/runningReads';
 
@@ -101,8 +101,8 @@ const possiblyMissedIds = (shownPages: ImagesPage[], pages: ImagesPage[], change
  * those of the given images that belong to the view.
  */
 const keepChangesWhileLoading = (prioritizePinned: boolean, readInView: (ids: string[]) => Promise<AIImage[]>) =>
-    (async (load: (context: unknown) => Promise<LoadedPages>, context: unknown, query: Query) => {
-        const loading = load(context);
+    (async (load: (context: unknown) => Promise<LoadedPages>, context: { client: QueryClient }, query: Query) => {
+        const loading = loadAndKeepOutdated(context.client, query, () => load(context));
         // After a failure this runs again and goes on after the pages already read. The query's own
         // promise lasts for all of its tries, so the changes made since the first one are kept.
         const change = changesDuring(query.promise ?? loading);
@@ -284,6 +284,7 @@ export const useImagesQuery = ({
             ]);
             return { totalCount, globalCount };
         },
+        persister: (load, context, query) => loadAndKeepOutdated(context.client, query, async () => load(context)),
         // Like the page, a search or sort change keeps the last count until the new one arrives.
         // Opening another view, or a privacy or owner-scope change, reads as loading ("—"): the old
         // count would describe images this view or scope does not show.

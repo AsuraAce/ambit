@@ -125,44 +125,47 @@ const showsCollection = (queryKey: QueryKey, collectionId: string): boolean => {
     return typeof filters === 'object' && filters !== null && 'collectionId' in filters && filters.collectionId === collectionId;
 };
 
-/** The first loads that get marked again when they end, so that several changes during one cause one reload. */
-const waitingFirstLoads = new WeakSet<Query>();
-
 /**
- * Marks the gallery's views as outdated after a saved change, all of them or those that match `predicate`.
- * A view that loads for the first time goes on with the read it started, which can be older than the change,
- * and the end of that load clears the mark. Such a view is marked again then (#739).
+ * Runs one try of a query's load, and reloads the query afterwards if it is still outdated. The end of every
+ * load clears the outdated mark, but two loads do not answer it: a first load goes on when a reload is asked
+ * for, with a read that can be older than the change (#739), and loading more cancels a running reload (#740).
+ * Call it from the query's `persister`, which wraps the whole load.
  */
-export const invalidateImageViews = (queryClient: QueryClient, predicate?: (query: Query) => boolean): void => {
-    const firstLoads = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: ['images'], predicate })
-        .filter((query) => query.state.data === undefined && query.state.fetchStatus !== 'idle' && !waitingFirstLoads.has(query));
+export const loadAndKeepOutdated = async <Data>(queryClient: QueryClient, query: Query, load: () => Promise<Data>): Promise<Data> => {
+    const isFirstLoad = query.state.data === undefined;
+    const isLoadingMore = !!query.state.fetchMeta?.fetchMore;
+    // A change saved before this read started is in what it reads.
+    if (isFirstLoad && query.state.isInvalidated) query.setState({ isInvalidated: false });
 
-    void queryClient.invalidateQueries({ queryKey: ['images'], predicate });
+    const loading = load();
+    const wholeLoad = query.promise ?? loading;
+    const data = await loading;
 
-    firstLoads.forEach((query) => {
-        waitingFirstLoads.add(query);
-        // `fetch` joins the running load. One that fails or is left behind has no data that could be outdated.
-        query.fetch().then(
-            () => {
-                waitingFirstLoads.delete(query);
-                void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
-            },
-            () => waitingFirstLoads.delete(query)
+    // Without the mark, age 0 says the same: see patchQueryData.
+    const isOutdated = query.state.isInvalidated || (!isFirstLoad && query.state.dataUpdatedAt === 0);
+    if ((isFirstLoad || isLoadingMore) && isOutdated) {
+        // The query waits for the same promise since before this load began, so it has stored the data and
+        // cleared the mark when this runs. A load that was left is rejected and needs no reload.
+        wholeLoad.then(
+            () => void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }),
+            () => {}
         );
-    });
+    }
+    return data;
 };
 
 /**
  * Marks the views whose list depends on pins as outdated: collections, which show pinned images first, and
  * the pinned-only filter. `shownQueryKey` is the view that already shows the change, if there is one.
  */
-export const invalidateOtherPinViews = (queryClient: QueryClient, shownQueryKey?: QueryKey): void =>
-    invalidateImageViews(queryClient, ({ queryKey }) => {
-        const filters = queryKey[1] as Partial<FilterState> | undefined;
-        const dependsOnPins = !!filters?.collectionId || !!filters?.pinnedOnly;
-        return dependsOnPins && !(shownQueryKey && queryKeysMatch(queryKey.slice(0, shownQueryKey.length), shownQueryKey));
+export const invalidateOtherPinViews = (queryClient: QueryClient, shownQueryKey?: QueryKey): Promise<void> =>
+    queryClient.invalidateQueries({
+        queryKey: ['images'],
+        predicate: ({ queryKey }) => {
+            const filters = queryKey[1] as Partial<FilterState> | undefined;
+            const dependsOnPins = !!filters?.collectionId || !!filters?.pinnedOnly;
+            return dependsOnPins && !(shownQueryKey && queryKeysMatch(queryKey.slice(0, shownQueryKey.length), shownQueryKey));
+        },
     });
 
 /**

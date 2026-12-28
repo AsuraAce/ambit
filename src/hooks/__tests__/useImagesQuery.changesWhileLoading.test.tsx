@@ -10,12 +10,12 @@ import { galleryImageHolder, registerLoadedImages, removeLoadedImages, updateLoa
 import { countRunningReadsForTests } from '../../utils/runningReads';
 import { useImagesQuery } from '../useImagesQuery';
 
-const mocks = vi.hoisted(() => ({ searchImages: vi.fn(), updateImageMetadataFields: vi.fn() }));
+const mocks = vi.hoisted(() => ({ searchImages: vi.fn(), countImages: vi.fn(), updateImageMetadataFields: vi.fn() }));
 
 vi.mock('../../services/runtime', () => ({ isBrowserMockMode: () => false }));
 vi.mock('../../services/db/searchRepo', () => ({
     searchImages: mocks.searchImages,
-    countImages: vi.fn().mockResolvedValue(0),
+    countImages: mocks.countImages,
     countGlobalImages: vi.fn().mockResolvedValue(0),
 }));
 vi.mock('../../services/db/imageRepo', () => ({
@@ -65,6 +65,7 @@ describe('useImagesQuery: changes made while images load', () => {
 
     beforeEach(() => {
         mocks.searchImages.mockReset();
+        mocks.countImages.mockReset().mockResolvedValue(0);
         mocks.updateImageMetadataFields.mockReset();
         vi.spyOn(console, 'log').mockImplementation(() => {});
         vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -310,6 +311,156 @@ describe('useImagesQuery: changes made while images load', () => {
         await reads.started(3);
         await reads.end(2, [image('synced'), image('a')]);
         await waitFor(() => expect(reopened.find('synced')).toBeDefined());
+    });
+
+    // A first load goes on when a reload is asked for, and loading more cancels a running reload. The end of
+    // either clears the outdated mark, although what was read can be older than the change (#739, #740).
+    describe('when a reload is asked for that the running load cannot answer', () => {
+        const settled = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+
+        /** A gallery with one full page, whose reload is still running. */
+        const reloading = async () => {
+            const reads = heldReads();
+            const gallery = openGallery();
+            await reads.end(0, fullPage('a'));
+            await waitFor(() => expect(gallery.result.current.hasNextPage).toBe(true));
+            await reload();
+            await reads.started(2);
+            return { reads, gallery };
+        };
+
+        it('reads a view once more after its first load, however many changes were saved', async () => {
+            const reads = heldReads();
+            const gallery = openGallery();
+            await reads.started(1);
+            await reload();
+            await reload();
+
+            await reads.end(0, [image('a')]);
+            await reads.end(1, [image('imported'), image('a')]);
+
+            await waitFor(() => expect(gallery.find('imported')).toBeDefined());
+            await settled();
+            await reads.started(2);
+        });
+
+        it('counts the images of a view again after its first count', async () => {
+            let endCount!: (count: number) => void;
+            mocks.countImages.mockReturnValueOnce(new Promise<number>((resolve) => (endCount = resolve))).mockResolvedValueOnce(6);
+            heldReads();
+            const gallery = openGallery();
+            await waitFor(() => expect(mocks.countImages).toHaveBeenCalledOnce());
+            await reload();
+
+            await act(async () => endCount(5));
+
+            await waitFor(() => expect(gallery.result.current.counts?.totalCount).toBe(6));
+        });
+
+        it('reads a view once when the reload was asked for before its load started', async () => {
+            const reads = heldReads();
+            const gallery = openGallery();
+            await reads.fail(0);
+            await waitFor(() => expect(gallery.result.current.isError).toBe(true));
+
+            await reload();
+            await reads.end(1, [image('a')]);
+
+            await waitFor(() => expect(gallery.find('a')).toBeDefined());
+            await settled();
+            await reads.started(2);
+        });
+
+        it('reloads after loading more cancelled the reload', async () => {
+            const { reads, gallery } = await reloading();
+
+            await act(async () => void gallery.result.current.fetchNextPage());
+            await reads.end(2, [image('b0')]);
+            await waitFor(() => expect(gallery.find('b0')).toBeDefined());
+            await reads.end(3, [image('imported'), ...fullPage('a').slice(1)]);
+            await reads.end(4, [image('b0')]);
+
+            await waitFor(() => expect(gallery.find('imported')).toBeDefined());
+            await settled();
+            await reads.started(5);
+        });
+
+        it('reloads after loading more when the reload had failed', async () => {
+            const { reads, gallery } = await reloading();
+            await reads.fail(1);
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+
+            await act(async () => void gallery.result.current.fetchNextPage());
+            await reads.end(2, [image('b0')]);
+
+            await reads.started(4);
+        });
+
+        it('reloads after loading more in a view that was left during its reload', async () => {
+            queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 5 * 60 * 1000 } });
+            const { reads, gallery } = await reloading();
+            act(() => updateLoadedImage('a0', (current) => ({ ...current, isMissing: true })));
+            gallery.close();
+            const reopened = openGallery();
+            await reads.started(3);
+
+            await act(async () => void reopened.result.current.fetchNextPage());
+            await reads.end(3, [image('b0')]);
+
+            await reads.started(5);
+        });
+
+        it('does not reload after loading more in an up-to-date view', async () => {
+            const reads = heldReads();
+            const gallery = openGallery();
+            await reads.end(0, fullPage('a'));
+            await waitFor(() => expect(gallery.result.current.hasNextPage).toBe(true));
+
+            await act(async () => void gallery.result.current.fetchNextPage());
+            await reads.end(1, [image('b0')]);
+
+            await waitFor(() => expect(gallery.find('b0')).toBeDefined());
+            await settled();
+            await reads.started(2);
+        });
+
+        it('reads nothing more when the first load fails', async () => {
+            const reads = heldReads();
+            const gallery = openGallery();
+            await reads.started(1);
+            await reload();
+
+            await reads.fail(0);
+
+            await waitFor(() => expect(gallery.result.current.isError).toBe(true));
+            await settled();
+            await reads.started(1);
+        });
+
+        it('reads nothing more when the view is left during its first load', async () => {
+            const reads = heldReads();
+            const gallery = openGallery();
+            await reads.started(1);
+            await reload();
+            gallery.close();
+
+            await reads.end(0, [image('a')]);
+
+            await settled();
+            await reads.started(1);
+        });
+
+        it('reads nothing more when the view is left while it loads more', async () => {
+            const { reads, gallery } = await reloading();
+            await act(async () => void gallery.result.current.fetchNextPage());
+            await reads.started(3);
+            gallery.close();
+
+            await reads.end(2, [image('b0')]);
+
+            await settled();
+            await reads.started(3);
+        });
     });
 
     it('stops reading the pages of a view that was left', async () => {
