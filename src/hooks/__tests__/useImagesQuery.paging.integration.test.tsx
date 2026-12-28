@@ -93,8 +93,8 @@ describe('gallery paging over SQLite', () => {
 
     const pin = (path: string, isPinned: number) => db.prepare('UPDATE images SET is_pinned = ? WHERE id = ?').run(isPinned, path);
 
-    const openGallery = async (sortOption: SortOption, collectionId: string | null = null) => {
-        const filters = createDefaultFilters({ collectionId });
+    const openGallery = async (sortOption: SortOption, collectionId: string | null = null, favoritesOnly = false) => {
+        const filters = createDefaultFilters({ collectionId, favoritesOnly });
         const { result } = renderHook(() => useImagesQuery({ filters, sortOption, settings, privacyEnabled: false, allCollections: [] }), {
             wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
         });
@@ -176,8 +176,12 @@ describe('gallery paging over SQLite', () => {
             write.settle();
         };
 
-        /** Refreshes three pages; saves the pin after the first one, and runs `afterSecondPage` after the next. */
-        const refreshAndPin = async (path: string, isPinned: boolean, afterSecondPage: () => void = () => {}) => {
+        /** Refreshes three pages and saves the pin after the first one. `afterCheck` runs once a missed image was looked up. */
+        const refreshAndPin = async (
+            path: string,
+            isPinned: boolean,
+            { afterSecondPage = () => {}, afterCheck = () => {} }: { afterSecondPage?: () => void; afterCheck?: () => void } = {}
+        ) => {
             let reads = 0;
             mocks.getDb.mockResolvedValue({
                 select: async (sql: string, params: SQLInputValue[] = []) => {
@@ -186,6 +190,8 @@ describe('gallery paging over SQLite', () => {
                         reads += 1;
                         if (reads === 1) savePin(path, isPinned);
                         if (reads === 2) afterSecondPage();
+                    } else if (sql.includes('images.id IN (')) {
+                        afterCheck();
                     }
                     return rows;
                 },
@@ -220,7 +226,7 @@ describe('gallery paging over SQLite', () => {
             await gallery.loadAll();
             const changed = newestFirst[1500];
 
-            await refreshAndPin(changed, true, () => savePin(changed, false));
+            await refreshAndPin(changed, true, { afterSecondPage: () => savePin(changed, false) });
 
             await waitFor(() => expect([...gallery.shown()].sort()).toEqual(byPath));
         });
@@ -237,6 +243,32 @@ describe('gallery paging over SQLite', () => {
 
             await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
             expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== left));
+        });
+
+        it('does not bring back an image that no longer matches the filters', async () => {
+            db.exec('UPDATE images SET is_favorite = 1');
+            const gallery = await openGallery('date_desc', COLLECTION, true);
+            await gallery.loadAll();
+            const unfavorited = newestFirst[1500];
+            db.prepare('UPDATE images SET is_favorite = 0 WHERE id = ?').run(unfavorited);
+
+            await refreshAndPin(unfavorited, true);
+
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+            expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== unfavorited));
+        });
+
+        it('does not bring back an image that is removed while it is looked up', async () => {
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await gallery.loadAll();
+            const removed = newestFirst[1500];
+            const afterCheck = vi.fn(() => removeLoadedImages([removed]));
+
+            await refreshAndPin(removed, true, { afterCheck });
+
+            expect(afterCheck).toHaveBeenCalledOnce();
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+            expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== removed));
         });
     });
 });
