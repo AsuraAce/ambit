@@ -82,38 +82,45 @@ const withoutEarlierCopies = (pages: ImagesPage[]): ImagesPage[] => {
 };
 
 /**
- * The shown images that a refresh missed because they were pinned while it ran: the first page was read
- * before the pin, and the later pages ask only for unpinned images.
+ * The shown images that a refresh can have missed because they were pinned while it ran: the first page was
+ * read before the pin, and the later pages ask only for unpinned images.
  */
-const missedPins = (shownPages: ImagesPage[], pages: ImagesPage[], change: ListChange): AIImage[] => {
+const possiblyMissedIds = (shownPages: ImagesPage[], pages: ImagesPage[], change: ListChange): string[] => {
     const readIds = new Set(pages.flatMap((page) => page.images.map(({ id }) => id)));
     const missing = shownPages.flatMap((page) => page.images).filter(({ id }) => !readIds.has(id));
-    // Without its own pin, an image is pinned here only by a change made during the refresh.
-    return change(missing.map((image) => ({ ...image, isPinned: false }))).filter((image) => image.isPinned);
+    // Without its own pin, an image has one here only from a change made during the refresh.
+    return change(missing.map((image) => ({ ...image, isPinned: undefined })))
+        .filter((image) => image.isPinned !== undefined)
+        .map(({ id }) => id);
 };
 
 /**
  * Keeps what the user changes while pages load (#679). `persister` is the one option that wraps a whole
  * load: a refresh reads every loaded page in turn, and a change can come after its page was read. The
- * types describe a single page, but an infinite query passes and expects all of them.
+ * types describe a single page, but an infinite query passes and expects all of them. `readInView` reads
+ * those of the given images that belong to the view.
  */
-const keepChangesWhileLoading = (prioritizePinned: boolean) =>
+const keepChangesWhileLoading = (prioritizePinned: boolean, readInView: (ids: string[]) => Promise<AIImage[]>) =>
     (async (load: (context: unknown) => Promise<LoadedPages>, context: unknown, query: Query) => {
         const loading = load(context);
         // After a failure this runs again and goes on after the pages already read. The query's own
         // promise lasts for all of its tries, so the changes made since the first one are kept.
         const change = changesDuring(query.promise ?? loading);
         const loaded = await loading;
+        const shownPages = () => (query.state.data as LoadedPages | undefined)?.pages ?? [];
+        const isLoadingMore = !!query.state.fetchMeta?.fetchMore;
 
-        let pages = loaded.pages.map((page) => ({ ...page, images: change(page.images) }));
-        const shownPages = (query.state.data as LoadedPages | undefined)?.pages;
-        if (shownPages && query.state.fetchMeta?.fetchMore) {
-            // Loading more returns the earlier pages as they were when it started: keep the current ones.
-            pages = [...shownPages, ...pages.slice(shownPages.length)];
-        } else if (shownPages && prioritizePinned) {
-            const missed = missedPins(shownPages, pages, change);
-            pages = pages.map((page, index) => (index === pages.length - 1 ? { ...page, images: [...page.images, ...missed] } : page));
-        }
+        const missedIds = prioritizePinned && !isLoadingMore ? possiblyMissedIds(shownPages(), loaded.pages, change) : [];
+        // An image can also be missing because it left the view, so the database decides.
+        const missed = missedIds.length > 0 ? await readInView(missedIds) : [];
+
+        const lastIndex = loaded.pages.length - 1;
+        let pages = loaded.pages.map((page, index) => ({
+            ...page,
+            images: change(index === lastIndex ? [...page.images, ...missed] : page.images),
+        }));
+        // Loading more returns the earlier pages as they were when it started: keep the current ones.
+        if (isLoadingMore) pages = [...shownPages(), ...pages.slice(shownPages().length)];
         pages = withoutEarlierCopies(pages);
         // A pin changed meanwhile moves its image, as it does when nothing is loading.
         return { ...loaded, pages: prioritizePinned ? withPinnedFirst(pages) : pages };
@@ -162,6 +169,13 @@ export const useImagesQuery = ({
     const prioritizePinned = filters.collectionId !== null;
 
     const buildWhere = () => buildSqlWhereClause(filters, privacyEnabled, settings.maskingMode, effectiveMaskedKeywords, allCollections);
+
+    const readInView = async (ids: string[]): Promise<AIImage[]> => {
+        if (useBrowserMocks) return [];
+        const { where, params, collectionId, loraName } = buildWhere();
+        const inView = `${where} AND images.id IN (${ids.map(() => '?').join(', ')})`;
+        return searchImages(inView, [...params, ...ids], ids.length, 'display_timestamp', 'DESC', true, collectionId, loraName);
+    };
 
     const query = useInfiniteQuery({
         queryKey: imagesQueryKey,
@@ -236,7 +250,7 @@ export const useImagesQuery = ({
                 return toImagesPage(images, sortOption);
             }
         },
-        persister: keepChangesWhileLoading(prioritizePinned),
+        persister: keepChangesWhileLoading(prioritizePinned, readInView),
         initialPageParam: undefined as PaginationCursor | undefined,
         getNextPageParam: (lastPage) => lastPage.nextCursor,
         placeholderData: (previousData, previousQuery) => {

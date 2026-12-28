@@ -169,16 +169,23 @@ describe('gallery paging over SQLite', () => {
             .sort(([a, left], [b, right]) => Math.floor(b / 3) - Math.floor(a / 3) || (left < right ? 1 : -1))
             .map(([, path]) => path);
 
-        const refreshAndPin = async (path: string, isPinned: boolean) => {
+        const savePin = (path: string, isPinned: boolean) => {
+            const write = beginImageFieldWrite('isPinned', [{ id: path, previous: !isPinned, next: isPinned }]);
+            showImageFieldWrite(onlyImage(path, (image) => ({ ...image, isPinned })));
+            pin(path, isPinned ? 1 : 0);
+            write.settle();
+        };
+
+        /** Refreshes three pages; saves the pin after the first one, and runs `afterSecondPage` after the next. */
+        const refreshAndPin = async (path: string, isPinned: boolean, afterSecondPage: () => void = () => {}) => {
             let reads = 0;
             mocks.getDb.mockResolvedValue({
                 select: async (sql: string, params: SQLInputValue[] = []) => {
                     const rows = db.prepare(sql).all(...params);
-                    if (sql.includes('LIMIT 1000') && (reads += 1) === 1) {
-                        const write = beginImageFieldWrite('isPinned', [{ id: path, previous: !isPinned, next: isPinned }]);
-                        showImageFieldWrite(onlyImage(path, (image) => ({ ...image, isPinned })));
-                        pin(path, isPinned ? 1 : 0);
-                        write.settle();
+                    if (sql.includes(`LIMIT ${PAGE_SIZE}`)) {
+                        reads += 1;
+                        if (reads === 1) savePin(path, isPinned);
+                        if (reads === 2) afterSecondPage();
                     }
                     return rows;
                 },
@@ -208,17 +215,28 @@ describe('gallery paging over SQLite', () => {
             await waitFor(() => expect(gallery.shown()).toEqual(newestFirst));
         });
 
-        it('does not bring back a pinned image that was removed meanwhile', async () => {
+        it('shows an image that was pinned and unpinned again', async () => {
             const gallery = await openGallery('date_desc', COLLECTION);
             await gallery.loadAll();
-            const removed = newestFirst[1500];
-            pin(removed, 1);
-            act(() => showImageFieldWrite(onlyImage(removed, (image) => ({ ...image, isPinned: true }))));
-            db.prepare('DELETE FROM collection_images WHERE image_id = ?').run(removed);
+            const changed = newestFirst[1500];
 
-            await act(async () => void (await queryClient.invalidateQueries({ queryKey: ['images'] })));
+            await refreshAndPin(changed, true, () => savePin(changed, false));
 
-            await waitFor(() => expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== removed)));
+            await waitFor(() => expect([...gallery.shown()].sort()).toEqual(byPath));
+        });
+
+        // A sync can take an image out of the collection while the gallery still shows it.
+        it.each([true, false])('does not bring back an image that left the collection (pinned: %s)', async (isPinned) => {
+            const left = newestFirst[1500];
+            if (!isPinned) pin(left, 1);
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await gallery.loadAll();
+            db.prepare('DELETE FROM collection_images WHERE image_id = ?').run(left);
+
+            await refreshAndPin(left, isPinned);
+
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+            expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== left));
         });
     });
 });
