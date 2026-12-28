@@ -7,7 +7,7 @@ import type { AppSettings, SortOption } from '../../types';
 import { getImageFieldsLight } from '../../services/db/repoUtils';
 import { createDefaultFilters } from '../../utils/filterState';
 import { applyOptimisticPinOrder } from '../../utils/imageOptimisticUpdates';
-import { updateImagesQueryCaches } from '../../utils/imageQueryCache';
+import { invalidateOtherPinViews, updateImagesQueryCaches } from '../../utils/imageQueryCache';
 import { beginImageFieldWrite } from '../../utils/imageFieldWrites';
 import { galleryImageHolder, onlyImage, registerLoadedImages, removeLoadedImages, showImageFieldWrite } from '../../utils/loadedImages';
 import { useImagesQuery } from '../useImagesQuery';
@@ -175,6 +175,29 @@ describe('gallery paging over SQLite', () => {
             pin(path, isPinned ? 1 : 0);
             write.settle();
         };
+
+        // The first load has no shown images to compare with, so the view is read again after it (#739).
+        it('shows an image that was pinned while the collection loaded for the first time', async () => {
+            const pinned = newestFirst[1500];
+            let saved = false;
+            mocks.getDb.mockResolvedValue({
+                select: async (sql: string, params: SQLInputValue[] = []) => {
+                    const rows = db.prepare(sql).all(...params);
+                    if (!saved && sql.includes(`LIMIT ${PAGE_SIZE}`)) {
+                        saved = true;
+                        savePin(pinned, true);
+                        invalidateOtherPinViews(queryClient, ['images', createDefaultFilters()]);
+                    }
+                    return rows;
+                },
+            });
+
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await waitFor(() => expect(gallery.shown()[0]).toBe(pinned));
+            await gallery.loadAll();
+
+            expect(gallery.shown()).toEqual([pinned, ...newestFirst.filter((path) => path !== pinned)]);
+        });
 
         /** Refreshes three pages and saves the pin after the first one. `afterCheck` runs once a missed image was looked up. */
         const refreshAndPin = async (

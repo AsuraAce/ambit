@@ -1,4 +1,4 @@
-import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
+import type { InfiniteData, Query, QueryClient, QueryKey } from '@tanstack/react-query';
 import type { AIImage, FilterState } from '../types';
 
 interface ImagesPage {
@@ -126,17 +126,36 @@ const showsCollection = (queryKey: QueryKey, collectionId: string): boolean => {
 };
 
 /**
- * Marks the views whose list depends on pins as outdated, except the one that already shows the change:
- * collections, which show pinned images first, and the pinned-only filter.
+ * Marks the gallery's views as outdated after a saved change, all of them or those that match `predicate`.
+ * A view that loads for the first time goes on with the read it started, which can be older than the change,
+ * and the end of that load clears the mark. Such a view is marked again then (#739).
  */
-export const invalidateOtherPinViews = (queryClient: QueryClient, shownQueryKey: QueryKey): Promise<void> =>
-    queryClient.invalidateQueries({
-        queryKey: ['images'],
-        predicate: ({ queryKey }) => {
-            const filters = queryKey[1] as Partial<FilterState> | undefined;
-            const dependsOnPins = !!filters?.collectionId || !!filters?.pinnedOnly;
-            return dependsOnPins && !queryKeysMatch(queryKey.slice(0, shownQueryKey.length), shownQueryKey);
-        },
+export const invalidateImageViews = (queryClient: QueryClient, predicate?: (query: Query) => boolean): void => {
+    const firstLoads = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['images'], predicate })
+        .filter(({ state }) => state.data === undefined && state.fetchStatus !== 'idle');
+
+    void queryClient.invalidateQueries({ queryKey: ['images'], predicate });
+
+    firstLoads.forEach((query) => {
+        // `fetch` joins the running load. One that fails or is left behind has no data that could be outdated.
+        query.fetch().then(
+            () => void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true }),
+            () => {}
+        );
+    });
+};
+
+/**
+ * Marks the views whose list depends on pins as outdated: collections, which show pinned images first, and
+ * the pinned-only filter. `shownQueryKey` is the view that already shows the change, if there is one.
+ */
+export const invalidateOtherPinViews = (queryClient: QueryClient, shownQueryKey?: QueryKey): void =>
+    invalidateImageViews(queryClient, ({ queryKey }) => {
+        const filters = queryKey[1] as Partial<FilterState> | undefined;
+        const dependsOnPins = !!filters?.collectionId || !!filters?.pinnedOnly;
+        return dependsOnPins && !(shownQueryKey && queryKeysMatch(queryKey.slice(0, shownQueryKey.length), shownQueryKey));
     });
 
 /**
