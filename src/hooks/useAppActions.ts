@@ -18,6 +18,7 @@ import { backfillParameterColumns } from '../services/db/maintenanceRepo';
 import { useLibraryStore } from '../stores/libraryStore';
 import {
     hasSameImageOrder,
+    invalidateImageViews,
     invalidateOtherPinViews,
     revertImageFields,
     revertImageFieldsInList,
@@ -162,7 +163,7 @@ export const useAppActions = ({
     // A bulk flag write that fails partway leaves the earlier images changed in the database, so
     // reload the gallery and collection counts from it after the rollback.
     const resyncAfterPartialFlagWrite = React.useCallback(() => {
-        void queryClient.invalidateQueries({ queryKey: ['images'] });
+        invalidateImageViews(queryClient);
         refreshCollectionsAfterImageFlagChange();
     }, [queryClient, refreshCollectionsAfterImageFlagChange]);
 
@@ -181,6 +182,9 @@ export const useAppActions = ({
             const deadline = flagWriteDeadline();
             const changes = flagChanges('isPinned', ids, isPinned, previousImages);
             const write = beginImageFieldWrite('isPinned', changes);
+            // After a sort or search change the previous list stays on screen while the open view loads. The
+            // pin then changed that list, and the open view needs a reload like the others (#739).
+            const shownQueryKey = queryClient.getQueryData(imagesQueryKey) ? imagesQueryKey : undefined;
             let written = 0;
             try {
                 for (const id of ids) {
@@ -190,9 +194,9 @@ export const useAppActions = ({
                 write.settle();
                 if (order) {
                     // Another view may not hold the image yet, and would never load it at its new place (#737).
-                    void invalidateOtherPinViews(queryClient, imagesQueryKey);
+                    invalidateOtherPinViews(queryClient, shownQueryKey);
                 } else {
-                    void queryClient.invalidateQueries({ queryKey: ['images'] });
+                    invalidateImageViews(queryClient);
                 }
                 refreshCollectionsAfterImageFlagChange();
             } catch (error) {

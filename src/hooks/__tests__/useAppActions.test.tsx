@@ -2,7 +2,7 @@ import type React from 'react';
 import { renderHook as renderPlainHook } from '@testing-library/react';
 import { renderHook, act, waitFor } from '../../test/testUtils';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/react-query';
 import { useAppActions } from '../useAppActions';
 import { useModalManager } from '../useModalManager';
 import type { ImagesQueryKey } from '../useImagesQuery';
@@ -1302,6 +1302,99 @@ describe('useAppActions', () => {
             await waitFor(() => expect([otherCollection, otherSort, pinnedOnly].map(outdated)).toEqual([true, true, true]));
             // The open view already shows the pin at its place, and the Library's order does not depend on pins.
             expect([mockImagesQueryKey, library].map(outdated)).toEqual([false, false]);
+        });
+
+        // A first load can have read its page before the pin was saved, and its end clears the outdated mark (#739).
+        describe('when a view loads for the first time while a pin is saved', () => {
+            const startFirstLoad = (queryClient: QueryClient, queryKey: readonly unknown[]) => {
+                let end!: (data: CachedImages) => void;
+                const queryFn = () => new Promise<CachedImages>((resolve) => (end = resolve));
+                const loading = queryClient.fetchQuery({ queryKey, queryFn });
+                return {
+                    end: () => act(async () => (end({ pages: [{ images: [] }] }), void (await loading))),
+                    isOutdated: () => queryClient.getQueryState(queryKey)?.isInvalidated,
+                };
+            };
+
+            it('marks another collection as outdated when its load ends', async () => {
+                const { result, queryClient } = renderWithCache();
+                const load = startFirstLoad(queryClient, ['images', { collectionId: 'col2' }, 'date_desc']);
+
+                await act(async () => result.current.handlePinImage('1', true, { showToast: false }));
+                await load.end();
+
+                await waitFor(() => expect(load.isOutdated()).toBe(true));
+            });
+
+            // After a sort change the previous list stays on screen until the new one is loaded.
+            it('marks the open view as outdated when the pin was set on the previous sort', async () => {
+                const { result, queryClient } = renderWithCache();
+                queryClient.removeQueries({ queryKey: mockImagesQueryKey });
+                const load = startFirstLoad(queryClient, mockImagesQueryKey);
+
+                await act(async () => result.current.handlePinImage('1', true, { showToast: false }));
+                await load.end();
+
+                await waitFor(() => expect(load.isOutdated()).toBe(true));
+            });
+
+            it('marks the open view as outdated when its load ends before the pin is saved', async () => {
+                let endPin!: () => void;
+                mockToggleImagePin.mockReturnValueOnce(new Promise<void>((resolve) => (endPin = resolve)));
+                const { result, queryClient } = renderWithCache();
+                queryClient.removeQueries({ queryKey: mockImagesQueryKey });
+                const load = startFirstLoad(queryClient, mockImagesQueryKey);
+
+                act(() => result.current.handlePinImage('1', true, { showToast: false }));
+                await load.end();
+                expect(load.isOutdated()).toBe(false);
+                await act(async () => endPin());
+
+                await waitFor(() => expect(load.isOutdated()).toBe(true));
+            });
+
+            it('marks a collection as outdated when only part of a selection could be pinned', async () => {
+                const { result, queryClient } = renderWithCache({ selectedIds: new Set(['1', '2']) });
+                const load = startFirstLoad(queryClient, ['images', { collectionId: 'col2' }, 'date_desc']);
+                mockToggleImagePin.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('database is locked'));
+
+                await act(async () => result.current.handleBulkPin());
+                await load.end();
+
+                await waitFor(() => expect(load.isOutdated()).toBe(true));
+            });
+
+            // Only a view that is on screen reads again by itself.
+            const openWhilePinning = async (firstRead: 'ends' | 'fails') => {
+                const { result, queryClient } = renderWithCache();
+                const page: CachedImages = { pages: [{ images: [] }] };
+                let settle!: () => void;
+                const read = vi
+                    .fn(async () => page)
+                    .mockImplementationOnce(
+                        () =>
+                            new Promise((resolve, reject) => {
+                                settle = () => (firstRead === 'ends' ? resolve(page) : reject(new Error('database is locked')));
+                            })
+                    );
+                const queryKey = ['images', { collectionId: 'col2' }, 'date_desc'];
+                const close = new QueryObserver(queryClient, { queryKey, queryFn: read, retry: false }).subscribe(() => {});
+
+                await act(async () => result.current.handlePinImage('1', true, { showToast: false }));
+                await act(async () => result.current.handlePinImage('2', true, { showToast: false }));
+                await act(async () => settle());
+                await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+                close();
+                return read;
+            };
+
+            it('reads an open view once more, however many pins were saved', async () => {
+                expect(await openWhilePinning('ends')).toHaveBeenCalledTimes(2);
+            });
+
+            it('does not read an open view again when its load failed', async () => {
+                expect(await openWhilePinning('fails')).toHaveBeenCalledTimes(1);
+            });
         });
 
         it('keeps a pin that landed while a favorite write was pending when the favorite fails', async () => {
