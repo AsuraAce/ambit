@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '../../../test/testUtils
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MaintenanceTab } from '../../../hooks/useMaintenanceData';
 import { useLibraryStore } from '../../../stores/libraryStore';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import { type AIImage, type VideoAsset, GeneratorTool } from '../../../types';
 import type { DeleteRemovedImagesResult } from '../../../bindings';
 import { findLoadedImage, removeLoadedImages, updateLoadedImage } from '../../../utils/loadedImages';
@@ -502,6 +503,9 @@ const renderView = (overrides: Partial<React.ComponentProps<typeof MaintenanceVi
     return { props, ...render(<MaintenanceView {...props} />) };
 };
 
+const setConfirmDelete = (confirmDelete: boolean) =>
+    useSettingsStore.setState((state) => ({ settings: { ...state.settings, confirmDelete } }));
+
 describe('MaintenanceView', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -528,10 +532,92 @@ describe('MaintenanceView', () => {
         thumbnailServiceMock.regenerateAllUnoptimized.mockResolvedValue(0);
         thumbnailConsumerRefreshMock.refreshThumbnailConsumers.mockResolvedValue(undefined);
         useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+        // Most tests here cover what a removal does, not the question before it.
+        setConfirmDelete(false);
     });
 
     afterEach(() => {
         vi.restoreAllMocks();
+        useSettingsStore.setState(useSettingsStore.getInitialState(), true);
+    });
+
+    describe('removing from the viewer with Confirm Deletions on', () => {
+        const openTwoMissing = () => {
+            setConfirmDelete(true);
+            maintenanceDataMock.localMissingImages = [
+                createImage({ id: 'missing-1', isMissing: true }),
+                createImage({ id: 'missing-2', isMissing: true }),
+            ];
+            const view = renderView({ onRemoveFromLibrary: vi.fn(async (ids: string[]) => removeLoadedImages(ids)) });
+            fireEvent.click(screen.getByText('Open Missing Viewer'));
+            return view;
+        };
+        const queryQuestion = () => screen.queryByRole('dialog', { name: 'Remove from Library?' });
+
+        it('asks above the viewer, and Cancel keeps the viewer on the same image', async () => {
+            const { props } = openTwoMissing();
+            fireEvent.click(screen.getByText('Viewer Next'));
+            fireEvent.click(screen.getByText('Viewer Cleanup'));
+
+            const question = screen.getByRole('dialog', { name: 'Remove from Library?' });
+            // The viewers are at 100 and the activity dock at 110.
+            expect(Number(question.parentElement?.style.zIndex)).toBeGreaterThan(110);
+            // Otherwise the arrow keys would change the image the question is about.
+            expect(screen.getByTestId('maintenance-viewer').getAttribute('data-shortcuts-blocked')).toBe('true');
+            fireEvent.click(screen.getByText('Cancel'));
+
+            await waitFor(() => expect(queryQuestion()).toBeNull());
+            expect(props.onRemoveFromLibrary).not.toHaveBeenCalled();
+            expect(screen.getByTestId('maintenance-viewer').getAttribute('data-image-id')).toBe('missing-2');
+            expect(screen.getByTestId('maintenance-viewer').getAttribute('data-shortcuts-blocked')).toBe('false');
+        });
+
+        it('removes only the image on screen after the user confirms', async () => {
+            const { props } = openTwoMissing();
+            fireEvent.click(screen.getByText('Viewer Next'));
+            fireEvent.click(screen.getByText('Viewer Cleanup'));
+            expect(props.onRemoveFromLibrary).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByText('Confirm'));
+
+            await waitFor(() => expect(screen.queryByTestId('maintenance-viewer')).toBeNull());
+            expect(props.onRemoveFromLibrary).toHaveBeenCalledExactlyOnceWith(['missing-2']);
+            await waitFor(() => expect(queryQuestion()).toBeNull());
+        });
+
+        it('asks for a video too', () => {
+            setConfirmDelete(true);
+            maintenanceDataMock.localMissingImages = [createVideo({ id: 'missing-video', isMissing: true })];
+            const { props } = renderView();
+            fireEvent.click(screen.getByText('Open Missing Viewer'));
+            fireEvent.click(screen.getByText('Video Cleanup'));
+
+            expect(queryQuestion()).not.toBeNull();
+            expect(props.onRemoveFromLibrary).not.toHaveBeenCalled();
+        });
+
+        it('drops the question when the image leaves the library meanwhile, and does not ask it again on the next image', async () => {
+            openTwoMissing();
+            fireEvent.click(screen.getByText('Viewer Cleanup'));
+            expect(queryQuestion()).not.toBeNull();
+            act(() => removeLoadedImages(['missing-1']));
+            await waitFor(() => expect(queryQuestion()).toBeNull());
+
+            fireEvent.click(screen.getByText('Open Missing Viewer'));
+            expect(screen.getByTestId('maintenance-viewer').getAttribute('data-image-id')).toBe('missing-2');
+            expect(queryQuestion()).toBeNull();
+        });
+
+        it('refuses during an owner switch instead of asking first', () => {
+            openTwoMissing();
+            startOwnerSwitchForTest();
+            try {
+                fireEvent.click(screen.getByText('Viewer Cleanup'));
+                expect(queryQuestion()).toBeNull();
+                expect(toastMock.addToast).toHaveBeenCalledWith(OWNER_SWITCH_TOAST, 'info');
+            } finally {
+                endOwnerSwitchForTest();
+            }
+        });
     });
 
     it.each(['image', 'video'] as const)('hydrates only the opened Removed %s for its viewer', async (mediaType) => {

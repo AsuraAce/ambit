@@ -118,6 +118,8 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
 
     const [viewingImageId, setViewingImageId] = useState<string | null>(null);
     const [viewerRevealGrantId, setViewerRevealGrantId] = useState<string | null>(null);
+    const [viewerRemovalId, setViewerRemovalId] = useState<string | null>(null);
+    const confirmDelete = useSettingsStore((state) => state.settings.confirmDelete);
     const [compareImages, setCompareImages] = useState<[AIImage, AIImage] | null>(null);
     const [removedAction, setRemovedAction] = useState<'restoring' | 'deleting' | null>(null);
     const privacyEnabled = useSettingsStore((state) => state.privacyEnabled);
@@ -241,6 +243,10 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         localIntermediateImages,
         activeImages,
     ]);
+
+    // The question is about the image on screen, so it goes away with that image.
+    if (viewerRemovalId !== null && viewerRemovalId !== targetImage?.id) setViewerRemovalId(null);
+    const isViewerShortcutBlocked = isShortcutBlocked || viewerRemovalId !== null;
 
     // Removed is left out: its images cannot be edited, and an image that leaves the library goes there.
     const changeLists = useCallback(
@@ -559,6 +565,12 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         untaggedScope,
         viewingImageId,
     ]);
+
+    const requestViewerCleanup = useCallback(() => {
+        if (refuseWriteDuringOwnerSwitch(addToast)) return;
+        if (confirmDelete) setViewerRemovalId(viewingImageId);
+        else void handleViewerCleanup();
+    }, [addToast, confirmDelete, handleViewerCleanup, viewingImageId]);
 
     const handleRegenerate = async (ids?: string[]) => {
         if (!onRegenerateThumbnails) return;
@@ -923,13 +935,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                         }}
                         onToggleFavorite={activeTab === 'trash' || !onToggleFavorite ? undefined : onToggleFavorite}
                         onTogglePin={activeTab === 'trash' ? undefined : onTogglePin}
-                        onDelete={
-                            activeTab === 'trash'
-                                ? undefined
-                                : () => {
-                                      void handleViewerCleanup();
-                                  }
-                        }
+                        onDelete={activeTab === 'trash' ? undefined : requestViewerCleanup}
                         onUpdateNotes={activeTab === 'trash' ? undefined : onUpdateNotes}
                         onUpdatePrompt={activeTab === 'trash' ? undefined : onUpdatePrompt}
                         onUpdateNegativePrompt={activeTab === 'trash' ? undefined : onUpdateNegativePrompt}
@@ -940,7 +946,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                         onSearch={onSearch}
                         onSetCollectionMembership={activeTab === 'trash' ? undefined : onSetCollectionMembership}
                         modelOptions={modelOptions}
-                        isShortcutBlocked={isShortcutBlocked}
+                        isShortcutBlocked={isViewerShortcutBlocked}
                         canNavigatePrevious={currentList.findIndex((item) => item.id === viewingImageId) > 0}
                         canNavigateNext={currentList.findIndex((item) => item.id === viewingImageId) < currentList.length - 1}
                     />
@@ -950,7 +956,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                         isOpen={true}
                         isMasked={isImageMasked(targetImage, privacyEnabled, maskedKeywords)}
                         initiallyRevealed={viewerRevealGrantId === targetImage.id}
-                        isShortcutBlocked={isShortcutBlocked}
+                        isShortcutBlocked={isViewerShortcutBlocked}
                         onClose={() => {
                             setViewerRevealGrantId(null);
                             setViewingImageId(null);
@@ -986,7 +992,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                         availableTags={availableTags}
                         modelOptions={modelOptions}
                         onOpenSettings={onOpenSettings}
-                        onDelete={activeTab === 'trash' ? undefined : handleViewerCleanup}
+                        onDelete={activeTab === 'trash' ? undefined : requestViewerCleanup}
                         onOpenReferencedImage={handleOpenReferencedImage}
                     />
                 ))}
@@ -1000,6 +1006,21 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                     onTogglePin={onTogglePin}
                 />
             )}
+
+            <ConfirmDialog
+                isOpen={viewerRemovalId !== null}
+                // Above the viewers (100) and the activity dock over them (110), as for the gallery viewer.
+                zIndex={120}
+                title="Remove from Library?"
+                message="Remove 1 item from Ambit while keeping the original file on disk? You can restore it later from Maintenance > Removed."
+                isDangerous
+                onConfirm={() => {
+                    // Closed first, so the viewer has the focus again and can hand it back when it closes.
+                    setViewerRemovalId(null);
+                    return handleViewerCleanup();
+                }}
+                onCancel={() => setViewerRemovalId(null)}
+            />
 
             <ConfirmDialog
                 isOpen={deleteConfirmationIds !== null}
