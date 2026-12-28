@@ -506,6 +506,8 @@ const renderView = (overrides: Partial<React.ComponentProps<typeof MaintenanceVi
 const setConfirmDelete = (confirmDelete: boolean) =>
     useSettingsStore.setState((state) => ({ settings: { ...state.settings, confirmDelete } }));
 
+const queryQuestion = () => screen.queryByRole('dialog', { name: 'Remove from Library?' });
+
 describe('MaintenanceView', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -552,7 +554,6 @@ describe('MaintenanceView', () => {
             fireEvent.click(screen.getByText('Open Missing Viewer'));
             return view;
         };
-        const queryQuestion = () => screen.queryByRole('dialog', { name: 'Remove from Library?' });
 
         it('asks above the viewer, and Cancel keeps the viewer on the same image', async () => {
             const { props } = openTwoMissing();
@@ -634,6 +635,125 @@ describe('MaintenanceView', () => {
                 endOwnerSwitchForTest();
             }
         });
+    });
+
+    describe.each([
+        { button: 'Remove from Library in Missing', tab: 'missing', select: 'Select All Missing', remove: 'Delete Missing' },
+        { button: 'Remove all from Library in Missing', tab: 'missing', select: null, remove: 'Purge Missing' },
+        { button: 'Remove from Library in Untagged', tab: 'untagged', select: 'Select All Untagged', remove: 'Remove Untagged' },
+    ])('$button with Confirm Deletions on', ({ tab, select, remove }) => {
+        const pressRemove = async () => {
+            if (select) fireEvent.click(await screen.findByText(select));
+            fireEvent.click(screen.getByText(remove));
+        };
+        const openList = async () => {
+            setConfirmDelete(true);
+            const listed = [createImage({ id: 'a' }), createImage({ id: 'b' })];
+            maintenanceDataMock.initializedTabs = new Set(['missing', 'untagged']);
+            if (tab === 'missing') maintenanceDataMock.localMissingImages = listed;
+            else maintenanceDataMock.localUntaggedImages = listed;
+            maintenanceDataMock.setLocalUntaggedImages.mockImplementation((update) => {
+                maintenanceDataMock.localUntaggedImages = update(maintenanceDataMock.localUntaggedImages);
+            });
+            const view = renderView();
+            fireEvent.click(screen.getByText(`Tab ${tab}`));
+            if (tab === 'untagged') await screen.findByTestId('untagged-tab');
+            return view;
+        };
+
+        it('says how many items leave, and Cancel keeps them and the selection', async () => {
+            const { props } = await openList();
+            await pressRemove();
+
+            expect(queryQuestion()?.textContent).toContain('Remove 2 items from Ambit');
+            expect(props.onRemoveFromLibrary).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByText('Cancel'));
+            await waitFor(() => expect(queryQuestion()).toBeNull());
+            expect(props.onRemoveFromLibrary).not.toHaveBeenCalled();
+
+            // Without selecting again.
+            fireEvent.click(screen.getByText(remove));
+            expect(queryQuestion()?.textContent).toContain('Remove 2 items from Ambit');
+        });
+
+        it('removes them once after the user confirms, even with a second click', async () => {
+            const { props } = await openList();
+            await pressRemove();
+            const confirm = screen.getByText('Confirm');
+            fireEvent.click(confirm);
+            fireEvent.click(confirm);
+
+            await waitFor(() => expect(queryQuestion()).toBeNull());
+            expect(props.onRemoveFromLibrary).toHaveBeenCalledExactlyOnceWith(['a', 'b']);
+            expect(maintenanceDataMock.refreshData.mock.calls.filter(([refreshed]) => refreshed === tab)).toHaveLength(1);
+        });
+
+        it('leaves out an item that left the list meanwhile, and drops the question with the last one', async () => {
+            const { props } = await openList();
+            await pressRemove();
+            act(() => removeLoadedImages(['a']));
+            expect(queryQuestion()?.textContent).toContain('Remove 1 item from Ambit');
+
+            const confirm = screen.getByText('Confirm');
+            act(() => removeLoadedImages(['b']));
+            // Still clickable while it fades out.
+            fireEvent.click(confirm);
+            await waitFor(() => expect(queryQuestion()).toBeNull());
+            expect(props.onRemoveFromLibrary).not.toHaveBeenCalled();
+        });
+
+        // A reload would change the list under the question.
+        it('holds back reloads while it asks', async () => {
+            const isPaused = () => maintenanceDataMock.recordPaused.mock.lastCall?.[0];
+            await openList();
+            expect(isPaused()).toBe(false);
+            await pressRemove();
+            expect(isPaused()).toBe(true);
+            fireEvent.click(screen.getByText('Cancel'));
+            expect(isPaused()).toBe(false);
+        });
+
+        it('refuses during an owner switch instead of asking first', async () => {
+            await openList();
+            startOwnerSwitchForTest();
+            try {
+                await pressRemove();
+                expect(queryQuestion()).toBeNull();
+                expect(toastMock.addToast).toHaveBeenCalledWith(OWNER_SWITCH_TOAST, 'info');
+            } finally {
+                endOwnerSwitchForTest();
+            }
+        });
+    });
+
+    it.each([
+        ['only the selected items', ['Range Missing', 'Delete Missing'], ['a'], '1 item'],
+        ['only the items listed when it asked', ['Purge Missing'], ['a', 'b'], '2 items'],
+    ])('the list question removes %s', async (_name, clicks, removed, count) => {
+        setConfirmDelete(true);
+        const listed = [createImage({ id: 'a' }), createImage({ id: 'b' })];
+        maintenanceDataMock.localMissingImages = listed;
+        const { props } = renderView();
+        clicks.forEach((label) => fireEvent.click(screen.getByText(label)));
+
+        maintenanceDataMock.localMissingImages = [...listed, createImage({ id: 'new' })];
+        act(() => useLibraryStore.getState().incrementLibraryContentVersion());
+        expect(screen.getByTestId('missing-count').textContent).toBe('3');
+        expect(queryQuestion()?.textContent).toContain(`Remove ${count} from Ambit`);
+        fireEvent.click(screen.getByText('Confirm'));
+
+        await waitFor(() => expect(queryQuestion()).toBeNull());
+        expect(props.onRemoveFromLibrary).toHaveBeenCalledExactlyOnceWith(removed);
+    });
+
+    // Missing lists items whose file is gone, so the question must not promise to keep the file.
+    it('does not say in Missing that the files stay on disk', () => {
+        setConfirmDelete(true);
+        maintenanceDataMock.localMissingImages = [createImage({ id: 'a', isMissing: true })];
+        renderView();
+        fireEvent.click(screen.getByText('Purge Missing'));
+        expect(queryQuestion()?.textContent).toContain('Remove 1 item from Ambit?');
+        expect(queryQuestion()?.textContent).not.toContain('keeping');
     });
 
     it.each(['image', 'video'] as const)('hydrates only the opened Removed %s for its viewer', async (mediaType) => {

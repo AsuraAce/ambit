@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
+import { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AIImage, GeneratorTool, isVideoAsset, type SourceKind, type VideoGenerationMode } from '../../../types';
 import { DuplicateFinder } from './DuplicateFinder';
@@ -64,6 +64,9 @@ interface MaintenanceViewProps {
     modelOptions?: readonly string[];
 }
 
+/** Where the user asked to remove items: the open viewer, the selected items of a list, or all of Missing. */
+type RemovalSource = 'viewer' | 'selected' | 'allMissing';
+
 // Lazy load LibraryHealth
 const LibraryHealth = React.lazy(() => import('./LibraryHealth').then((m) => ({ default: m.LibraryHealth })));
 
@@ -118,9 +121,8 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
 
     const [viewingImageId, setViewingImageId] = useState<string | null>(null);
     const [viewerRevealGrantId, setViewerRevealGrantId] = useState<string | null>(null);
-    const [viewerRemovalId, setViewerRemovalId] = useState<string | null>(null);
-    // The dialog still takes clicks while it fades out, so only the first answer counts.
-    const awaitsViewerRemovalAnswerRef = useRef(false);
+    const [askedRemoval, setAskedRemoval] = useState<{ from: RemovalSource; ids: string[] } | null>(null);
+    const awaitsRemovalAnswerRef = useRef(false);
     const confirmDelete = useSettingsStore((state) => state.settings.confirmDelete);
     const [compareImages, setCompareImages] = useState<[AIImage, AIImage] | null>(null);
     const [removedAction, setRemovedAction] = useState<'restoring' | 'deleting' | null>(null);
@@ -141,7 +143,12 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     useEffect(() => () => onViewerOpenChange(false), [onViewerOpenChange]);
 
     // --- Data Hooks ---
-    const isReloadPaused = viewingImageId !== null || compareImages !== null || deleteConfirmationIds !== null || removedAction !== null;
+    const isReloadPaused =
+        viewingImageId !== null ||
+        compareImages !== null ||
+        askedRemoval !== null ||
+        deleteConfirmationIds !== null ||
+        removedAction !== null;
     const {
         isLoading,
         initializedTabs,
@@ -246,9 +253,19 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         activeImages,
     ]);
 
-    // The question is about the image on screen, so it goes away with that image.
-    if (viewerRemovalId !== null && viewerRemovalId !== targetImage?.id) setViewerRemovalId(null);
-    const isViewerShortcutBlocked = isShortcutBlocked || viewerRemovalId !== null;
+    // The question is about what the user sees, so items that left meanwhile are out, and it goes away with the last one.
+    const removalIds = useMemo(() => {
+        if (!askedRemoval) return [];
+        const shownIds = new Set(askedRemoval.from === 'viewer' ? [targetImage?.id] : currentList.map((image) => image.id));
+        return askedRemoval.ids.filter((id) => shownIds.has(id));
+    }, [askedRemoval, currentList, targetImage]);
+    if (askedRemoval && removalIds.length === 0) setAskedRemoval(null);
+    const isAskingRemoval = removalIds.length > 0;
+    // The dialog still takes clicks while it fades out, so only the first answer counts.
+    useLayoutEffect(() => {
+        awaitsRemovalAnswerRef.current = isAskingRemoval;
+    }, [isAskingRemoval]);
+    const isViewerShortcutBlocked = isShortcutBlocked || isAskingRemoval;
 
     // Removed is left out: its images cannot be edited, and an image that leaves the library goes there.
     const changeLists = useCallback(
@@ -439,7 +456,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         setFetchedMissingImages((previous) => withoutImages(previous, new Set(ids)));
     }, []);
 
-    const handleDeleteSelected = async () => {
+    const handleDeleteSelected = () => {
         const ids = Array.from(selectedIds);
         if (ids.length === 0) return;
 
@@ -457,6 +474,10 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             return;
         }
 
+        requestRemoval('selected', ids);
+    };
+
+    const removeSelected = async (ids: string[]) => {
         try {
             await onRemoveFromLibrary(ids);
         } catch (error) {
@@ -510,8 +531,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         }
     };
 
-    const handlePurgeMissing = async () => {
-        const ids = missingImages.map((i) => i.id);
+    const purgeMissing = async (ids: string[]) => {
         try {
             await onRemoveFromLibrary(ids);
         } catch (error) {
@@ -526,15 +546,14 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         }
     };
 
-    const handleViewerCleanup = useCallback(async () => {
-        const id = viewingImageId!;
+    const removeViewed = async (ids: string[]) => {
         try {
-            await onRemoveFromLibrary([id]);
+            await onRemoveFromLibrary(ids);
         } catch (error) {
             console.error('[Maintenance] Viewer cleanup failed', error);
             return;
         }
-        dropScannedMissing([id]);
+        dropScannedMissing(ids);
         setViewerRevealGrantId(null);
         setViewingImageId(null);
 
@@ -556,32 +575,27 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         } catch (error) {
             console.error('[Maintenance] Viewer cleanup completed, but the view failed to refresh', error);
         }
-    }, [
-        activeTab,
-        dropScannedMissing,
-        includeUpgradeable,
-        intermediatesScope,
-        onRemoveFromLibrary,
-        refreshData,
-        thumbnailsScope,
-        untaggedScope,
-        viewingImageId,
-    ]);
+    };
 
-    const requestViewerCleanup = useCallback(() => {
+    const removeFrom: Record<RemovalSource, (ids: string[]) => Promise<void>> = {
+        viewer: removeViewed,
+        selected: removeSelected,
+        allMissing: purgeMissing,
+    };
+
+    const requestRemoval = (from: RemovalSource, ids: string[]) => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        if (!confirmDelete) {
-            void handleViewerCleanup();
-            return;
-        }
-        awaitsViewerRemovalAnswerRef.current = true;
-        setViewerRemovalId(viewingImageId);
-    }, [addToast, confirmDelete, handleViewerCleanup, viewingImageId]);
+        if (confirmDelete) setAskedRemoval({ from, ids });
+        else void removeFrom[from](ids);
+    };
 
-    const closeViewerRemoval = useCallback(() => {
-        awaitsViewerRemovalAnswerRef.current = false;
-        setViewerRemovalId(null);
-    }, []);
+    const requestViewerCleanup = () => requestRemoval('viewer', [viewingImageId!]);
+    const handlePurgeMissing = () =>
+        requestRemoval(
+            'allMissing',
+            missingImages.map((image) => image.id)
+        );
+    const closeRemoval = useCallback(() => setAskedRemoval(null), []);
 
     const handleRegenerate = async (ids?: string[]) => {
         if (!onRegenerateThumbnails) return;
@@ -695,6 +709,10 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     const activeTabLabel = MAINTENANCE_TABS.find((tab) => tab.id === activeTab)?.label ?? activeTab;
     const showsScanPlaceholder = activeTab !== 'trash' && activeTab !== 'missing' && !initializedTabs.has(activeTab);
     const showsInitialLoadError = hasActiveLoadError && !hasLoadedActiveTab;
+    const isOneRemoval = removalIds.length === 1;
+    // The files of Missing items are already gone, so there the question cannot promise to keep them.
+    const keptFiles = activeTab === 'missing' ? '' : ` while keeping the original ${isOneRemoval ? 'file' : 'files'} on disk`;
+    const removalMessage = `Remove ${removalIds.length} ${isOneRemoval ? 'item' : 'items'} from Ambit${keptFiles}? You can restore ${isOneRemoval ? 'it' : 'them'} later from Maintenance > Removed.`;
     const activePanelState = showsInitialLoadError ? 'error' : showsScanPlaceholder ? 'placeholder' : 'content';
 
     return (
@@ -1019,19 +1037,19 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             )}
 
             <ConfirmDialog
-                isOpen={viewerRemovalId !== null}
+                isOpen={isAskingRemoval}
                 // Above the viewers (100).
                 zIndex={120}
                 title="Remove from Library?"
-                message="Remove 1 item from Ambit while keeping the original file on disk? You can restore it later from Maintenance > Removed."
+                message={removalMessage}
                 isDangerous
                 onConfirm={() => {
-                    if (!awaitsViewerRemovalAnswerRef.current) return;
+                    if (!askedRemoval || !awaitsRemovalAnswerRef.current) return;
                     // Closed first, so the viewer has the focus again and can hand it back when it closes.
-                    closeViewerRemoval();
-                    return handleViewerCleanup();
+                    closeRemoval();
+                    return removeFrom[askedRemoval.from](removalIds);
                 }}
-                onCancel={closeViewerRemoval}
+                onCancel={closeRemoval}
             />
 
             <ConfirmDialog

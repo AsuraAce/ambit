@@ -16,6 +16,8 @@ Most Maintenance actions change Ambit's local catalog, not your original image f
 | Restore to Library | Moves selected Removed records back into the active library | Not touched |
 | Delete File in Removed | Destructive path for selected Removed records; clears generation data only after OS-trash success or when the source is already missing | Moved to OS trash when the action succeeds |
 
+Remove from Library and Remove all from Library ask first while Settings > General > Confirm Deletions is on.
+
 If you are unsure, prefer scans, repairs, rescans, and restore actions before actions that remove records or delete files.
 
 ## Maintenance Areas
