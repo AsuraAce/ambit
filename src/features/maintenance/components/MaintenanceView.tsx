@@ -119,6 +119,8 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     const [viewingImageId, setViewingImageId] = useState<string | null>(null);
     const [viewerRevealGrantId, setViewerRevealGrantId] = useState<string | null>(null);
     const [viewerRemovalId, setViewerRemovalId] = useState<string | null>(null);
+    // The dialog still takes clicks while it fades out, so only the first answer counts.
+    const awaitsViewerRemovalAnswerRef = useRef(false);
     const confirmDelete = useSettingsStore((state) => state.settings.confirmDelete);
     const [compareImages, setCompareImages] = useState<[AIImage, AIImage] | null>(null);
     const [removedAction, setRemovedAction] = useState<'restoring' | 'deleting' | null>(null);
@@ -568,9 +570,18 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
 
     const requestViewerCleanup = useCallback(() => {
         if (refuseWriteDuringOwnerSwitch(addToast)) return;
-        if (confirmDelete) setViewerRemovalId(viewingImageId);
-        else void handleViewerCleanup();
+        if (!confirmDelete) {
+            void handleViewerCleanup();
+            return;
+        }
+        awaitsViewerRemovalAnswerRef.current = true;
+        setViewerRemovalId(viewingImageId);
     }, [addToast, confirmDelete, handleViewerCleanup, viewingImageId]);
+
+    const closeViewerRemoval = useCallback(() => {
+        awaitsViewerRemovalAnswerRef.current = false;
+        setViewerRemovalId(null);
+    }, []);
 
     const handleRegenerate = async (ids?: string[]) => {
         if (!onRegenerateThumbnails) return;
@@ -1009,17 +1020,18 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
 
             <ConfirmDialog
                 isOpen={viewerRemovalId !== null}
-                // Above the viewers (100) and the activity dock over them (110), as for the gallery viewer.
+                // Above the viewers (100).
                 zIndex={120}
                 title="Remove from Library?"
                 message="Remove 1 item from Ambit while keeping the original file on disk? You can restore it later from Maintenance > Removed."
                 isDangerous
                 onConfirm={() => {
+                    if (!awaitsViewerRemovalAnswerRef.current) return;
                     // Closed first, so the viewer has the focus again and can hand it back when it closes.
-                    setViewerRemovalId(null);
+                    closeViewerRemoval();
                     return handleViewerCleanup();
                 }}
-                onCancel={() => setViewerRemovalId(null)}
+                onCancel={closeViewerRemoval}
             />
 
             <ConfirmDialog

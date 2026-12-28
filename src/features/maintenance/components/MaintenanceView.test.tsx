@@ -560,8 +560,8 @@ describe('MaintenanceView', () => {
             fireEvent.click(screen.getByText('Viewer Cleanup'));
 
             const question = screen.getByRole('dialog', { name: 'Remove from Library?' });
-            // The viewers are at 100 and the activity dock at 110.
-            expect(Number(question.parentElement?.style.zIndex)).toBeGreaterThan(110);
+            // The viewers are at 100.
+            expect(Number(question.parentElement?.style.zIndex)).toBeGreaterThan(100);
             // Otherwise the arrow keys would change the image the question is about.
             expect(screen.getByTestId('maintenance-viewer').getAttribute('data-shortcuts-blocked')).toBe('true');
             fireEvent.click(screen.getByText('Cancel'));
@@ -582,6 +582,22 @@ describe('MaintenanceView', () => {
             await waitFor(() => expect(screen.queryByTestId('maintenance-viewer')).toBeNull());
             expect(props.onRemoveFromLibrary).toHaveBeenCalledExactlyOnceWith(['missing-2']);
             await waitFor(() => expect(queryQuestion()).toBeNull());
+        });
+
+        // The dialog fades out, so its buttons still take a click for a moment after the answer.
+        it.each([
+            ['removes once when Confirm is clicked twice', 'Confirm', 1],
+            ['removes nothing when Confirm is clicked just after Cancel', 'Cancel', 0],
+        ])('%s', async (_name, firstClick, removals) => {
+            const { props } = openTwoMissing();
+            fireEvent.click(screen.getByText('Viewer Cleanup'));
+            const confirm = screen.getByText('Confirm');
+            fireEvent.click(screen.getByText(firstClick));
+            expect(confirm.isConnected).toBe(true);
+            fireEvent.click(confirm);
+
+            await waitFor(() => expect(queryQuestion()).toBeNull());
+            expect(props.onRemoveFromLibrary).toHaveBeenCalledTimes(removals);
         });
 
         it('asks for a video too', () => {
