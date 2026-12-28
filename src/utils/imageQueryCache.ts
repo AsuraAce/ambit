@@ -1,5 +1,5 @@
 import type { InfiniteData, QueryClient, QueryKey } from '@tanstack/react-query';
-import type { AIImage } from '../types';
+import type { AIImage, FilterState } from '../types';
 
 interface ImagesPage {
     images: AIImage[];
@@ -124,6 +124,20 @@ const showsCollection = (queryKey: QueryKey, collectionId: string): boolean => {
     const filters = queryKey[1];
     return typeof filters === 'object' && filters !== null && 'collectionId' in filters && filters.collectionId === collectionId;
 };
+
+/**
+ * Marks the views whose list depends on pins as outdated, except the one that already shows the change:
+ * collections, which show pinned images first, and the pinned-only filter.
+ */
+export const invalidateOtherPinViews = (queryClient: QueryClient, shownQueryKey: QueryKey): Promise<void> =>
+    queryClient.invalidateQueries({
+        queryKey: ['images'],
+        predicate: ({ queryKey }) => {
+            const filters = queryKey[1] as Partial<FilterState> | undefined;
+            const dependsOnPins = !!filters?.collectionId || !!filters?.pinnedOnly;
+            return dependsOnPins && !queryKeysMatch(queryKey.slice(0, shownQueryKey.length), shownQueryKey);
+        },
+    });
 
 /**
  * Drops images from the gallery's saved pages: everywhere for images that left the library, or with

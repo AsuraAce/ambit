@@ -8,7 +8,8 @@ import { getImageFieldsLight } from '../../services/db/repoUtils';
 import { createDefaultFilters } from '../../utils/filterState';
 import { applyOptimisticPinOrder } from '../../utils/imageOptimisticUpdates';
 import { updateImagesQueryCaches } from '../../utils/imageQueryCache';
-import { galleryImageHolder, registerLoadedImages, removeLoadedImages } from '../../utils/loadedImages';
+import { beginImageFieldWrite } from '../../utils/imageFieldWrites';
+import { galleryImageHolder, onlyImage, registerLoadedImages, removeLoadedImages, showImageFieldWrite } from '../../utils/loadedImages';
 import { useImagesQuery } from '../useImagesQuery';
 
 const mocks = vi.hoisted(() => ({ getDb: vi.fn() }));
@@ -92,8 +93,8 @@ describe('gallery paging over SQLite', () => {
 
     const pin = (path: string, isPinned: number) => db.prepare('UPDATE images SET is_pinned = ? WHERE id = ?').run(isPinned, path);
 
-    const openGallery = async (sortOption: SortOption, collectionId: string | null = null) => {
-        const filters = createDefaultFilters({ collectionId });
+    const openGallery = async (sortOption: SortOption, collectionId: string | null = null, favoritesOnly = false) => {
+        const filters = createDefaultFilters({ collectionId, favoritesOnly });
         const { result } = renderHook(() => useImagesQuery({ filters, sortOption, settings, privacyEnabled: false, allCollections: [] }), {
             wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
         });
@@ -160,5 +161,114 @@ describe('gallery paging over SQLite', () => {
         await gallery.loadAll();
 
         expect(gallery.shown()).toEqual(byPath.slice(PAGE_SIZE));
+    });
+
+    // A refresh reads the loaded pages one after another, so a pin can be saved between two of them (#737).
+    describe('when a pin is saved after the first page of a refresh was read', () => {
+        const newestFirst = [...paths.entries()]
+            .sort(([a, left], [b, right]) => Math.floor(b / 3) - Math.floor(a / 3) || (left < right ? 1 : -1))
+            .map(([, path]) => path);
+
+        const savePin = (path: string, isPinned: boolean) => {
+            const write = beginImageFieldWrite('isPinned', [{ id: path, previous: !isPinned, next: isPinned }]);
+            showImageFieldWrite(onlyImage(path, (image) => ({ ...image, isPinned })));
+            pin(path, isPinned ? 1 : 0);
+            write.settle();
+        };
+
+        /** Refreshes three pages and saves the pin after the first one. `afterCheck` runs once a missed image was looked up. */
+        const refreshAndPin = async (
+            path: string,
+            isPinned: boolean,
+            { afterSecondPage = () => {}, afterCheck = () => {} }: { afterSecondPage?: () => void; afterCheck?: () => void } = {}
+        ) => {
+            let reads = 0;
+            mocks.getDb.mockResolvedValue({
+                select: async (sql: string, params: SQLInputValue[] = []) => {
+                    const rows = db.prepare(sql).all(...params);
+                    if (sql.includes(`LIMIT ${PAGE_SIZE}`)) {
+                        reads += 1;
+                        if (reads === 1) savePin(path, isPinned);
+                        if (reads === 2) afterSecondPage();
+                    } else if (sql.includes('images.id IN (')) {
+                        afterCheck();
+                    }
+                    return rows;
+                },
+            });
+            await act(async () => void (await queryClient.invalidateQueries({ queryKey: ['images'] })));
+            expect(reads).toBe(3);
+        };
+
+        it('shows an image that was pinned', async () => {
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await gallery.loadAll();
+            const pinned = newestFirst[1500];
+
+            await refreshAndPin(pinned, true);
+
+            await waitFor(() => expect(gallery.shown()).toEqual([pinned, ...newestFirst.filter((path) => path !== pinned)]));
+        });
+
+        it('shows an image that was unpinned once, at its sorted place', async () => {
+            const unpinned = newestFirst[1500];
+            pin(unpinned, 1);
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await gallery.loadAll();
+
+            await refreshAndPin(unpinned, false);
+
+            await waitFor(() => expect(gallery.shown()).toEqual(newestFirst));
+        });
+
+        it('shows an image that was pinned and unpinned again', async () => {
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await gallery.loadAll();
+            const changed = newestFirst[1500];
+
+            await refreshAndPin(changed, true, { afterSecondPage: () => savePin(changed, false) });
+
+            await waitFor(() => expect([...gallery.shown()].sort()).toEqual(byPath));
+        });
+
+        // A sync can take an image out of the collection while the gallery still shows it.
+        it.each([true, false])('does not bring back an image that left the collection (pinned: %s)', async (isPinned) => {
+            const left = newestFirst[1500];
+            if (!isPinned) pin(left, 1);
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await gallery.loadAll();
+            db.prepare('DELETE FROM collection_images WHERE image_id = ?').run(left);
+
+            await refreshAndPin(left, isPinned);
+
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+            expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== left));
+        });
+
+        it('does not bring back an image that no longer matches the filters', async () => {
+            db.exec('UPDATE images SET is_favorite = 1');
+            const gallery = await openGallery('date_desc', COLLECTION, true);
+            await gallery.loadAll();
+            const unfavorited = newestFirst[1500];
+            db.prepare('UPDATE images SET is_favorite = 0 WHERE id = ?').run(unfavorited);
+
+            await refreshAndPin(unfavorited, true);
+
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+            expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== unfavorited));
+        });
+
+        it('does not bring back an image that is removed while it is looked up', async () => {
+            const gallery = await openGallery('date_desc', COLLECTION);
+            await gallery.loadAll();
+            const removed = newestFirst[1500];
+            const afterCheck = vi.fn(() => removeLoadedImages([removed]));
+
+            await refreshAndPin(removed, true, { afterCheck });
+
+            expect(afterCheck).toHaveBeenCalledOnce();
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+            expect(gallery.shown()).toEqual(newestFirst.filter((path) => path !== removed));
+        });
     });
 });

@@ -46,22 +46,28 @@ export const useLoadedImages = (view: LoadedImageView, holder: LoadedImageHolder
     );
 };
 
+const changesByRead = new WeakMap<Promise<unknown>, ListChange>();
+
 /**
- * Reads images from the database for an open view. `applyTo` puts the changes made on screen while the
- * read ran, and those still being saved when it started, on the images it returned.
+ * The changes to put on images that `reading` returns from the database: those made on screen until it
+ * ends, and those still being saved now. Asking again for the same promise continues the same record, so
+ * a load that is tried again keeps the changes made during its first try (#737).
  */
-export const readWithChanges = async <T>(read: () => Promise<T>, applyTo: (result: T, change: ListChange) => T): Promise<T> => {
-    const changes = recordChanges(pendingImageFieldChange());
-    try {
-        return applyTo(await read(), changes.apply);
-    } finally {
-        changes.stop();
-    }
+export const changesDuring = (reading: Promise<unknown>): ListChange => {
+    const known = changesByRead.get(reading);
+    if (known) return known;
+    const { apply, stop } = recordChanges(pendingImageFieldChange());
+    changesByRead.set(reading, apply);
+    reading.then(stop, stop);
+    return apply;
 };
 
-/** `readWithChanges` for a read that returns one list. */
-export const readImagesWithChanges = (read: () => Promise<AIImage[]>): Promise<AIImage[]> =>
-    readWithChanges(read, (images, change) => change(images));
+/** Reads a list of images from the database for an open view, with the changes made while the read ran. */
+export const readImagesWithChanges = async (read: () => Promise<AIImage[]>): Promise<AIImage[]> => {
+    const reading = read();
+    const change = changesDuring(reading);
+    return change(await reading);
+};
 
 /**
  * The image as an open view shows it, or undefined when no view holds it. The views' copies can differ, as a

@@ -7,6 +7,7 @@ import { saveMetadataEdit } from '../../services/metadataEdits';
 import { createDefaultFilters } from '../../utils/filterState';
 import { beginImageFieldWrite } from '../../utils/imageFieldWrites';
 import { galleryImageHolder, registerLoadedImages, removeLoadedImages, updateLoadedImage } from '../../utils/loadedImages';
+import { countRunningReadsForTests } from '../../utils/runningReads';
 import { useImagesQuery } from '../useImagesQuery';
 
 const mocks = vi.hoisted(() => ({ searchImages: vi.fn(), updateImageMetadataFields: vi.fn() }));
@@ -157,6 +158,74 @@ describe('useImagesQuery: changes made while images load', () => {
 
         await waitFor(() => expect(gallery.find('b0')).toBeDefined());
         expect(gallery.find('a0')?.notes).toBe('edited');
+    });
+
+    // The second try goes on after the pages the first one read, which may have missed the change (#737).
+    describe('when a refresh fails once and is tried again', () => {
+        const refreshWithRetry = async (whileFirstTryRuns: () => void, betweenTries: () => void = () => {}) => {
+            let tryAgain!: () => void;
+            const retryStarted = new Promise<void>((resolve) => (tryAgain = resolve));
+            queryClient.setDefaultOptions({ queries: { retry: 1, retryDelay: () => (tryAgain(), 20) } });
+            const reads = heldReads();
+            const gallery = openGallery();
+            const [first, second] = [fullPage('a'), [image('b0')]];
+            await reads.end(0, first);
+            await act(async () => void gallery.result.current.fetchNextPage());
+            await reads.end(1, second);
+            await waitFor(() => expect(gallery.find('b0')).toBeDefined());
+
+            await reload();
+            await reads.end(2, first);
+            await reads.started(4);
+            act(whileFirstTryRuns);
+            await reads.fail(3);
+            await retryStarted;
+            act(betweenTries);
+            await reads.end(4, second);
+            await waitFor(() => expect(gallery.result.current.isFetching).toBe(false));
+            return gallery;
+        };
+
+        it('keeps a favorite set during the first try', async () => {
+            const gallery = await refreshWithRetry(() => {
+                const write = beginImageFieldWrite('isFavorite', [{ id: 'a0', previous: false, next: true }]);
+                write.settle();
+            });
+            expect(gallery.find('a0')?.isFavorite).toBe(true);
+        });
+
+        it('leaves out an image removed during the first try', async () => {
+            const gallery = await refreshWithRetry(() => removeLoadedImages(['a0']));
+            expect(gallery.find('a0')).toBeUndefined();
+            expect(gallery.shown()).toHaveLength(PAGE_SIZE);
+        });
+
+        it('keeps an edit made between the two tries', async () => {
+            const gallery = await refreshWithRetry(
+                () => {},
+                () => updateLoadedImage('a0', (current) => ({ ...current, notes: 'edited' }))
+            );
+            expect(gallery.find('a0')?.notes).toBe('edited');
+        });
+    });
+
+    it('stops recording changes when a load ends, also when it fails or its view is left', async () => {
+        const reads = heldReads();
+        const loaded = openGallery();
+        await reads.end(0, [image('a')]);
+        await waitFor(() => expect(loaded.find('a')).toBeDefined());
+        expect(countRunningReadsForTests()).toBe(0);
+
+        await reload();
+        await reads.started(2);
+        expect(countRunningReadsForTests()).toBe(1);
+        await reads.fail(1);
+        await waitFor(() => expect(countRunningReadsForTests()).toBe(0));
+
+        await reload();
+        await reads.started(3);
+        loaded.close();
+        await waitFor(() => expect(countRunningReadsForTests()).toBe(0));
     });
 
     it('keeps a prompt edit that was still being saved when the load started', async () => {

@@ -23,6 +23,9 @@ export const recordChanges = (first: ListChange): { apply: ListChange; stop: () 
     };
 };
 
+/** For tests only: the number of reads that still record changes. */
+export const countRunningReadsForTests = (): number => runningReads.size;
+
 /** Applies `change` to a list; returns the same list when no image in it changed. */
 export const changeImages = (images: AIImage[], change: ImageChange): AIImage[] => {
     const next = images.map(change);
