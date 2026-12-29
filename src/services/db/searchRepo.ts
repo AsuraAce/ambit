@@ -128,6 +128,10 @@ interface ModelStatsRow {
     count: number;
 }
 
+interface ScopedFacetCountRow extends ModelStatsRow {
+    facet_type: string;
+}
+
 interface PromptBatchRow {
     rowid: number;
     positive_prompt: string | null;
@@ -138,8 +142,8 @@ export interface GetFacetsOptions {
     collectionId?: string;
     loraName?: string;
     scopedCountOverrides?: Partial<Record<FacetType, ScopedFacetCountInput>>;
-    /** Runs the scoped counts one after another, so they do not all read the library at once. */
-    countOneTypeAtATime?: boolean;
+    /** Runs the searches behind the scoped counts one after another, so they do not all read the library at once. */
+    countOneSearchAtATime?: boolean;
 }
 
 export interface ScopedFacetCountInput {
@@ -810,112 +814,73 @@ const buildScopedImageQueryParts = (
     };
 };
 
-const buildScopedFacetCountSql = (cacheType: string, cteSql: string): string | null => {
-    switch (cacheType) {
-        case 'checkpoints':
-            return `
-                ${cteSql}
-                SELECT COALESCE(resolved_model_name, model_name, 'Unknown') AS name, count(*) AS count
-                FROM filtered_images
-                GROUP BY name
-            `;
-        case 'loras': {
-            const nameExpr = resourceReferenceSql('il.lora_name');
-            return `
-                ${cteSql}
-                SELECT COALESCE(${nameExpr}, 'Unknown') AS name, count(DISTINCT si.id) AS count
-                FROM filtered_images si
-                JOIN image_loras il ON il.image_id = si.id
-                GROUP BY ${nameExpr}
-            `;
-        }
-        case 'embeddings': {
-            const nameExpr = resourceReferenceSql('ie.embedding_name');
-            return `
-                ${cteSql}
-                SELECT COALESCE(${nameExpr}, 'Unknown') AS name, count(DISTINCT si.id) AS count
-                FROM filtered_images si
-                JOIN image_embeddings ie ON ie.image_id = si.id
-                GROUP BY ${nameExpr}
-            `;
-        }
-        case 'hypernetworks': {
-            const nameExpr = resourceReferenceSql('ih.hypernetwork_name');
-            return `
-                ${cteSql}
-                SELECT COALESCE(${nameExpr}, 'Unknown') AS name, count(DISTINCT si.id) AS count
-                FROM filtered_images si
-                JOIN image_hypernetworks ih ON ih.image_id = si.id
-                GROUP BY ${nameExpr}
-            `;
-        }
-        case 'control_nets': {
-            const nameExpr = resourceReferenceSql('ic.controlnet_name');
-            return `
-                ${cteSql}
-                SELECT COALESCE(${nameExpr}, 'Unknown') AS name, count(DISTINCT si.id) AS count
-                FROM filtered_images si
-                JOIN image_controlnets ic ON ic.image_id = si.id
-                GROUP BY ${nameExpr}
-            `;
-        }
-        case 'ip_adapters': {
-            const nameExpr = resourceReferenceSql('ii.ipadapter_name');
-            return `
-                ${cteSql}
-                SELECT COALESCE(${nameExpr}, 'Unknown') AS name, count(DISTINCT si.id) AS count
-                FROM filtered_images si
-                JOIN image_ipadapters ii ON ii.image_id = si.id
-                GROUP BY ${nameExpr}
-            `;
-        }
-        case 'tools':
-            return `
-                ${cteSql}
-                SELECT COALESCE(tool, 'Unknown') AS name, count(*) AS count
-                FROM filtered_images
-                GROUP BY name
-            `;
-        default:
-            return null;
-    }
+const resourceFacetCountSql = (cacheType: string, table: string, nameColumn: string): string => {
+    const nameExpr = resourceReferenceSql(`r.${nameColumn}`);
+    return `
+        SELECT '${cacheType}' AS facet_type, COALESCE(${nameExpr}, 'Unknown') AS name, count(DISTINCT si.id) AS count
+        FROM filtered_images si
+        JOIN ${table} r ON r.image_id = si.id
+        GROUP BY ${nameExpr}
+    `;
 };
 
+/** Counts one filter list over `filtered_images`. */
+const FACET_COUNT_SQL: ReadonlyMap<string, string> = new Map([
+    [
+        'checkpoints',
+        `
+        SELECT 'checkpoints' AS facet_type, COALESCE(resolved_model_name, model_name, 'Unknown') AS name, count(*) AS count
+        FROM filtered_images
+        GROUP BY name
+    `,
+    ],
+    ['loras', resourceFacetCountSql('loras', 'image_loras', 'lora_name')],
+    ['embeddings', resourceFacetCountSql('embeddings', 'image_embeddings', 'embedding_name')],
+    ['hypernetworks', resourceFacetCountSql('hypernetworks', 'image_hypernetworks', 'hypernetwork_name')],
+    ['control_nets', resourceFacetCountSql('control_nets', 'image_controlnets', 'controlnet_name')],
+    ['ip_adapters', resourceFacetCountSql('ip_adapters', 'image_ipadapters', 'ipadapter_name')],
+    [
+        'tools',
+        `
+        SELECT 'tools' AS facet_type, COALESCE(tool, 'Unknown') AS name, count(*) AS count
+        FROM filtered_images
+        GROUP BY name
+    `,
+    ],
+]);
+
+/** Counts all the given lists from one search for the matching images (#349). */
 const getScopedFacetCountMaps = async (
-    whereClause: string,
-    params: unknown[],
-    cacheTypes: string[],
-    collectionId?: string,
-    loraName?: string
+    { whereClause, params, collectionId, loraName }: ScopedFacetCountInput,
+    cacheTypes: string[]
 ): Promise<Map<string, Map<string, number>>> => {
-    const scopedParts = buildScopedImageQueryParts(
-        whereClause,
-        params,
-        collectionId,
-        loraName,
-        ['images.id AS id', 'images.resolved_model_name AS resolved_model_name', 'images.model_name AS model_name', 'images.tool AS tool'],
-        { defaultFromClause: `FROM ${countSourceFor(whereClause || DEFAULT_VISIBLE_WHERE)} AS images` }
-    );
+    const countMaps = new Map(cacheTypes.map((cacheType) => [cacheType, new Map<string, number>()]));
+    const countSql = cacheTypes.flatMap((cacheType) => FACET_COUNT_SQL.get(cacheType) ?? []);
+    if (countSql.length === 0) return countMaps;
 
-    const queries = cacheTypes.map(async (cacheType) => {
-        const sql = buildScopedFacetCountSql(cacheType, scopedParts.cteSql);
-        if (!sql) return [cacheType, new Map<string, number>()] as const;
-
-        const rows = await timeDbCall(`facets.scoped.${cacheType}`, scopedParts.reason, () =>
-            selectReadonly<ModelStatsRow[]>(sql, scopedParts.queryParams)
-        );
-
-        return [
-            cacheType,
-            rows.reduce((counts, row) => {
-                const key = normalizeFacetCountKey(row.name);
-                counts.set(key, (counts.get(key) ?? 0) + row.count);
-                return counts;
-            }, new Map<string, number>()),
-        ] as const;
+    const { fromClause, scopedWhere, queryParams, reason } = buildScopedImageSourceParts(whereClause, params, collectionId, loraName, {
+        defaultFromClause: `FROM ${countSourceFor(whereClause || DEFAULT_VISIBLE_WHERE)} AS images`,
     });
+    // Sorted by ID, as the resource tables are: a broad filter otherwise reads their pages again and again
+    // on this connection's small cache.
+    const sql = `
+        WITH filtered_images AS MATERIALIZED (
+            SELECT images.id AS id, images.resolved_model_name AS resolved_model_name,
+                images.model_name AS model_name, images.tool AS tool
+            ${fromClause}
+            ${scopedWhere}
+            ORDER BY images.id
+        )
+        ${countSql.join(' UNION ALL ')}
+    `;
+    const rows = await timeDbCall('facets.scoped', reason, () => selectReadonly<ScopedFacetCountRow[]>(sql, queryParams));
 
-    return new Map(await Promise.all(queries));
+    for (const row of rows) {
+        const counts = countMaps.get(row.facet_type);
+        const key = normalizeFacetCountKey(row.name);
+        counts?.set(key, (counts.get(key) ?? 0) + row.count);
+    }
+    return countMaps;
 };
 
 const buildLibraryStatsSummary = (
@@ -1177,37 +1142,31 @@ export const getFacets = async (
             collectionId: options.collectionId,
             loraName: options.loraName,
         };
-        const scopedCountInputsByCacheType = new Map<string, ScopedFacetCountInput>();
+        // Lists that count the same images share one search.
+        const cacheTypesByScopedInput = new Map<ScopedFacetCountInput, string[]>();
         const shouldUseScopedFacetOverlayByCacheType = new Map<string, boolean>();
 
         for (const facetType of types) {
             const cacheType = cacheTypeMap[facetType];
             const scopedInput = options.scopedCountOverrides?.[facetType] ?? defaultScopedCountInput;
-            scopedCountInputsByCacheType.set(cacheType, scopedInput);
-            shouldUseScopedFacetOverlayByCacheType.set(
-                cacheType,
+            const shouldUseScopedFacetOverlay =
                 (cacheType === 'tools' || assetScope !== 'local') &&
-                    !isDefaultGlobalScope(scopedInput.whereClause, scopedInput.params, scopedInput.collectionId, scopedInput.loraName)
-            );
+                !isDefaultGlobalScope(scopedInput.whereClause, scopedInput.params, scopedInput.collectionId, scopedInput.loraName);
+            shouldUseScopedFacetOverlayByCacheType.set(cacheType, shouldUseScopedFacetOverlay);
+            if (shouldUseScopedFacetOverlay) {
+                cacheTypesByScopedInput.set(scopedInput, [...(cacheTypesByScopedInput.get(scopedInput) ?? []), cacheType]);
+            }
         }
 
         const scopedCountMaps = new Map<string, Map<string, number>>();
-        const countScopedType = async ([cacheType, scopedInput]: [string, ScopedFacetCountInput]) => {
-            if (!shouldUseScopedFacetOverlayByCacheType.get(cacheType)) return;
-
-            const countMaps = await getScopedFacetCountMaps(
-                scopedInput.whereClause,
-                scopedInput.params,
-                [cacheType],
-                scopedInput.collectionId,
-                scopedInput.loraName
-            );
-            scopedCountMaps.set(cacheType, countMaps.get(cacheType) as Map<string, number>);
+        const countScopedTypes = async ([scopedInput, scopedTypes]: [ScopedFacetCountInput, string[]]) => {
+            const countMaps = await getScopedFacetCountMaps(scopedInput, scopedTypes);
+            countMaps.forEach((counts, cacheType) => scopedCountMaps.set(cacheType, counts));
         };
-        if (options.countOneTypeAtATime) {
-            for (const entry of scopedCountInputsByCacheType) await countScopedType(entry);
+        if (options.countOneSearchAtATime) {
+            for (const entry of cacheTypesByScopedInput) await countScopedTypes(entry);
         } else {
-            await Promise.all(Array.from(scopedCountInputsByCacheType, countScopedType));
+            await Promise.all(Array.from(cacheTypesByScopedInput, countScopedTypes));
         }
 
         const [cacheRows, diskRows] = await Promise.all([

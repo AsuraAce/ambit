@@ -43,16 +43,10 @@ const createFacetDb = (
             return diskRows;
         }
         if (/scoped_(?:count_)?images AS images/.test(normalizedSql)) {
-            if (normalizedSql.includes("COALESCE(tool, 'Unknown')")) return scopedRows.tools ?? deriveScopedRows(cacheRows, 'tools');
-            if (normalizedSql.includes('JOIN image_loras')) return scopedRows.loras ?? deriveScopedRows(cacheRows, 'loras');
-            if (normalizedSql.includes('JOIN image_embeddings')) return scopedRows.embeddings ?? deriveScopedRows(cacheRows, 'embeddings');
-            if (normalizedSql.includes('JOIN image_hypernetworks'))
-                return scopedRows.hypernetworks ?? deriveScopedRows(cacheRows, 'hypernetworks');
-            if (normalizedSql.includes('JOIN image_controlnets'))
-                return scopedRows.control_nets ?? deriveScopedRows(cacheRows, 'control_nets');
-            if (normalizedSql.includes('JOIN image_ipadapters'))
-                return scopedRows.ip_adapters ?? deriveScopedRows(cacheRows, 'ip_adapters');
-            return scopedRows.checkpoints ?? deriveScopedRows(cacheRows, 'checkpoints');
+            const counted = Array.from(normalizedSql.matchAll(/SELECT '(\w+)' AS facet_type/g), ([, facetType]) => facetType);
+            return counted.flatMap((facetType) =>
+                (scopedRows[facetType] ?? deriveScopedRows(cacheRows, facetType)).map((row) => ({ facet_type: facetType, ...row }))
+            );
         }
         return cacheRows;
     }),
@@ -560,11 +554,11 @@ describe('searchRepo getFacets', () => {
     });
 
     it.each([
-        { countOneTypeAtATime: true, mostAtOnce: 1 },
-        { countOneTypeAtATime: false, mostAtOnce: 3 },
+        { countOneSearchAtATime: true, mostAtOnce: 1 },
+        { countOneSearchAtATime: false, mostAtOnce: 3 },
     ])(
-        'runs at most $mostAtOnce of three scoped counts at once with countOneTypeAtATime=$countOneTypeAtATime',
-        async ({ countOneTypeAtATime, mostAtOnce }) => {
+        'runs at most $mostAtOnce of three different searches at once with countOneSearchAtATime=$countOneSearchAtATime',
+        async ({ countOneSearchAtATime, mostAtOnce }) => {
             const rows = [
                 { facet_type: 'checkpoints', resource_name: 'Flux', count: 8 },
                 { facet_type: 'loras', resource_name: 'Detail', count: 6 },
@@ -585,7 +579,11 @@ describe('searchRepo getFacets', () => {
             const { getFacets } = await import('../searchRepo');
 
             const facets = await getFacets('WHERE privacy_hidden = ?', [0], ['checkpoints', 'loras', 'embeddings'], {
-                countOneTypeAtATime,
+                countOneSearchAtATime,
+                scopedCountOverrides: {
+                    checkpoints: { whereClause: 'WHERE privacy_hidden = ? AND steps = 1', params: [0] },
+                    loras: { whereClause: 'WHERE privacy_hidden = ? AND steps = 2', params: [0] },
+                },
             });
 
             expect(peak).toBe(mostAtOnce);
@@ -1783,7 +1781,7 @@ describe('searchRepo scoped stats queries', () => {
             db,
             (value) => value.includes('scoped_count_images AS images') && value.includes('JOIN image_loras')
         ) as [string, unknown[]];
-        expect(scopedSql).toContain("instr(il.lora_name, ' (')");
+        expect(scopedSql).toContain("instr(r.lora_name, ' (')");
         expect(scopedSql).toContain('GROUP BY CASE');
     });
 

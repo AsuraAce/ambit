@@ -2181,8 +2181,8 @@ pub struct ValidFacetNames {
 /// This is used for drill-down filtering - hiding facets that have no images
 /// in the current filter context.
 ///
-/// OPTIMIZATION: Uses a single UNION ALL query instead of 5 separate queries
-/// to reduce database round-trips and allow SQLite to share table scans.
+/// The matching images are found once and shared by every list, and each list looks up
+/// its distinct names, not every image's, in the facet cache (#349).
 #[tauri::command(rename_all = "camelCase")]
 #[specta::specta]
 pub async fn get_valid_facet_names(
@@ -2280,21 +2280,6 @@ fn prefix_valid_facet_where_columns(clause: &str) -> String {
     .to_string()
 }
 
-fn push_valid_facet_branch_params(
-    all_params: &mut Vec<Value>,
-    collection_id: Option<&str>,
-    lora_name: Option<&str>,
-    sql_params: &[Value],
-) {
-    if let Some(cid) = collection_id {
-        all_params.push(Value::Text(cid.to_string()));
-    }
-    if let Some(lora) = lora_name {
-        all_params.push(Value::Text(lora.to_string()));
-    }
-    all_params.extend(sql_params.iter().cloned());
-}
-
 fn resource_clean_ref_sql(column: &str) -> String {
     format!(
         "CASE
@@ -2313,11 +2298,13 @@ fn resource_lookup_sql(column: &str) -> String {
     )
 }
 
-fn resource_facet_cache_join_sql(facet_type: &str, column: &str) -> String {
-    let clean_ref = resource_clean_ref_sql(column);
-    let lookup = resource_lookup_sql(column);
+fn valid_resource_names_sql(facet_type: &str, table: &str, column: &str) -> String {
+    let clean_ref = resource_clean_ref_sql("used.name");
+    let lookup = resource_lookup_sql("used.name");
     format!(
-        "JOIN facet_cache fc ON fc.facet_type = '{facet_type}'
+        "SELECT '{facet_type}', fc.resource_name
+         FROM (SELECT DISTINCT r.{column} AS name FROM matched JOIN {table} r ON r.image_id = matched.id) used
+         JOIN facet_cache fc ON fc.facet_type = '{facet_type}'
             AND fc.resource_name IS NOT NULL
             AND fc.resource_name != ''
             AND (
@@ -2327,13 +2314,8 @@ fn resource_facet_cache_join_sql(facet_type: &str, column: &str) -> String {
     )
 }
 
-fn get_valid_facet_names_for_query(
-    conn: &rusqlite::Connection,
-    where_clause: &str,
-    sql_params: Vec<Value>,
-    collection_id: Option<&str>,
-    lora_name: Option<&str>,
-) -> Result<ValidFacetNames, String> {
+/// Binds the collection, then the LoRA, then the filter's own values, each once.
+fn valid_facet_names_sql(where_clause: &str, in_collection: bool, with_lora: bool) -> String {
     let requested_where = where_clause.trim();
     let requested_conditions = requested_where
         .strip_prefix("WHERE ")
@@ -2346,12 +2328,13 @@ fn get_valid_facet_names_for_query(
     };
 
     // A collection outside the current owner scope gives no names (#572).
-    let collection_join = collection_id
-        .map(|_| {
-            "JOIN collection_images ci_filter ON ci_filter.image_id = i.id AND ci_filter.collection_id = ?              AND ci_filter.collection_id IN (SELECT id FROM scoped_collections)"
-        })
-        .unwrap_or("");
-    let lora_join = if lora_name.is_some() {
+    let collection_join = if in_collection {
+        "JOIN collection_images ci_filter ON ci_filter.image_id = i.id AND ci_filter.collection_id = ?
+            AND ci_filter.collection_id IN (SELECT id FROM scoped_collections)"
+    } else {
+        ""
+    };
+    let lora_join = if with_lora {
         let clean_lora = resource_clean_ref_sql("il_filter.lora_name");
         format!(
             "JOIN image_loras il_filter ON il_filter.image_id = i.id AND ({clean_lora}) COLLATE NOCASE = ?"
@@ -2360,50 +2343,55 @@ fn get_valid_facet_names_for_query(
         String::new()
     };
     let prefixed = prefix_valid_facet_where_columns(&base_where);
-    let checkpoint_cache_join =
-        "JOIN facet_cache fc ON fc.facet_type = 'checkpoints'
+
+    format!(
+        "WITH matched AS MATERIALIZED (
+             SELECT i.id AS id, i.model_hash AS model_hash, i.resolved_model_name AS resolved_model_name, i.tool AS tool
+             FROM scoped_images i {collection_join} {lora_join} {prefixed}
+         )
+         SELECT 'checkpoints' AS facet_type, fc.resource_name AS name
+         FROM (SELECT DISTINCT model_hash, resolved_model_name FROM matched) used
+         JOIN facet_cache fc ON fc.facet_type = 'checkpoints'
             AND fc.resource_name IS NOT NULL
             AND fc.resource_name != ''
             AND (
-                (i.model_hash IS NOT NULL AND fc.resource_hash = i.model_hash)
-                OR LOWER(fc.resource_name) = LOWER(COALESCE(NULLIF(i.resolved_model_name, ''), 'Unknown'))
-            )";
-    let lora_cache_join = resource_facet_cache_join_sql("loras", "il.lora_name");
-    let embedding_cache_join = resource_facet_cache_join_sql("embeddings", "ie.embedding_name");
-    let hypernetwork_cache_join =
-        resource_facet_cache_join_sql("hypernetworks", "ih.hypernetwork_name");
-    let controlnet_cache_join = resource_facet_cache_join_sql("control_nets", "cn.controlnet_name");
-    let ipadapter_cache_join = resource_facet_cache_join_sql("ip_adapters", "ip.ipadapter_name");
+                (used.model_hash IS NOT NULL AND fc.resource_hash = used.model_hash)
+                OR LOWER(fc.resource_name) = LOWER(COALESCE(NULLIF(used.resolved_model_name, ''), 'Unknown'))
+            )
+         UNION ALL {loras}
+         UNION ALL {embeddings}
+         UNION ALL {hypernetworks}
+         UNION ALL
+         SELECT 'tools', fc.resource_name
+         FROM (SELECT DISTINCT tool FROM matched) used
+         JOIN facet_cache fc ON fc.facet_type = 'tools' AND fc.resource_name = COALESCE(used.tool, 'Unknown')
+         UNION ALL {control_nets}
+         UNION ALL {ip_adapters}",
+        loras = valid_resource_names_sql("loras", "image_loras", "lora_name"),
+        embeddings = valid_resource_names_sql("embeddings", "image_embeddings", "embedding_name"),
+        hypernetworks =
+            valid_resource_names_sql("hypernetworks", "image_hypernetworks", "hypernetwork_name"),
+        control_nets =
+            valid_resource_names_sql("control_nets", "image_controlnets", "controlnet_name"),
+        ip_adapters = valid_resource_names_sql("ip_adapters", "image_ipadapters", "ipadapter_name"),
+    )
+}
 
-    let combined_query = format!(
-        "SELECT 'checkpoints' as facet_type, fc.resource_name as name FROM scoped_images i {coll} {lora} {checkpoint_cache} {where}
-         UNION ALL
-         SELECT 'loras', fc.resource_name FROM image_loras il JOIN scoped_images i ON i.id = il.image_id {coll} {lora} {lora_cache} {where}
-         UNION ALL
-         SELECT 'embeddings', fc.resource_name FROM image_embeddings ie JOIN scoped_images i ON i.id = ie.image_id {coll} {lora} {embedding_cache} {where}
-         UNION ALL
-         SELECT 'hypernetworks', fc.resource_name FROM image_hypernetworks ih JOIN scoped_images i ON i.id = ih.image_id {coll} {lora} {hypernetwork_cache} {where}
-         UNION ALL
-         SELECT 'tools', fc.resource_name FROM scoped_images i {coll} {lora} JOIN facet_cache fc ON fc.facet_type = 'tools' AND fc.resource_name = COALESCE(i.tool, 'Unknown') {where}
-         UNION ALL
-         SELECT 'control_nets', fc.resource_name FROM image_controlnets cn JOIN scoped_images i ON i.id = cn.image_id {coll} {lora} {controlnet_cache} {where}
-         UNION ALL
-         SELECT 'ip_adapters', fc.resource_name FROM image_ipadapters ip JOIN scoped_images i ON i.id = ip.image_id {coll} {lora} {ipadapter_cache} {where}",
-        coll = collection_join,
-        lora = lora_join.as_str(),
-        checkpoint_cache = checkpoint_cache_join,
-        lora_cache = lora_cache_join,
-        embedding_cache = embedding_cache_join,
-        hypernetwork_cache = hypernetwork_cache_join,
-        controlnet_cache = controlnet_cache_join,
-        ipadapter_cache = ipadapter_cache_join,
-        where = prefixed
-    );
-
-    let mut all_params: Vec<Value> = Vec::new();
-    for _ in 0..7 {
-        push_valid_facet_branch_params(&mut all_params, collection_id, lora_name, &sql_params);
-    }
+fn get_valid_facet_names_for_query(
+    conn: &rusqlite::Connection,
+    where_clause: &str,
+    sql_params: Vec<Value>,
+    collection_id: Option<&str>,
+    lora_name: Option<&str>,
+) -> Result<ValidFacetNames, String> {
+    let combined_query =
+        valid_facet_names_sql(where_clause, collection_id.is_some(), lora_name.is_some());
+    let all_params: Vec<Value> = [collection_id, lora_name]
+        .into_iter()
+        .flatten()
+        .map(|value| Value::Text(value.to_string()))
+        .chain(sql_params)
+        .collect();
 
     let mut checkpoints: Vec<String> = Vec::new();
     let mut loras: Vec<String> = Vec::new();
@@ -4030,6 +4018,55 @@ mod tests {
         assert_eq!(result.checkpoints, vec!["CollectionModel"]);
         assert_eq!(result.embeddings, vec!["CollectionEmbedding"]);
         assert!(!result.embeddings.contains(&"OutsideEmbedding".to_string()));
+    }
+
+    #[test]
+    fn test_valid_facet_names_fill_every_list_from_one_search() {
+        let conn = create_valid_facet_conn();
+        conn.execute_batch(
+            "UPDATE images SET model_hash = 'renamed' WHERE id = 'img-a';
+             UPDATE facet_cache SET resource_hash = 'renamed' WHERE resource_name = 'OutsideModel';
+             INSERT INTO images (id, path, timestamp, positive_prompt) VALUES ('img-bare', 'bare.png', 300, 'portrait');
+             INSERT INTO image_hypernetworks (image_id, hypernetwork_name) VALUES ('img-a', 'Hyper'), ('img-b', 'OutsideHyper');
+             INSERT INTO image_controlnets (image_id, controlnet_name) VALUES ('img-a', 'Canny.safetensors'), ('img-b', 'OutsideNet');
+             INSERT INTO image_ipadapters (image_id, ipadapter_name) VALUES ('img-a', 'Face:0.5'), ('img-b', 'OutsideFace');
+             INSERT INTO facet_cache (facet_type, resource_name, count) VALUES
+             ('hypernetworks', 'Hyper', 1), ('hypernetworks', 'OutsideHyper', 1), ('control_nets', 'Canny', 1),
+             ('control_nets', 'OutsideNet', 1), ('ip_adapters', 'Face', 1), ('ip_adapters', 'OutsideFace', 1),
+             ('checkpoints', 'Unknown', 1), ('tools', 'Unknown', 1);",
+        )
+        .unwrap();
+
+        let filter = "WHERE is_deleted = 0 AND positive_prompt LIKE ?";
+        let result = get_valid_facet_names_for_query(
+            &conn,
+            filter,
+            vec![Value::Text("%portrait%".to_string())],
+            None,
+            None,
+        )
+        .unwrap();
+
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        // 'OutsideModel' shares the hash of an image that matches, so it stays in the list.
+        assert_eq!(
+            sorted(result.checkpoints),
+            vec!["CollectionModel", "OutsideModel", "Unknown"]
+        );
+        assert_eq!(result.loras, vec!["CollectionLora"]);
+        assert_eq!(result.embeddings, vec!["CollectionEmbedding"]);
+        assert_eq!(result.hypernetworks, vec!["Hyper"]);
+        assert_eq!(result.control_nets, vec!["Canny"]);
+        assert_eq!(result.ip_adapters, vec!["Face"]);
+        assert_eq!(sorted(result.tools), vec!["Automatic1111", "Unknown"]);
+
+        // One filter per list made this take half a minute on a large library (#349).
+        let sql = valid_facet_names_sql(filter, true, true);
+        assert_eq!(sql.matches("positive_prompt LIKE ?").count(), 1);
+        assert_eq!(sql.matches('?').count(), 3);
     }
 
     #[test]
