@@ -148,6 +148,33 @@ describe('prompt search over SQLite', () => {
         expect(lastPlan().filter((step) => step === 'SCAN image_prompts')).toHaveLength(1);
     });
 
+    // A filter that leaves less than a page of matches would make the walk along the sort index pass over every
+    // image of the library, so SQLite must stay free to start from the filter's own index.
+    it.each([
+        ['pinned images', { searchQuery: 'a', pinnedOnly: true }, []],
+        ['a field in the search', { searchQuery: 'a steps:20' }, ['fox']],
+        ['a filter inside a smart collection', { searchQuery: 'a', collectionId: 'smart' }, ['fox']],
+    ] as Array<[string, Partial<FilterState>, string[]]>)('does not walk the library for a word with %s', async (_name, filters, found) => {
+        sqlite.exec(`
+            CREATE INDEX idx_test_steps ON images(steps, display_timestamp DESC, id);
+            CREATE INDEX idx_test_pinned ON images(is_pinned, display_timestamp DESC, id);
+        `);
+        const smart = { id: 'smart', name: 'smart', filters: createDefaultFilters({ searchQuery: 'steps:20' }) } as Collection;
+        const { where: sql, params } = where(filters, [smart]);
+
+        expect(await ids(sql, params, 1000, 'display_timestamp')).toEqual(found);
+        expect(lastPlan()[0]).toMatch(/^SEARCH images USING INDEX idx_test_/);
+        expect(lastPlan()).toContainEqual(expect.stringMatching(/^SEARCH image_prompts .*image_id=\?/));
+    });
+
+    it('walks the sort index for a smart collection that only searches words', async () => {
+        const smart = { id: 'smart', name: 'smart', filters: createDefaultFilters({ searchQuery: 'fox OR owl -red' }) } as Collection;
+        const { where: sql, params } = where({ collectionId: 'smart', searchQuery: 'snowy' }, [smart]);
+
+        expect((await ids(sql, params, 1000, 'display_timestamp')).sort()).toEqual(['owl', 'owlOther']);
+        expect(lastPlan()[0]).toContain('USING COVERING INDEX idx_images_display_timestamp');
+    });
+
     // A common word fills the page within the first rows of the sort index. Starting from the list of all
     // its matches, or reading an image row before its prompt matches, takes far longer in a large library.
     describe.each([

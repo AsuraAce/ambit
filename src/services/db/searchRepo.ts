@@ -7,7 +7,7 @@ import { WORD_CLOUD_CONFIG } from '../../config/wordCloud';
 import { getAssetMatchKey, resolveAssetMatchKey, uniqueAssetAliases } from '../../utils/assetIdentity';
 import { describeDbQueryReason, timeDbCall } from '../../utils/dbTiming';
 import { commands } from '../../bindings';
-import { joinPrompts, PROMPT_SEARCH_START, resourceReferenceEqualsSql, resourceReferenceSql } from '../../utils/sqlHelpers';
+import { joinPrompts, lookUpPrompts, resourceReferenceEqualsSql, resourceReferenceSql, searchesOnlyPrompts } from '../../utils/sqlHelpers';
 
 export interface LibraryStats {
     totalItems?: number;
@@ -581,8 +581,10 @@ export const searchImages = async (
 
     // A prompt search walks the index of the sort order with only the prompts beside it, and reads the wide image
     // row only for a match: a common word fills the page within a few rows, a rare one passes over most images.
-    // Pins first has no such index, so it starts from the matches.
-    const alongSort = !prioritizePinned && !collectionId && !loraName && finalWhere.includes(PROMPT_SEARCH_START);
+    // Another filter may leave too few images to fill the page, and that walk would then pass over the whole library:
+    // SQLite picks the start, and the prompts of what it finds are looked up. Pins first has no sort index, so it
+    // starts from the matches.
+    const alongSort = !prioritizePinned && !collectionId && !loraName && searchesOnlyPrompts(finalWhere);
     const sortColumn = alongSort ? 'sort_value' : `images.${sortField}`;
     const idColumn = alongSort ? 'sorted_id' : 'images.id';
 
@@ -702,10 +704,11 @@ export const searchImages = async (
         CROSS JOIN image_prompts ON image_prompts.image_id = sorted_id
         CROSS JOIN scoped_images AS images ON images.id = sorted_id`
         : 'FROM scoped_images AS images';
+    const unpinnedWhere = alongSort ? joinPrompts(finalWhere) : lookUpPrompts(finalWhere);
     const query = `
         SELECT ${getImageFieldsLight()}
         ${fromClause}
-        ${alongSort ? joinPrompts(finalWhere) : finalWhere}
+        ${prioritizePinned ? finalWhere : unpinnedWhere}
         ${cursorWhere.sql}
         ${orderBy} 
         LIMIT ${limit}

@@ -37,6 +37,13 @@ export const lookUpPrompts = (where: string): string =>
 /** The same prompt search for a read that joins `image_prompts` itself. */
 export const joinPrompts = (where: string): string => where.replaceAll(PROMPT_SEARCH_START, '(');
 
+const PROMPT_SEARCH_AND_VISIBILITY =
+    /^(?:WHERE|AND|OR|[\s()]|invoke_scope_hidden = 0|is_deleted = 0|privacy_hidden = 0|IFNULL\(is_(?:intermediate|grid|invoke_asset)_gen, 0\) = 0|id IN \(SELECT image_id FROM image_prompts WHERE |prompt_text (?:NOT )?LIKE \?)*$/;
+
+/** Whether a query looks for words in prompts and has no other filter than the usual visibility terms. */
+export const searchesOnlyPrompts = (where: string): boolean =>
+    where.includes(PROMPT_SEARCH_START) && PROMPT_SEARCH_AND_VISIBILITY.test(where);
+
 const buildEffectiveDateConditions = (bounds: DateFilterBounds): { conditions: string[]; params: SqlParam[] } => {
     const wallBounds = toPhotoWallTimeBounds(bounds);
     const conditions: string[] = [];

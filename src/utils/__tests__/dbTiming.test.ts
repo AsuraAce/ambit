@@ -34,6 +34,10 @@ describe('dbTiming', () => {
                 'detail'
             )
         ).toBe('collection+lora+prompt-like+negative-prompt-like+date+privacy+resource-exists');
+        // Looking up prompts is not a resource filter.
+        expect(
+            describeDbQueryReason('EXISTS (SELECT 1 FROM image_prompts WHERE image_id = id AND prompt_text LIKE ?)', 'collection-1')
+        ).toBe('collection+prompt-like');
     });
 
     it('logs duration for successful and failed calls', async () => {

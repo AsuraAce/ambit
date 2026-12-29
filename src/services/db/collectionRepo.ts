@@ -198,7 +198,8 @@ interface SmartSummaryQuery {
 
 /** Collections per one-pass query; the statement grows by 3 selects and 1 flag column each. */
 const SMART_SUMMARY_CHUNK_COLLECTIONS = 32;
-/** Under SQLite's 32,766 variable limit: manual exclusions bind one parameter per image, and prompt words bind twice. */
+const SQLITE_MAX_VARIABLES = 32_766;
+/** Under SQLite's variable limit: manual exclusions bind one parameter per image. */
 const SMART_SUMMARY_CHUNK_PARAMS = 30_000;
 
 const chunkSmartSummaryQueries = (queries: SmartSummaryQuery[]): SmartSummaryQuery[][] => {
@@ -250,7 +251,8 @@ const buildSmartSummaryChunkQuery = (
         .map((query, k) => `CASE WHEN (${joinPrompts(query.where).replace(/^\s*WHERE\s+/i, '')}) THEN 1 ELSE 0 END AS c${k}`)
         .join(',\n    ');
     const anyMatch = chunk.map((_, k) => `c${k} = 1`).join(' OR ');
-    const order = 'ORDER BY is_pinned DESC, timestamp DESC';
+    // The ID settles equal dates: the two starts below read the images in different orders.
+    const order = 'ORDER BY is_pinned DESC, timestamp DESC, id DESC';
     const reads = chunk
         .map((_, k) => {
             const selects = [
@@ -267,8 +269,10 @@ const buildSmartSummaryChunkQuery = (
         .join('\nUNION ALL\n');
     const params = chunk.flatMap((query) => query.params);
     const promptSearches = chunk.flatMap((query) => query.promptSearch ?? []);
-    const startFromPrompts = promptSearches.length === chunk.length;
-    if (startFromPrompts) params.push(...promptSearches.flatMap((search) => search.params));
+    // Starting from the prompts binds their words a second time.
+    const startParams = promptSearches.flatMap((search) => search.params);
+    const startFromPrompts = promptSearches.length === chunk.length && params.length + startParams.length <= SQLITE_MAX_VARIABLES;
+    if (startFromPrompts) params.push(...startParams);
     const from = startFromPrompts
         ? `(SELECT * FROM image_prompts WHERE ${promptSearches.map((search) => `(${search.sql})`).join(' OR ')}) AS image_prompts
     CROSS JOIN scoped_images AS images ON images.id = image_prompts.image_id`
