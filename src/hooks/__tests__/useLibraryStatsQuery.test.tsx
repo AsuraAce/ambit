@@ -808,7 +808,7 @@ describe('useLibraryStatsQuery valid facets', () => {
         await waitFor(() => expect(searchRepoMocks.getLibraryStatsSummary).toHaveBeenCalledTimes(1));
 
         rerender({ currentFilters: createDefaultFilters({ searchQuery: 'date:2026' }), currentAssetScope: 'used', drilldownEnabled: true });
-        await waitForMs(600);
+        await waitForMs(SIDE_QUERY_SEARCH_DEBOUNCE_MS / 2);
         rerender({
             currentFilters: createDefaultFilters({ searchQuery: 'date:2026-04' }),
             currentAssetScope: 'used',
