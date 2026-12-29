@@ -237,7 +237,7 @@ describe('useLibraryStatsQuery valid facets', () => {
             [string, unknown[], string | undefined, string | undefined],
         ];
 
-        expect(where).toContain('positive_prompt LIKE ?');
+        expect(where).toContain('id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)');
         expect(params).toContain('%portrait%');
     });
 

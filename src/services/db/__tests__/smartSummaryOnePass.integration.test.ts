@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
 import { createDefaultFilters } from '../../../utils/filterState';
+import { createImagePrompts } from '../../../test/imagePrompts';
 import { GeneratorTool, type Collection, type FilterState } from '../../../types';
 
 const mocks = vi.hoisted(() => ({
@@ -89,6 +90,7 @@ describe('smart collection summaries in one pass over SQLite', () => {
             INSERT INTO image_loras VALUES ('i1', 'styleA'), ('i3', 'styleA'), ('i2', 'styleB');
             INSERT INTO image_controlnets VALUES ('i4', 'depth');
         `);
+        createImagePrompts(sqlite);
         mocks.getDb.mockResolvedValue({
             select: async (sql: string, params: SQLInputValue[] = []) => {
                 mocks.selects.push(sql);

@@ -199,19 +199,23 @@ mod tests {
             CREATE VIEW scoped_images AS SELECT * FROM images;
             CREATE TABLE collection_images (collection_id TEXT, image_id TEXT);
             CREATE TABLE image_loras (image_id TEXT, lora_name TEXT);
+            CREATE TABLE image_prompts (image_id TEXT, prompt_text TEXT);
             CREATE VIEW scoped_collections AS SELECT 'collection' AS id;
-            INSERT INTO images VALUES ('image', 'euler', 0, 0);
-            INSERT INTO collection_images VALUES ('collection', 'image');
-            INSERT INTO image_loras VALUES ('image', 'detailer');
+            INSERT INTO images VALUES ('image', 'euler', 0, 0), ('other', 'ddim', 0, 0);
+            INSERT INTO collection_images VALUES ('collection', 'image'), ('collection', 'other');
+            INSERT INTO image_loras VALUES ('image', 'detailer'), ('other', 'detailer');
+            INSERT INTO image_prompts VALUES ('image', 'a red fox'), ('other', 'an owl');
             ",
         )
         .expect("setup scoped parameter query");
 
         let (from_clause, params) =
             build_parameter_scope_from_clause(Some("collection"), Some("detailer"));
+        // The text search filter names a bare `id`, which no joined table may have.
         let sql = format!(
             "SELECT DISTINCT sampler {from_clause}
-             WHERE invoke_scope_hidden = 0 AND is_deleted = 0"
+             WHERE invoke_scope_hidden = 0 AND is_deleted = 0
+               AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE '%fox%')"
         );
         let rows: Vec<String> = conn
             .prepare(&sql)

@@ -29,7 +29,7 @@ describe('dbTiming', () => {
         expect(describeDbQueryReason(undefined)).toBe('default');
         expect(
             describeDbQueryReason(
-                'positive_prompt LIKE ? AND negative_prompt LIKE ? AND timestamp >= ? AND timestamp < ? AND privacy_hidden = 0 AND EXISTS (SELECT 1 FROM image_resources)',
+                'id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?) AND negative_prompt LIKE ? AND timestamp >= ? AND timestamp < ? AND privacy_hidden = 0 AND EXISTS (SELECT 1 FROM image_resources)',
                 'collection-1',
                 'detail'
             )

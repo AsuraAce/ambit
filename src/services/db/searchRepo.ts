@@ -7,7 +7,7 @@ import { WORD_CLOUD_CONFIG } from '../../config/wordCloud';
 import { getAssetMatchKey, resolveAssetMatchKey, uniqueAssetAliases } from '../../utils/assetIdentity';
 import { describeDbQueryReason, timeDbCall } from '../../utils/dbTiming';
 import { commands } from '../../bindings';
-import { resourceReferenceEqualsSql, resourceReferenceSql } from '../../utils/sqlHelpers';
+import { PROMPT_SEARCH_START, resourceReferenceEqualsSql, resourceReferenceSql } from '../../utils/sqlHelpers';
 
 export interface LibraryStats {
     totalItems?: number;
@@ -681,11 +681,14 @@ export const searchImages = async (
 
     // Keep table-style prefixes because the scoped view is consistently aliased as images.
 
+    // `+id` keeps SQLite on the index of the sort order, where a common word fills the page within a few rows.
+    // With `id` it reads and sorts every match first. Pins first has no such index.
+    const pageWhere = prioritizePinned ? finalWhere : finalWhere.replaceAll(PROMPT_SEARCH_START, `+${PROMPT_SEARCH_START}`);
     const fromClause = 'FROM scoped_images AS images';
     const query = `
         SELECT ${getImageFieldsLight()}
         ${fromClause}
-        ${finalWhere} 
+        ${pageWhere}
         ${cursorWhere.sql}
         ${orderBy} 
         LIMIT ${limit}

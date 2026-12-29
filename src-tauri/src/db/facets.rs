@@ -3991,18 +3991,24 @@ mod tests {
     fn test_valid_facet_names_respect_plain_search_terms() {
         let conn = create_valid_facet_conn();
 
-        let result = get_valid_facet_names_for_query(
-            &conn,
-            "WHERE is_deleted = 0 AND positive_prompt LIKE ?",
-            vec![Value::Text("%portrait%".to_string())],
-            None,
-            None,
-        )
-        .unwrap();
+        for (collection, lora) in [
+            (None, None),
+            (Some("col-a"), None),
+            (None, Some("CollectionLora")),
+        ] {
+            let result = get_valid_facet_names_for_query(
+                &conn,
+                "WHERE is_deleted = 0 AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)",
+                vec![Value::Text("%portrait%".to_string())],
+                collection,
+                lora,
+            )
+            .unwrap();
 
-        assert_eq!(result.checkpoints, vec!["CollectionModel"]);
-        assert_eq!(result.loras, vec!["CollectionLora"]);
-        assert!(!result.loras.contains(&"OutsideLora".to_string()));
+            assert_eq!(result.checkpoints, vec!["CollectionModel"]);
+            assert_eq!(result.loras, vec!["CollectionLora"]);
+            assert!(!result.loras.contains(&"OutsideLora".to_string()));
+        }
     }
 
     #[test]
@@ -4063,7 +4069,7 @@ mod tests {
 
         let result = get_valid_facet_names_for_query(
             &conn,
-            "WHERE is_deleted = 0 AND positive_prompt LIKE ?",
+            "WHERE is_deleted = 0 AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)",
             vec![Value::Text("%raw lora%".to_string())],
             None,
             None,
@@ -4098,7 +4104,7 @@ mod tests {
 
         let result = get_valid_facet_names_for_query(
             &conn,
-            "WHERE is_deleted = 0 AND positive_prompt LIKE ?",
+            "WHERE is_deleted = 0 AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)",
             vec![Value::Text("%case lora%".to_string())],
             None,
             None,
@@ -4133,7 +4139,7 @@ mod tests {
 
         let result = get_valid_facet_names_for_query(
             &conn,
-            "WHERE is_deleted = 0 AND positive_prompt LIKE ?",
+            "WHERE is_deleted = 0 AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)",
             vec![Value::Text("%weighted lora%".to_string())],
             None,
             Some("detail___add_detail"),
@@ -4162,7 +4168,7 @@ mod tests {
 
         let result = get_valid_facet_names_for_query(
             &conn,
-            "WHERE is_deleted = 0 AND positive_prompt LIKE ?",
+            "WHERE is_deleted = 0 AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)",
             vec![Value::Text("%unknown model%".to_string())],
             None,
             None,

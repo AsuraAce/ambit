@@ -14,8 +14,16 @@ interface SearchToken {
 interface SearchCondition {
     sql: string;
     params: SqlParam[];
-    isPositivePrompt: boolean;
+    /** Set for a plain word or phrase: whether the prompt must contain it. `sql` then reads `image_prompts`. */
+    promptContains?: boolean;
 }
+
+/**
+ * How every prompt search starts. The narrow `image_prompts` table (m88) is read once per search, however many
+ * words it has, and never the prompt in the wide `images` row. Images without a prompt are not in it, so neither
+ * a word nor an excluded word finds them.
+ */
+export const PROMPT_SEARCH_START = 'id IN (SELECT image_id FROM image_prompts WHERE ';
 
 const buildEffectiveDateConditions = (bounds: DateFilterBounds): { conditions: string[]; params: SqlParam[] } => {
     const wallBounds = toPhotoWallTimeBounds(bounds);
@@ -139,7 +147,6 @@ const parseSearchToken = (token: SearchToken): SearchCondition | null => {
             return {
                 sql: token.isNegative ? `NOT (${dateConditions.join(' AND ')})` : `(${dateConditions.join(' AND ')})`,
                 params: dateParams,
-                isPositivePrompt: false,
             };
         }
 
@@ -192,7 +199,6 @@ const parseSearchToken = (token: SearchToken): SearchCondition | null => {
             return {
                 sql: `(resolved_model_name LIKE ? OR json_extract(metadata_json, '$.model') LIKE ?)`,
                 params: [modelParam, modelParam],
-                isPositivePrompt: false,
             };
         } else if (key === 'seed') {
             sql = `CAST(seed AS TEXT) LIKE ?`;
@@ -208,7 +214,6 @@ const parseSearchToken = (token: SearchToken): SearchCondition | null => {
             return {
                 sql: token.isNegative ? `(path NOT LIKE ? AND metadata_json NOT LIKE ?)` : `(path LIKE ? OR metadata_json LIKE ?)`,
                 params: [allParam, allParam],
-                isPositivePrompt: false,
             };
         } else if (key === 'sampler') {
             sql = `sampler LIKE ?`;
@@ -235,14 +240,13 @@ const parseSearchToken = (token: SearchToken): SearchCondition | null => {
         return {
             sql: token.isNegative ? `NOT (${sql})` : sql,
             params: [param],
-            isPositivePrompt: false,
         };
     }
 
     return {
-        sql: token.isNegative ? `positive_prompt NOT LIKE ?` : `positive_prompt LIKE ?`,
+        sql: token.isNegative ? `prompt_text NOT LIKE ?` : `prompt_text LIKE ?`,
         params: [`%${token.term}%`],
-        isPositivePrompt: !token.isNegative,
+        promptContains: !token.isNegative,
     };
 };
 
@@ -253,6 +257,8 @@ const appendSearchCondition = (conditions: string[], params: SqlParam[], conditi
 
 const appendSearchQueryConditions = (query: string, conditions: string[], params: SqlParam[]) => {
     const tokens = tokenizeSearchQuery(query);
+    const promptConditions: string[] = [];
+    const promptParams: SqlParam[] = [];
     let index = 0;
 
     while (index < tokens.length) {
@@ -268,8 +274,9 @@ const appendSearchQueryConditions = (query: string, conditions: string[], params
             continue;
         }
 
-        if (!condition.isPositivePrompt) {
-            appendSearchCondition(conditions, params, condition);
+        if (!condition.promptContains) {
+            if (condition.promptContains === undefined) appendSearchCondition(conditions, params, condition);
+            else appendSearchCondition(promptConditions, promptParams, condition);
             index += 1;
             continue;
         }
@@ -279,20 +286,25 @@ const appendSearchQueryConditions = (query: string, conditions: string[], params
 
         while (nextIndex + 1 < tokens.length && tokens[nextIndex].isOrOperator) {
             const nextCondition = parseSearchToken(tokens[nextIndex + 1]);
-            if (!nextCondition?.isPositivePrompt) break;
+            if (!nextCondition?.promptContains) break;
 
             promptGroup.push(nextCondition);
             nextIndex += 2;
         }
 
         if (promptGroup.length > 1) {
-            conditions.push(`(${promptGroup.map((item) => item.sql).join(' OR ')})`);
-            promptGroup.forEach((item) => params.push(...item.params));
+            promptConditions.push(`(${promptGroup.map((item) => item.sql).join(' OR ')})`);
+            promptGroup.forEach((item) => promptParams.push(...item.params));
         } else {
-            appendSearchCondition(conditions, params, condition);
+            appendSearchCondition(promptConditions, promptParams, condition);
         }
 
         index = nextIndex;
+    }
+
+    if (promptConditions.length > 0) {
+        conditions.push(`${PROMPT_SEARCH_START}${promptConditions.join(' AND ')})`);
+        params.push(...promptParams);
     }
 };
 
