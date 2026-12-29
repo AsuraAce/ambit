@@ -206,6 +206,27 @@ describe('smart collection summaries in one pass over SQLite', () => {
         expect(mocks.execute).not.toHaveBeenCalled();
     });
 
+    // A gallery reader can join one LoRA by name, but a saved rule has no reader of its own to do that.
+    it('keeps a collection saved with one LoRA to the images of that LoRA', async () => {
+        const { getSmartCollectionSummaries } = await import('../collectionRepo');
+        sqlite.exec("INSERT INTO image_loras VALUES ('i4', 'styleC (0.80)')");
+
+        const summaries = await getSmartCollectionSummaries([
+            makeSmart('one', { loras: ['styleA'] }),
+            makeSmart('one-weighted', { loras: ['styleC (0.20)'] }),
+            makeSmart('one-with-words', { loras: ['styleA'], searchQuery: 'portrait' }),
+            makeSmart('none', { loras: ['styleZ'] }),
+        ]);
+
+        expect(Object.fromEntries(Object.entries(summaries).map(([id, summary]) => [id, summary.count]))).toEqual({
+            one: 2,
+            'one-weighted': 1,
+            'one-with-words': 1,
+            none: 0,
+        });
+        expect(summaries['one'].thumbnail).toBe('asset://C:/t/i3.webp');
+    });
+
     // Another owner's images must never reach a count or a cover; every read goes through the scoped view.
     it('never reads another owner\u2019s images and always reads through scoped_images', async () => {
         const { getSmartCollectionSummaries } = await import('../collectionRepo');
