@@ -141,6 +141,20 @@ describe('prompt search over SQLite', () => {
         expect(await ids(sql, params, 100, 'display_timestamp')).toEqual(['upper']);
     });
 
+    // The readers join only the LoRA picked in the panel, so the collection must bring its own condition.
+    it.each([
+        ['alone', {}, ['fox', 'owl']],
+        ['with a word', { searchQuery: 'fox' }, ['fox']],
+        ['with a LoRA picked in the panel', { loras: ['wash'] }, ['owl']],
+    ] as Array<[string, Partial<FilterState>, string[]]>)('keeps a smart collection to its one LoRA %s', async (_name, filters, found) => {
+        sqlite.exec("INSERT INTO image_loras VALUES ('fox', 'ink'), ('owl', 'ink'), ('owl', 'wash'), ('upper', 'wash')");
+        const smart = { id: 'smart', name: 'smart', filters: createDefaultFilters({ loras: ['ink'] }) } as Collection;
+        const { where: sql, params, collectionId, loraName } = where({ collectionId: 'smart', ...filters }, [smart]);
+
+        expect((await ids(sql, params, 100, 'display_timestamp', 'DESC', false, collectionId, loraName)).sort()).toEqual(found);
+        expect(await countImages(sql, params, collectionId, loraName)).toBe(found.length);
+    });
+
     it('reads the prompts once, however many words the search has', async () => {
         const { where: sql, params } = where({ searchQuery: 'fox OR owl -red snow' });
         await countImages(sql, params);

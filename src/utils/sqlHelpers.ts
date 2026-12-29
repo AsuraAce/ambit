@@ -495,10 +495,13 @@ export const buildSqlWhereClause = (
     // 6. Assets
     // LoRAs
     const loraMode = filters.matchModes?.loras || 'any';
+    let singleLoraName: string | undefined;
     if (!excludeCategories.includes('loras')) {
         const loraAliasGroups = getResourceAliasGroups(filters, 'loras', filters.loras);
-        if (filters.loras.length === 1 && loraMode === 'any' && loraAliasGroups[0]?.length === 1) {
-            // Handled by searchRepo
+        // The readers join a single LoRA by its name. They never see the name inside a smart
+        // collection's saved rules, so those keep the condition in the clause.
+        if (!isRecursive && filters.loras.length === 1 && loraMode === 'any' && loraAliasGroups[0]?.length === 1) {
+            singleLoraName = loraAliasGroups[0][0];
         } else if (filters.loras.length > 0) {
             const loraConditions = loraAliasGroups.map((aliases) =>
                 buildAliasGroupCondition(
@@ -618,14 +621,6 @@ export const buildSqlWhereClause = (
 
     const col = collections?.find((c) => c.id === filters.collectionId);
     const isManualOnly = filters.collectionId && !col?.filters;
-
-    const loraModeCheck = filters.matchModes?.loras || 'any';
-    const loraExcluded = excludeCategories.includes('loras');
-    const singleLoraAliasGroups = getResourceAliasGroups(filters, 'loras', filters.loras);
-    const singleLoraName =
-        !loraExcluded && filters.loras.length === 1 && loraModeCheck === 'any' && singleLoraAliasGroups[0]?.length === 1
-            ? singleLoraAliasGroups[0][0]
-            : undefined;
 
     return {
         // The readers start from the images of the collection or the LoRA.
