@@ -27,6 +27,7 @@ import { useLibraryScopeAvailability } from '../hooks/useLibraryScopeAvailabilit
 import { useLibraryScopeCounts } from '../hooks/useLibraryScopeCounts';
 import { useHeldWhile } from '../hooks/useHeldWhile';
 import { buildSqlWhereClause } from '../utils/sqlHelpers';
+import { toStandaloneWhere } from '../utils/libraryFilterSql';
 import { useQueryClient } from '@tanstack/react-query';
 import { commands } from '../bindings';
 import { unwrap } from '../utils/spectaUtils';
@@ -526,7 +527,7 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         !privacyExposureBlocked && facetDrilldownActive ? statsData?.validNames || null : null
     );
 
-    // We still need 'activeSqlWhere' for stats compatibility
+    // The whole current filter as one condition, for the filtered scope in Maintenance
     const [activeSqlWhere, setActiveSqlWhere] = useState('');
     const [activeSqlParams, setActiveSqlParams] = useState<unknown[]>([]);
 
@@ -540,7 +541,9 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             setActiveSqlParams([]);
             return;
         }
-        const { where, params } = buildSqlWhereClause(filters, privacyEnabled, settings.maskingMode, privacyMaskKeywords, allCollections);
+        const { where, params } = toStandaloneWhere(
+            buildSqlWhereClause(filters, privacyEnabled, settings.maskingMode, privacyMaskKeywords, allCollections)
+        );
         setActiveSqlWhere(where);
         setActiveSqlParams(params);
     }, [filters, privacyEnabled, privacyExposureBlocked, settings.maskingMode, privacyMaskKeywords, allCollections]);
