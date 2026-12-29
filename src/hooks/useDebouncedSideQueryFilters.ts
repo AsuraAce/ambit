@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { FilterState } from '../types';
 
-export const SIDE_QUERY_SEARCH_DEBOUNCE_MS = 1200;
+/** Comes on top of the search bar's own pause while typing. */
+export const SIDE_QUERY_SEARCH_DEBOUNCE_MS = 300;
 
 export const getNonSearchFilterFingerprint = (filters: FilterState): string => {
     const nonSearchFilters = { ...filters, searchQuery: '' };

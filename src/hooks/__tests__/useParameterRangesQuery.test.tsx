@@ -185,7 +185,7 @@ describe('useParameterRangesQuery', () => {
         await waitFor(() => expect(commandMocks.getParameterRanges).toHaveBeenCalledTimes(1));
 
         rerender({ searchQuery: 'date:2026' });
-        await waitForMs(600);
+        await waitForMs(SIDE_QUERY_SEARCH_DEBOUNCE_MS / 2);
         rerender({ searchQuery: 'date:2026-04' });
         await waitForMs(SIDE_QUERY_SEARCH_DEBOUNCE_MS - 100);
 
