@@ -351,8 +351,8 @@ async stopFacetBuild(buildId: string) : Promise<void> {
  * This is used for drill-down filtering - hiding facets that have no images
  * in the current filter context.
  * 
- * OPTIMIZATION: Uses a single UNION ALL query instead of 5 separate queries
- * to reduce database round-trips and allow SQLite to share table scans.
+ * The matching images are found once and shared by every list, and each list looks up
+ * its distinct names, not every image's, in the facet cache (#349).
  */
 async getValidFacetNames(whereClause: string, paramsJson: string, collectionId: string | null, loraName: string | null) : Promise<Result<ValidFacetNames, string>> {
     try {
