@@ -43,8 +43,8 @@ vi.mock('../../services/db/imageRepo', () => ({
 }));
 
 vi.mock('../../stores/libraryStore', () => ({
-    useLibraryStore: (selector: (state: { incrementFacetCacheVersion: () => void }) => unknown) =>
-        selector({ incrementFacetCacheVersion: mockIncrementFacetCacheVersion }),
+    useLibraryStore: (selector: (state: Record<string, () => void>) => unknown) =>
+        selector({ incrementFacetCacheVersion: mockIncrementFacetCacheVersion, incrementLibraryContentVersion: vi.fn() }),
 }));
 
 vi.mock('../../stores/settingsStore', () => ({

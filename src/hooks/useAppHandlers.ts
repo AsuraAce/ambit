@@ -31,6 +31,9 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const incrementFacetCacheVersion = useLibraryStore((state) => state.incrementFacetCacheVersion);
+    // Called as soon as a removal or restore is saved: the Maintenance lists that show the other side of it
+    // were loaded before.
+    const incrementLibraryContentVersion = useLibraryStore((state) => state.incrementLibraryContentVersion);
     const refreshCollections = useCollectionStore((state) => state.refreshCollections);
     const refreshSmartCounts = useCollectionStore((state) => state.refreshSmartCounts);
 
@@ -143,6 +146,7 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
         };
         removeLoadedImages(result.removedIds);
         updateLoadedImages(applyKeeperState);
+        incrementLibraryContentVersion();
         try {
             await Promise.all([queryClient.invalidateQueries({ queryKey: ['images'] }), invalidateInvokeReferenceQueries(queryClient)]);
         } catch (error) {
@@ -160,6 +164,7 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
             addToast('Could not restore the selected items. Their Removed entries were kept.', 'error');
             throw error;
         });
+        incrementLibraryContentVersion();
         let refreshFailed = false;
         try {
             await Promise.all([
@@ -196,6 +201,7 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
         });
 
         removeLoadedImages(result.affectedIds);
+        incrementLibraryContentVersion();
         addToast(`Removed ${result.affectedIds.length} item${result.affectedIds.length === 1 ? '' : 's'} from the library`, 'success');
         void refreshMaintenanceCounts();
         try {

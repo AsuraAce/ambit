@@ -24,6 +24,7 @@ export const useMaintenanceOps = ({ refreshCollections, settings }: UseMaintenan
     const queryClient = useQueryClient();
     const [isRecoveringMetadata, setIsRecoveringMetadata] = useState(false);
     const incrementFacetCacheVersion = useLibraryStore((state) => state.incrementFacetCacheVersion);
+    const incrementLibraryContentVersion = useLibraryStore((state) => state.incrementLibraryContentVersion);
     const effectiveAiModel = getEffectiveAiModel(settings);
     const effectiveAiThinkingMode = getEffectiveAiThinkingMode(settings);
     const effectiveSystemPrompts = getEffectiveSystemPrompts(settings);
@@ -39,6 +40,7 @@ export const useMaintenanceOps = ({ refreshCollections, settings }: UseMaintenan
                 const result = await removeImagesFromLibrary(ids);
                 const affectedIds = new Set(result.affectedIds);
                 removeLoadedImages(affectedIds);
+                incrementLibraryContentVersion();
                 addToast(`Removed ${affectedIds.size} item${affectedIds.size === 1 ? '' : 's'} from the library`, 'success');
 
                 try {
@@ -79,7 +81,7 @@ export const useMaintenanceOps = ({ refreshCollections, settings }: UseMaintenan
                 return false;
             }
         },
-        [addToast, refreshCollections, incrementFacetCacheVersion, queryClient]
+        [addToast, refreshCollections, incrementFacetCacheVersion, incrementLibraryContentVersion, queryClient]
     );
 
     const recoverMetadata = useCallback(
