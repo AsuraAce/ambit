@@ -239,7 +239,8 @@ interface LibraryState {
     facetCacheVersion: number;
     // Separates optional count probes across gallery refreshes, including in-flight responses.
     scopeCountsVersion: number;
-    // Rises when a sync, import or folder refresh changed the library, so the open Maintenance lists reload.
+    // Rises when a sync, import or folder refresh changed the library, or when images were removed or restored, so
+    // the loaded Maintenance lists reload.
     libraryContentVersion: number;
     keywordStatsEnabled: boolean;
 
