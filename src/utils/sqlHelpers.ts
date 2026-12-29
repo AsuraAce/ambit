@@ -18,12 +18,24 @@ interface SearchCondition {
     promptContains?: boolean;
 }
 
+export interface PromptSearch {
+    sql: string;
+    params: SqlParam[];
+}
+
 /**
- * How every prompt search starts. The narrow `image_prompts` table (m88) is read once per search, however many
- * words it has, and never the prompt in the wide `images` row. Images without a prompt are not in it, so neither
- * a word nor an excluded word finds them.
+ * How every prompt search over the whole library starts. The narrow `image_prompts` table (m88) is read once per
+ * search, however many words it has, and never the prompt in the wide `images` row. Images without a prompt are
+ * not in it, so neither a word nor an excluded word finds them. The condition is always joined with AND.
  */
 export const PROMPT_SEARCH_START = 'id IN (SELECT image_id FROM image_prompts WHERE ';
+
+/** The same prompt search for a read that starts from a few images: it looks up their prompts and reads no others. */
+export const lookUpPrompts = (where: string): string =>
+    where.replaceAll(PROMPT_SEARCH_START, 'EXISTS (SELECT 1 FROM image_prompts WHERE image_id = id AND ');
+
+/** The same prompt search for a read that joins `image_prompts` itself. */
+export const joinPrompts = (where: string): string => where.replaceAll(PROMPT_SEARCH_START, '(');
 
 const buildEffectiveDateConditions = (bounds: DateFilterBounds): { conditions: string[]; params: SqlParam[] } => {
     const wallBounds = toPhotoWallTimeBounds(bounds);
@@ -255,8 +267,10 @@ const appendSearchCondition = (conditions: string[], params: SqlParam[], conditi
     params.push(...condition.params);
 };
 
-const appendSearchQueryConditions = (query: string, conditions: string[], params: SqlParam[]) => {
+const parseSearchQuery = (query: string) => {
     const tokens = tokenizeSearchQuery(query);
+    const conditions: string[] = [];
+    const params: SqlParam[] = [];
     const promptConditions: string[] = [];
     const promptParams: SqlParam[] = [];
     let index = 0;
@@ -302,9 +316,20 @@ const appendSearchQueryConditions = (query: string, conditions: string[], params
         index = nextIndex;
     }
 
-    if (promptConditions.length > 0) {
-        conditions.push(`${PROMPT_SEARCH_START}${promptConditions.join(' AND ')})`);
-        params.push(...promptParams);
+    const prompt: PromptSearch | null = promptConditions.length > 0 ? { sql: promptConditions.join(' AND '), params: promptParams } : null;
+    return { conditions, params, prompt };
+};
+
+/** The words and phrases of a search as one condition on `image_prompts.prompt_text`, or null when it has none. */
+export const buildPromptSearch = (query: string): PromptSearch | null => parseSearchQuery(query).prompt;
+
+const appendSearchQueryConditions = (query: string, conditions: string[], params: SqlParam[]) => {
+    const search = parseSearchQuery(query);
+    conditions.push(...search.conditions);
+    params.push(...search.params);
+    if (search.prompt) {
+        conditions.push(`${PROMPT_SEARCH_START}${search.prompt.sql})`);
+        params.push(...search.prompt.params);
     }
 };
 
@@ -596,7 +621,8 @@ export const buildSqlWhereClause = (
             : undefined;
 
     return {
-        where,
+        // The readers start from the images of the collection or the LoRA.
+        where: isManualOnly || singleLoraName ? lookUpPrompts(where) : where,
         params,
         collectionId: isManualOnly ? (filters.collectionId as string) : undefined,
         loraName: singleLoraName,

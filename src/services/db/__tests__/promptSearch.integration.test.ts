@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
 import { createDefaultFilters } from '../../../utils/filterState';
 import { createImagePrompts } from '../../../test/imagePrompts';
-import type { Collection } from '../../../types';
+import type { Collection, FilterState } from '../../../types';
 import { countImages, searchImages } from '../searchRepo';
 
 const mocks = vi.hoisted(() => ({ select: vi.fn() }));
@@ -47,6 +47,9 @@ const SEARCHES: Array<[search: string, found: string[]]> = [
     ['nothing-like-this', []],
 ];
 
+// The tests read only which images come back, so the gallery's long column list is cut to the ID.
+const shortenColumns = (sql: string) => sql.replace(/SELECT\s+images\.id[\s\S]*?\sFROM/, 'SELECT images.id FROM');
+
 describe('prompt search over SQLite', () => {
     let sqlite: DatabaseSync;
 
@@ -60,7 +63,11 @@ describe('prompt search over SQLite', () => {
                 is_pinned INTEGER DEFAULT 0, is_deleted INTEGER DEFAULT 0, invoke_scope_hidden INTEGER DEFAULT 0,
                 is_intermediate_gen INTEGER DEFAULT 0, is_grid_gen INTEGER DEFAULT 0, is_invoke_asset_gen INTEGER DEFAULT 0
             );
-            CREATE INDEX idx_images_display_timestamp ON images(display_timestamp DESC, id DESC);
+            CREATE INDEX idx_images_display_timestamp ON images(display_timestamp DESC, id);
+            CREATE INDEX idx_images_name_sort_v1
+                ON images(is_deleted, IFNULL(is_intermediate_gen, 0), IFNULL(is_grid_gen, 0), path ASC, id ASC);
+            CREATE INDEX idx_images_size_sort_v1
+                ON images(is_deleted, IFNULL(is_intermediate_gen, 0), IFNULL(is_grid_gen, 0), file_size DESC, id DESC);
             CREATE VIEW scoped_images AS SELECT * FROM images;
             CREATE VIEW scoped_collections AS SELECT 'board' AS id;
             CREATE TABLE collection_images (collection_id TEXT, image_id TEXT);
@@ -68,16 +75,21 @@ describe('prompt search over SQLite', () => {
         `);
         createImagePrompts(sqlite);
         const insert = sqlite.prepare(
-            'INSERT INTO images (id, path, display_timestamp, positive_prompt, steps, is_pinned) VALUES (?, ?, ?, ?, ?, ?)'
+            `INSERT INTO images (id, path, file_size, display_timestamp, positive_prompt, steps, is_pinned)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
         );
         Object.entries(PROMPTS).forEach(([id, prompt], index) => {
-            insert.run(id, `C:/${id}.png`, index, prompt, id === 'fox' ? 20 : 30, id === 'owl' ? 1 : 0);
+            // Two images share each size and each date, so the order must also follow the ID.
+            insert.run(id, `C:/${id}.png`, index % 4, index >> 1, prompt, id === 'fox' ? 20 : 30, id === 'owl' ? 1 : 0);
             sqlite.prepare("INSERT INTO collection_images VALUES ('board', ?)").run(id);
             sqlite.prepare("INSERT INTO image_loras VALUES (?, 'detail')").run(id);
         });
-        // The tests read only which images come back, so the gallery's long column list is cut to the ID.
+        sqlite.exec(`
+            INSERT INTO images (id, path, file_size, display_timestamp, positive_prompt, is_intermediate_gen)
+                VALUES ('step', 'C:/step.png', 1, 1, 'an early step', 1);
+        `);
         mocks.select.mockImplementation(async (sql: string, params: SQLInputValue[] = []) =>
-            sqlite.prepare(sql.replace(/SELECT\s+images\.id[\s\S]*?\sFROM/, 'SELECT images.id FROM')).all(...params)
+            sqlite.prepare(shortenColumns(sql)).all(...params)
         );
     });
     afterEach(() => {
@@ -85,66 +97,93 @@ describe('prompt search over SQLite', () => {
         vi.restoreAllMocks();
     });
 
-    const whereFor = (searchQuery: string) => buildSqlWhereClause(createDefaultFilters({ searchQuery }), false, 'blur', []);
+    const where = (overrides: Partial<FilterState>, collections: Collection[] = []) =>
+        buildSqlWhereClause(createDefaultFilters(overrides), false, 'blur', [], collections);
     const ids = async (...args: Parameters<typeof searchImages>) => (await searchImages(...args)).map(({ id }) => id);
+    const planOf = (sql: string) =>
+        sqlite
+            .prepare(`EXPLAIN QUERY PLAN ${shortenColumns(sql)}`)
+            .all()
+            .map(({ detail }) => String(detail));
+    const lastPlan = () => planOf(String(mocks.select.mock.calls.at(-1)?.[0]));
 
-    it.each(SEARCHES)('finds the same images as before for %s', async (search, found) => {
-        const { where, params } = whereFor(search);
+    it.each(SEARCHES)('finds the same images as before for %s', async (searchQuery, found) => {
+        const { where: sql, params } = where({ searchQuery });
 
-        expect((await ids(where, params, 100, 'display_timestamp')).sort()).toEqual(found);
-        expect(await countImages(where, params)).toBe(found.length);
+        expect((await ids(sql, params, 100, 'display_timestamp')).sort()).toEqual(found);
+        expect((await ids(sql, params, 100, 'display_timestamp', 'DESC', true)).sort()).toEqual(found);
+        expect(await countImages(sql, params)).toBe(found.length);
     });
 
+    // A collection or a LoRA can hold a few images of a large library, so a search inside it must not
+    // read every prompt of the library first.
     it.each([
-        ['a collection', 'board', undefined],
-        ['a LoRA', undefined, 'detail'],
-        ['a collection and a LoRA', 'board', 'detail'],
-    ])('searches inside %s', async (_name, collectionId, loraName) => {
-        const { where, params } = whereFor('fox OR owl -red');
+        ['a collection', { collectionId: 'board' }],
+        ['a LoRA', { loras: ['detail'] }],
+        ['a collection and a LoRA', { collectionId: 'board', loras: ['detail'] }],
+    ])('searches only the prompts inside %s', async (_name, scope) => {
+        const { where: sql, params, collectionId, loraName } = where({ searchQuery: 'fox OR owl -red', ...scope });
 
-        expect((await ids(where, params, 100, 'display_timestamp', 'DESC', true, collectionId, loraName)).sort()).toEqual([
+        expect((await ids(sql, params, 100, 'display_timestamp', 'DESC', true, collectionId, loraName)).sort()).toEqual([
             'owl',
             'owlOther',
         ]);
-        expect(await countImages(where, params, collectionId, loraName)).toBe(2);
+        expect(lastPlan()).not.toContain('SCAN image_prompts');
+        expect(await countImages(sql, params, collectionId, loraName)).toBe(2);
+        expect(lastPlan()).not.toContain('SCAN image_prompts');
     });
 
     it('combines the search of a smart collection with the search in the header', async () => {
         const smart = { id: 'smart', name: 'smart', filters: createDefaultFilters({ searchQuery: 'red' }) } as Collection;
-        const filters = createDefaultFilters({ collectionId: 'smart', searchQuery: 'steps:>20 snow' });
-        const { where, params } = buildSqlWhereClause(filters, false, 'blur', [], [smart]);
+        const { where: sql, params } = where({ collectionId: 'smart', searchQuery: 'steps:>20 snow' }, [smart]);
 
-        expect(await ids(where, params, 100, 'display_timestamp', 'DESC', true)).toEqual(['upper']);
+        expect(await ids(sql, params, 100, 'display_timestamp', 'DESC', true)).toEqual(['upper']);
+        expect(await ids(sql, params, 100, 'display_timestamp')).toEqual(['upper']);
     });
 
-    it('pages through a search in gallery order', async () => {
-        const { where, params } = whereFor('snow');
+    it('reads the prompts once, however many words the search has', async () => {
+        const { where: sql, params } = where({ searchQuery: 'fox OR owl -red snow' });
+        await countImages(sql, params);
 
-        const first = await ids(where, params, 2, 'display_timestamp');
-        const rest = await ids(where, params, 2, 'display_timestamp', 'DESC', false, undefined, undefined, { val: 2, id: 'owl' });
-
-        expect([first, rest]).toEqual([['owlOther', 'owl'], ['upper']]);
+        expect(lastPlan().filter((step) => step === 'SCAN image_prompts')).toHaveLength(1);
     });
 
-    it('reads the prompts once, however many words the search has', () => {
-        const { where, params } = whereFor('fox OR owl -red snow');
-        const plan = sqlite
-            .prepare(`EXPLAIN QUERY PLAN SELECT count(*) FROM scoped_images AS images ${where}`)
-            .all(...(params as string[]));
+    // A common word fills the page within the first rows of the sort index. Starting from the list of all
+    // its matches, or reading an image row before its prompt matches, takes far longer in a large library.
+    describe.each([
+        ['display_timestamp', 'idx_images_display_timestamp'],
+        ['path', 'idx_images_name_sort_v1'],
+        ['file_size', 'idx_images_size_sort_v1'],
+    ] as const)('a gallery page sorted by %s', (sortField, index) => {
+        it.each(['ASC', 'DESC'] as const)('walks the sort index and reads images only for matching prompts (%s)', async (order) => {
+            const { where: sql, params } = where({ searchQuery: 'a' });
+            await ids(sql, params, 1000, sortField, order);
 
-        expect(plan.filter(({ detail }) => detail === 'SCAN image_prompts')).toHaveLength(1);
-    });
+            const steps = lastPlan();
+            expect(steps[0]).toContain(`USING COVERING INDEX ${index}`);
+            expect(steps[1]).toBe('SEARCH image_prompts USING PRIMARY KEY (image_id=?)');
+            expect(steps).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+        });
 
-    // A common word fills the page within the first rows of the sort index. Starting from the list of
-    // all its matches instead reads and sorts every one of them first.
-    it('reads a gallery page along its sort order', async () => {
-        const { where, params } = whereFor('a');
-        await ids(where, params, 1000, 'display_timestamp');
-        const [sql] = mocks.select.mock.calls.at(-1) as [string];
-        const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql.replace(/SELECT\s+images\.id[\s\S]*?\sFROM/, 'SELECT images.id FROM')}`);
+        it.each(['ASC', 'DESC'] as const)('gives every match once and in order over its pages (%s)', async (order) => {
+            for (const showIntermediates of [false, true]) {
+                const { where: sql, params } = where({ searchQuery: '-nothing', showIntermediates });
+                const expected = sqlite
+                    .prepare(
+                        `SELECT id, ${sortField} AS val FROM images
+                         WHERE positive_prompt IS NOT NULL ${showIntermediates ? '' : 'AND is_intermediate_gen = 0'}
+                         ORDER BY ${sortField} ${order}, id ${order}`
+                    )
+                    .all() as Array<{ id: string; val: number | string }>;
 
-        const steps = plan.all(...(params as string[])).map(({ detail }) => String(detail));
-        expect(steps.some((step) => step.includes('USING INDEX idx_images_display_timestamp'))).toBe(true);
-        expect(steps).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+                const read: string[] = [];
+                for (let page = 0; page <= expected.length / 2; page++) {
+                    const cursor = expected[read.length - 1];
+                    read.push(...(await ids(sql, params, 2, sortField, order, false, undefined, undefined, cursor)));
+                }
+
+                expect(read).toEqual(expected.map(({ id }) => id));
+            }
+        });
     });
 });

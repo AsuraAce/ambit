@@ -3991,14 +3991,17 @@ mod tests {
     fn test_valid_facet_names_respect_plain_search_terms() {
         let conn = create_valid_facet_conn();
 
-        for (collection, lora) in [
-            (None, None),
-            (Some("col-a"), None),
-            (None, Some("CollectionLora")),
+        // The two forms sqlHelpers.ts writes: for the whole library, and inside a collection or a LoRA.
+        let library = "WHERE is_deleted = 0 AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)";
+        let scoped = "WHERE is_deleted = 0 AND EXISTS (SELECT 1 FROM image_prompts WHERE image_id = id AND prompt_text LIKE ?)";
+        for (where_clause, collection, lora) in [
+            (library, None, None),
+            (scoped, Some("col-a"), None),
+            (scoped, None, Some("CollectionLora")),
         ] {
             let result = get_valid_facet_names_for_query(
                 &conn,
-                "WHERE is_deleted = 0 AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)",
+                where_clause,
                 vec![Value::Text("%portrait%".to_string())],
                 collection,
                 lora,

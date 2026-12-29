@@ -16,7 +16,15 @@ import { dbMutex } from './connection';
 import { isBrowserMockMode } from '../runtime';
 import { timeDbCall } from '../../utils/dbTiming';
 import { measureStartupPhase } from '../../utils/startupDiagnostics';
-import { buildSqlWhereClause, countsHidePrivateImages, privacyHiddenPredicate, type CollectionCountPrivacy } from '../../utils/sqlHelpers';
+import {
+    buildPromptSearch,
+    buildSqlWhereClause,
+    countsHidePrivateImages,
+    joinPrompts,
+    privacyHiddenPredicate,
+    type CollectionCountPrivacy,
+    type PromptSearch,
+} from '../../utils/sqlHelpers';
 import { unwrap } from '../../utils/spectaUtils';
 import { assertMutationMatched } from './mutationGuard';
 import {
@@ -180,16 +188,17 @@ interface SmartCollectionSummaryOptions {
     privacy?: CollectionCountPrivacy;
 }
 
-/** One smart collection's WHERE condition, with the parameters it binds once. */
+/** One smart collection's WHERE condition with its parameters, and the prompt search inside it, if any. */
 interface SmartSummaryQuery {
     id: string;
     where: string;
     params: Array<string | number>;
+    promptSearch: PromptSearch | null;
 }
 
 /** Collections per one-pass query; the statement grows by 3 selects and 1 flag column each. */
 const SMART_SUMMARY_CHUNK_COLLECTIONS = 32;
-/** Under SQLite's 32,766 variable limit: manual exclusions bind one parameter per image. */
+/** Under SQLite's 32,766 variable limit: manual exclusions bind one parameter per image, and prompt words bind twice. */
 const SMART_SUMMARY_CHUNK_PARAMS = 30_000;
 
 const chunkSmartSummaryQueries = (queries: SmartSummaryQuery[]): SmartSummaryQuery[][] => {
@@ -225,6 +234,10 @@ interface SmartSummaryRow {
  * materialized CTE; counts and covers then read that small set. Reading the late columns of an
  * image row walks its overflow pages, so a scan per collection and per question cost minutes on
  * a large library (#565). Covers keep the order and predicates of the per-collection queries.
+ *
+ * Prompts come from the joined `image_prompts`, because a subquery in a flag would read all of
+ * them for each collection. When every collection searches prompts, the pass starts from the
+ * prompts that match any of them and reads no other image row.
  */
 const buildSmartSummaryChunkQuery = (
     chunk: SmartSummaryQuery[],
@@ -234,7 +247,7 @@ const buildSmartSummaryChunkQuery = (
     const countPrivacy = privacyHiddenPredicate(privacy.privacyEnabled, privacy.maskingMode);
     const countCondition = countPrivacy ? ` AND ${countPrivacy}` : '';
     const flags = chunk
-        .map((query, k) => `CASE WHEN (${query.where.replace(/^\s*WHERE\s+/i, '')}) THEN 1 ELSE 0 END AS c${k}`)
+        .map((query, k) => `CASE WHEN (${joinPrompts(query.where).replace(/^\s*WHERE\s+/i, '')}) THEN 1 ELSE 0 END AS c${k}`)
         .join(',\n    ');
     const anyMatch = chunk.map((_, k) => `c${k} = 1`).join(' OR ');
     const order = 'ORDER BY is_pinned DESC, timestamp DESC';
@@ -252,15 +265,24 @@ const buildSmartSummaryChunkQuery = (
             return selects.join('\nUNION ALL\n');
         })
         .join('\nUNION ALL\n');
+    const params = chunk.flatMap((query) => query.params);
+    const promptSearches = chunk.flatMap((query) => query.promptSearch ?? []);
+    const startFromPrompts = promptSearches.length === chunk.length;
+    if (startFromPrompts) params.push(...promptSearches.flatMap((search) => search.params));
+    const from = startFromPrompts
+        ? `(SELECT * FROM image_prompts WHERE ${promptSearches.map((search) => `(${search.sql})`).join(' OR ')}) AS image_prompts
+    CROSS JOIN scoped_images AS images ON images.id = image_prompts.image_id`
+        : `scoped_images AS images
+    LEFT JOIN image_prompts ON image_prompts.image_id = images.id`;
     const sql = `WITH hits AS MATERIALIZED (
   SELECT * FROM (
     SELECT id, is_pinned, timestamp, thumbnail_path, privacy_hidden,
     ${flags}
-    FROM scoped_images AS images
+    FROM ${from}
   ) WHERE ${anyMatch}
 )
 ${reads}`;
-    return { sql, params: chunk.flatMap((query) => query.params) };
+    return { sql, params };
 };
 
 interface CollectionThumbnailInput {
@@ -1464,7 +1486,7 @@ export const getSmartCollectionSummaries = async (
                 searchQuery: '',
             };
             const { where, params } = buildSqlWhereClause(statsFilters, false, 'blur', [], [c]);
-            return { id: c.id, where, params };
+            return { id: c.id, where, params, promptSearch: buildPromptSearch(c.filters?.searchQuery ?? '') };
         });
 
         // Nothing is recorded until a chunk's read has succeeded, so a chunk that fails leaves no

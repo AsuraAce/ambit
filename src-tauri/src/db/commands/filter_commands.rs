@@ -215,7 +215,7 @@ mod tests {
         let sql = format!(
             "SELECT DISTINCT sampler {from_clause}
              WHERE invoke_scope_hidden = 0 AND is_deleted = 0
-               AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE '%fox%')"
+               AND EXISTS (SELECT 1 FROM image_prompts WHERE image_id = id AND prompt_text LIKE '%fox%')"
         );
         let rows: Vec<String> = conn
             .prepare(&sql)

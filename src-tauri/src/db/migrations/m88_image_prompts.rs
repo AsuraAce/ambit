@@ -5,7 +5,9 @@ use tauri_plugin_sql::{Migration, MigrationKind};
 /// `images.positive_prompt` sits after the large metadata text, so a search over it
 /// walked the overflow pages of every image. A search reads this table instead and
 /// keeps its `LIKE` rules. The triggers are the only writers, so every path that
-/// changes an image, a prompt or an image ID keeps the copy right.
+/// changes an image, a prompt or an image ID keeps the copy right. The exception is a
+/// `REPLACE` that takes the path of an image with another ID, which the app never
+/// writes: that image's prompt stays, and no search shows it, as all of them read `images`.
 ///
 /// - NULL prompts have no row: `LIKE` and `NOT LIKE` both leave them out of a search.
 ///   Empty prompts have one, because `NOT LIKE` finds them.
