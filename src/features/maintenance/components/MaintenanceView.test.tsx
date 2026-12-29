@@ -217,18 +217,20 @@ vi.mock('./TrashTab', () => ({
 vi.mock('./UntaggedTab', () => ({
     UntaggedTab: ({
         images,
+        untaggedScope,
         onSelectAll,
         onRemoveFromLibrary,
         onScopeChange,
         onViewImage,
     }: {
         images: AIImage[];
+        untaggedScope: 'global' | 'filtered';
         onSelectAll: () => void;
         onRemoveFromLibrary: () => void;
         onScopeChange: (scope: 'global' | 'filtered') => void;
         onViewImage: (id: string) => void;
     }) => (
-        <div data-testid="untagged-tab">
+        <div data-testid="untagged-tab" data-scope={untaggedScope}>
             <button onClick={onSelectAll}>Select All Untagged</button>
             <button onClick={onRemoveFromLibrary}>Remove Untagged</button>
             <button onClick={() => onScopeChange('filtered')}>Filter Untagged</button>
@@ -241,6 +243,7 @@ vi.mock('./ThumbnailsTab', () => ({
     ThumbnailsTab: ({
         images,
         selectedIds,
+        thumbnailsScope,
         onItemClick,
         onSelectAll,
         onRegenerate,
@@ -250,6 +253,7 @@ vi.mock('./ThumbnailsTab', () => ({
     }: {
         images: AIImage[];
         selectedIds: Set<string>;
+        thumbnailsScope: 'global' | 'filtered';
         onItemClick: (id: string, index: number, event: React.MouseEvent) => void;
         onSelectAll: () => void;
         onRegenerate: (ids?: string[]) => void;
@@ -257,7 +261,7 @@ vi.mock('./ThumbnailsTab', () => ({
         onIncludeUpgradeableChange: (include: boolean) => void;
         onRepairComplete: () => void;
     }) => (
-        <div data-testid="thumbnails-tab">
+        <div data-testid="thumbnails-tab" data-scope={thumbnailsScope}>
             {images[0] && <button onClick={(event) => onItemClick(images[0].id, 0, event)}>Open Thumbnail Viewer</button>}
             <button onClick={onSelectAll}>Select All Thumbnails</button>
             <button onClick={() => onRegenerate(Array.from(selectedIds))}>Regenerate Selected</button>
@@ -272,6 +276,7 @@ vi.mock('./ThumbnailsTab', () => ({
 vi.mock('./IntermediatesTab', () => ({
     IntermediatesTab: ({
         images,
+        scope,
         onSelectAll,
         onDeleteSelected,
         onUnmarkSelected,
@@ -279,13 +284,14 @@ vi.mock('./IntermediatesTab', () => ({
         onViewImage,
     }: {
         images: AIImage[];
+        scope: 'global' | 'filtered';
         onSelectAll: () => void;
         onDeleteSelected: () => void;
         onUnmarkSelected: () => void;
         onScopeChange: (scope: 'global' | 'filtered') => void;
         onViewImage: (id: string) => void;
     }) => (
-        <div data-testid="intermediates-tab">
+        <div data-testid="intermediates-tab" data-scope={scope}>
             <button onClick={onSelectAll}>Select All Intermediates</button>
             <button onClick={onDeleteSelected}>Delete Intermediates</button>
             <button onClick={onUnmarkSelected}>Unmark Intermediates</button>
@@ -327,7 +333,12 @@ vi.mock('./ScanPlaceholder', () => ({
     }: {
         tab: MaintenanceTab;
         onStartScan: (tab: MaintenanceTab, scope: 'global' | 'filtered') => void;
-    }) => <button onClick={() => onStartScan(tab, 'filtered')}>Start {tab} Scan</button>,
+    }) => (
+        <div>
+            <button onClick={() => onStartScan(tab, 'filtered')}>Start {tab} Scan</button>
+            <button onClick={() => onStartScan(tab, 'global')}>Start {tab} Global Scan</button>
+        </div>
+    ),
 }));
 
 vi.mock('../../../features/viewer/components/ImageViewer', () => ({
@@ -1215,6 +1226,66 @@ describe('MaintenanceView', () => {
         await waitFor(() => expect(onRemoveFromLibrary).toHaveBeenCalledWith(['intermediate-a']));
         await waitFor(() => expect(onDeleteFile).toHaveBeenCalledWith(['intermediate-a']));
         expect(maintenanceDataMock.refreshData).toHaveBeenCalledWith('intermediates', false, { scope: 'filtered' });
+    });
+
+    // A list that falls back to the whole library after an action offers images outside the filter to Select all.
+    describe.each([
+        ['filtered', 'Scan', 'WHERE model_name = ?', ['model-a']],
+        ['global', 'Global Scan', '', []],
+    ] as const)('after a %s scan from the start screen', (scope, scanButton, where, params) => {
+        const scan = async (tab: 'untagged' | 'intermediates' | 'thumbnails') => {
+            const view = renderView();
+            fireEvent.click(screen.getByText(`Tab ${tab}`));
+            fireEvent.click(await screen.findByText(`Start ${tab} ${scanButton}`));
+            expect(maintenanceDataMock.refreshData).toHaveBeenCalledExactlyOnceWith(tab, true, expect.objectContaining({ scope }));
+
+            maintenanceDataMock.initializedTabs = new Set(['missing', tab]);
+            view.rerender(<MaintenanceView {...view.props} />);
+            expect((await screen.findByTestId(`${tab}-tab`)).getAttribute('data-scope')).toBe(scope);
+            maintenanceDataMock.refreshData.mockClear();
+            return view;
+        };
+        const expectReload = (tab: string) =>
+            waitFor(() =>
+                expect(maintenanceDataMock.refreshData).toHaveBeenCalledExactlyOnceWith(tab, false, expect.objectContaining({ scope }))
+            );
+
+        it('reloads Untagged in the same scope after a removal', async () => {
+            maintenanceDataMock.localUntaggedImages = [createImage({ id: 'untagged-a' })];
+            const { props } = await scan('untagged');
+            fireEvent.click(screen.getByText('Select All Untagged'));
+            fireEvent.click(screen.getByText('Remove Untagged'));
+            await expectReload('untagged');
+            expect(props.onRemoveFromLibrary).toHaveBeenCalledWith(['untagged-a']);
+        });
+
+        it.each(['unmark', 'delete'])('reloads Intermediates in the same scope after %s', async (action) => {
+            maintenanceDataMock.localIntermediateImages = [createImage({ id: 'intermediate-a', isIntermediate: true })];
+            const { props } = await scan('intermediates');
+            fireEvent.click(screen.getByText('Select All Intermediates'));
+            if (action === 'unmark') {
+                fireEvent.click(screen.getByText('Unmark Intermediates'));
+            } else {
+                fireEvent.click(screen.getByText('Delete Intermediates'));
+                fireEvent.click(screen.getByRole('button', { name: 'Move to OS Trash' }));
+            }
+            await expectReload('intermediates');
+            expect(action === 'unmark' ? props.onSetIntermediate : props.onDeleteFile).toHaveBeenCalledOnce();
+        });
+
+        it('regenerates Thumbnails in the same scope', async () => {
+            maintenanceDataMock.localUnoptimizedImages = [createImage({ id: 'thumb-a' })];
+            await scan('thumbnails');
+            fireEvent.click(screen.getByText('Regenerate All'));
+            await expectReload('thumbnails');
+            expect(thumbnailServiceMock.regenerateAllUnoptimized).toHaveBeenCalledExactlyOnceWith(
+                expect.any(Function),
+                expect.any(AbortSignal),
+                where,
+                params,
+                false
+            );
+        });
     });
 
     // Images saved before the failure leave this list, so Delete must not still act on them.

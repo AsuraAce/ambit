@@ -901,6 +901,10 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                                     <ScanPlaceholder
                                         tab={activeTab}
                                         onStartScan={(tab, scope) => {
+                                            // Later reloads and Regenerate All read the scope from here.
+                                            if (tab === 'untagged') setUntaggedScope(scope);
+                                            else if (tab === 'thumbnails') setThumbnailsScope(scope);
+                                            else if (tab === 'intermediates') setIntermediatesScope(scope);
                                             refreshData(tab, true, {
                                                 scope: tab === 'duplicates' ? 'global' : scope,
                                                 includeUpgradeable: tab === 'thumbnails' ? includeUpgradeable : undefined,

@@ -1128,6 +1128,27 @@ describe('Library Integration (Provider Stack)', () => {
         );
     });
 
+    // Maintenance reads this condition on its own, without the joins the gallery adds for these two filters.
+    it('keeps a single LoRA and a manual collection in the shared filter SQL', async () => {
+        mocks.getAllCollectionsWithStats.mockResolvedValue([{ id: 'manual1', name: 'Manual Col', source: 'ambit', imageIds: [] }]);
+        let hook: any;
+        renderStack((h) => (hook = h));
+        await waitFor(() => expect(hook.collections.map((collection: any) => collection.id)).toEqual(['manual1']));
+
+        await act(async () => {
+            hook.setFilters((prev: any) => ({ ...prev, loras: ['Ink Style'] }));
+        });
+        await waitFor(() => expect(hook.activeSqlWhere).toContain('image_loras'));
+        expect(hook.activeSqlParams).toContain('Ink Style');
+
+        await act(async () => {
+            hook.setFilters((prev: any) => ({ ...prev, collectionId: 'manual1' }));
+        });
+        await waitFor(() => expect(hook.activeSqlWhere).toContain('collection_images'));
+        expect(hook.activeSqlWhere).toContain('image_loras');
+        expect(hook.activeSqlParams).toEqual(expect.arrayContaining(['Ink Style', 'manual1']));
+    });
+
     it('should sync Search filters when an Active Collection is set', async () => {
         let hook: any;
         renderStack((h) => (hook = h));
