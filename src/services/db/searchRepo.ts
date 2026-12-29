@@ -861,15 +861,17 @@ const getScopedFacetCountMaps = async (
     const { fromClause, scopedWhere, queryParams, reason } = buildScopedImageSourceParts(whereClause, params, collectionId, loraName, {
         defaultFromClause: `FROM ${countSourceFor(whereClause || DEFAULT_VISIBLE_WHERE)} AS images`,
     });
+    // Only the resource lists need the ID. The count index does not hold it, so models and tools alone leave it out.
     // Sorted by ID, as the resource tables are: a broad filter otherwise reads their pages again and again
     // on this connection's small cache.
+    const needsId = cacheTypes.some((cacheType) => cacheType !== 'checkpoints' && cacheType !== 'tools');
     const sql = `
         WITH filtered_images AS MATERIALIZED (
-            SELECT images.id AS id, images.resolved_model_name AS resolved_model_name,
+            SELECT ${needsId ? 'images.id AS id, ' : ''}images.resolved_model_name AS resolved_model_name,
                 images.model_name AS model_name, images.tool AS tool
             ${fromClause}
             ${scopedWhere}
-            ORDER BY images.id
+            ${needsId ? 'ORDER BY images.id' : ''}
         )
         ${countSql.join(' UNION ALL ')}
     `;

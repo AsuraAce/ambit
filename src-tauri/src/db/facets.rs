@@ -2303,8 +2303,8 @@ fn valid_resource_names_sql(facet_type: &str, table: &str, column: &str) -> Stri
     let lookup = resource_lookup_sql("used.name");
     format!(
         "SELECT '{facet_type}', fc.resource_name
-         FROM (SELECT DISTINCT r.{column} AS name FROM matched JOIN {table} r ON r.image_id = matched.id) used
-         JOIN facet_cache fc ON fc.facet_type = '{facet_type}'
+         FROM (SELECT DISTINCT r.{column} AS name FROM matched CROSS JOIN {table} r ON r.image_id = matched.id) used
+         CROSS JOIN facet_cache fc ON fc.facet_type = '{facet_type}'
             AND fc.resource_name IS NOT NULL
             AND fc.resource_name != ''
             AND (
@@ -2315,6 +2315,9 @@ fn valid_resource_names_sql(facet_type: &str, table: &str, column: &str) -> Stri
 }
 
 /// Binds the collection, then the LoRA, then the filter's own values, each once.
+///
+/// `CROSS JOIN` keeps the matches on the outside. SQLite otherwise may read them again for each
+/// `facet_cache` row, or read a whole resource table for a few matches.
 fn valid_facet_names_sql(where_clause: &str, in_collection: bool, with_lora: bool) -> String {
     let requested_where = where_clause.trim();
     let requested_conditions = requested_where
@@ -2351,7 +2354,7 @@ fn valid_facet_names_sql(where_clause: &str, in_collection: bool, with_lora: boo
          )
          SELECT 'checkpoints' AS facet_type, fc.resource_name AS name
          FROM (SELECT DISTINCT model_hash, resolved_model_name FROM matched) used
-         JOIN facet_cache fc ON fc.facet_type = 'checkpoints'
+         CROSS JOIN facet_cache fc ON fc.facet_type = 'checkpoints'
             AND fc.resource_name IS NOT NULL
             AND fc.resource_name != ''
             AND (
@@ -2364,7 +2367,7 @@ fn valid_facet_names_sql(where_clause: &str, in_collection: bool, with_lora: boo
          UNION ALL
          SELECT 'tools', fc.resource_name
          FROM (SELECT DISTINCT tool FROM matched) used
-         JOIN facet_cache fc ON fc.facet_type = 'tools' AND fc.resource_name = COALESCE(used.tool, 'Unknown')
+         CROSS JOIN facet_cache fc ON fc.facet_type = 'tools' AND fc.resource_name = COALESCE(used.tool, 'Unknown')
          UNION ALL {control_nets}
          UNION ALL {ip_adapters}",
         loras = valid_resource_names_sql("loras", "image_loras", "lora_name"),
@@ -4067,6 +4070,31 @@ mod tests {
         let sql = valid_facet_names_sql(filter, true, true);
         assert_eq!(sql.matches("positive_prompt LIKE ?").count(), 1);
         assert_eq!(sql.matches('?').count(), 3);
+    }
+
+    #[test]
+    fn test_valid_facet_names_read_the_matches_before_the_name_lists() {
+        // Read the other way round, the matches are read again for every checkpoint in the library,
+        // or a whole LoRA table for one matching image. ANALYZE gives SQLite the reason to do that.
+        let conn = create_valid_facet_conn();
+        conn.execute_batch("ANALYZE;").unwrap();
+        let sql = valid_facet_names_sql("WHERE is_deleted = 0", false, false);
+        let steps: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+
+        let after = |table: &str, outer: &str| {
+            steps
+                .windows(2)
+                .filter(|pair| pair[1].contains(table) && pair[0] == outer)
+                .count()
+        };
+        assert_eq!(after(" fc ", "SCAN used"), 7, "{steps:#?}");
+        assert_eq!(after(" r ", "SCAN matched"), 5, "{steps:#?}");
     }
 
     #[test]

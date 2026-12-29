@@ -24,7 +24,8 @@ describe('filter panel counts over SQLite', () => {
                 id TEXT PRIMARY KEY, resolved_model_name TEXT, model_name TEXT, tool TEXT, steps INTEGER, is_deleted INTEGER DEFAULT 0
             );
             CREATE VIEW scoped_images AS SELECT * FROM images;
-            CREATE VIEW scoped_count_images AS SELECT * FROM images;
+            CREATE INDEX scope_counts ON images(is_deleted, resolved_model_name, model_name, tool);
+            CREATE VIEW scoped_count_images AS SELECT * FROM images INDEXED BY scope_counts;
             CREATE VIEW scoped_collections AS SELECT 'board' AS id;
             CREATE TABLE collection_images (collection_id TEXT, image_id TEXT);
             CREATE TABLE image_loras (image_id TEXT, lora_name TEXT);
@@ -105,5 +106,20 @@ describe('filter panel counts over SQLite', () => {
             embeddings: { Glow: 1 },
         });
         expect(librarySearches()).toHaveLength(2);
+    });
+
+    // An `images` row carries large metadata text: reading every row to count models takes seconds, the index does not.
+    it.each<[string, FacetType, Record<string, number> | string[]]>([
+        ['models', 'checkpoints', { Flux: 3, Pony: 1 }],
+        ['tools', 'tools', ['ComfyUI', 'InvokeAI', 'Unknown']],
+    ])('counts %s in the whole library from the count index alone', async (_name, type, expected) => {
+        const options = { scopedCountOverrides: { [type]: { whereClause: LIVE, params: [] } } };
+
+        const counts = await countsOf(`${LIVE} AND resolved_model_name = ?`, ['Flux'], options);
+
+        expect(counts[type]).toEqual(Array.isArray(expected) ? expect.arrayContaining(expected) : expected);
+        const [sql] = librarySearches().find(([search]) => String(search).includes('scoped_count_images')) ?? [];
+        const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${String(sql)}`).all();
+        expect(plan.map(({ detail }) => detail)).toContainEqual(expect.stringContaining('USING COVERING INDEX scope_counts'));
     });
 });

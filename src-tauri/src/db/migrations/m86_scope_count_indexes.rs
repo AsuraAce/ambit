@@ -106,10 +106,11 @@ mod tests {
         ]
     }
 
-    /// The count statements as searchRepo.ts builds them on `source`.
+    /// The count statements as searchRepo.ts builds them on `source`. The filter panel
+    /// counts models or tools this way when no resource list shares their search.
     fn count_queries(source: &str, finalwhere: &str) -> Vec<String> {
         let facet_cte = format!(
-            "WITH filtered_images AS (SELECT images.id AS id, images.resolved_model_name AS resolved_model_name, images.model_name AS model_name, images.tool AS tool FROM {source} AS images {finalwhere})"
+            "WITH filtered_images AS MATERIALIZED (SELECT images.resolved_model_name AS resolved_model_name, images.model_name AS model_name, images.tool AS tool FROM {source} AS images {finalwhere})"
         );
         vec![
             format!("SELECT count(*) as count FROM {source} AS images {finalwhere}"),
