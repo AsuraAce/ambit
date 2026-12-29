@@ -9,13 +9,7 @@ const startupQueryPhases: ReadonlyMap<string, StartupPhase> = new Map([
     ['libraryStats.mediaStats', 'statistics-media'],
     ['libraryStats.avgSteps', 'statistics-steps'],
     ['libraryStats.modelStats', 'statistics-models'],
-    ['facets.scoped.checkpoints', 'facet-counts'],
-    ['facets.scoped.loras', 'facet-counts'],
-    ['facets.scoped.embeddings', 'facet-counts'],
-    ['facets.scoped.hypernetworks', 'facet-counts'],
-    ['facets.scoped.control_nets', 'facet-counts'],
-    ['facets.scoped.ip_adapters', 'facet-counts'],
-    ['facets.scoped.tools', 'facet-counts'],
+    ['facets.scoped', 'facet-counts'],
 ]);
 
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());

@@ -258,7 +258,7 @@ export const useLibraryStatsQuery = ({
                 loraName: queryInput!.loraName,
                 scopedCountOverrides,
                 // Leaves the repair and the gallery room to read.
-                countOneTypeAtATime: useLibraryStore.getState().isOwnerCacheRepairing,
+                countOneSearchAtATime: useLibraryStore.getState().isOwnerCacheRepairing,
             });
         },
         placeholderData: retainWithinPrivacyScope(facetsQueryKey, FACETS_KEY_PRIVACY_AT),

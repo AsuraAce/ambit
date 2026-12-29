@@ -673,8 +673,8 @@ describe('useLibraryStatsQuery valid facets', () => {
 
         await waitFor(() => expect(result.current.data.facets.checkpoints).toEqual([{ name: 'Flux', count: 7 }]));
         expect(result.current.isFacetsLoading).toBe(false);
-        // The repair still needs database connections, so the lists are counted one at a time.
-        expect(searchRepoMocks.getFacets.mock.calls[0][3]).toMatchObject({ countOneTypeAtATime: true });
+        // The repair still needs database connections, so the counts run one search at a time.
+        expect(searchRepoMocks.getFacets.mock.calls[0][3]).toMatchObject({ countOneSearchAtATime: true });
         expect(searchRepoMocks.getLibraryStatsSummary).not.toHaveBeenCalled();
         expect(result.current.isStatsSummaryLoading).toBe(true);
     });
