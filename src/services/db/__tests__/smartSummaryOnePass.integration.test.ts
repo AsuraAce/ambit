@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
 import { createDefaultFilters } from '../../../utils/filterState';
+import { createImagePrompts } from '../../../test/imagePrompts';
 import { GeneratorTool, type Collection, type FilterState } from '../../../types';
 
 const mocks = vi.hoisted(() => ({
@@ -89,6 +90,7 @@ describe('smart collection summaries in one pass over SQLite', () => {
             INSERT INTO image_loras VALUES ('i1', 'styleA'), ('i3', 'styleA'), ('i2', 'styleB');
             INSERT INTO image_controlnets VALUES ('i4', 'depth');
         `);
+        createImagePrompts(sqlite);
         mocks.getDb.mockResolvedValue({
             select: async (sql: string, params: SQLInputValue[] = []) => {
                 mocks.selects.push(sql);
@@ -238,9 +240,51 @@ describe('smart collection summaries in one pass over SQLite', () => {
         expect(Object.keys(summaries)).toHaveLength(33);
         // Today: 1 count query for all, then 2 cover queries each: 67 reads.
         expect(mocks.selects).toHaveLength(2);
-        for (const sql of mocks.selects) expect(sql.match(/FROM scoped_images/g)).toHaveLength(1);
+        for (const sql of mocks.selects) expect(sql.match(/scoped_images/g)).toHaveLength(1);
         expect(summaries['smart-0']).toEqual(expectedSummary(many[0]));
         expect(summaries['smart-32']).toEqual(expectedSummary(many[32]));
+    });
+
+    // A subquery in a collection's flag would read every prompt of the library, once or twice per collection.
+    it.each([
+        ['starts from the prompts when every collection searches them', [], 1],
+        ['looks prompts up beside the images when a collection searches none', [makeSmart('everything', {})], 0],
+    ])('%s', async (_name, others, promptScans) => {
+        const { getSmartCollectionSummaries } = await import('../collectionRepo');
+        const collections = [
+            makeSmart('words', { searchQuery: 'portrait cat' }),
+            makeSmart('either', { searchQuery: 'dog OR landscape' }),
+            makeSmart('excluded', { searchQuery: '-portrait' }),
+            makeSmart('with-field', { searchQuery: 'tool:comfy portrait -dog' }),
+            makeSmart('owned', { searchQuery: 'cat' }, { invokeSourceId: 'invoke.db', invokeOwnerId: 'owner-a' }),
+            makeSmart('manual', { searchQuery: 'portrait' }, { manualExclusions: ['i1', 'i5'] }),
+            ...others,
+        ];
+
+        const summaries = await getSmartCollectionSummaries(collections);
+
+        expect(summaries).toEqual(Object.fromEntries(collections.map((collection) => [collection.id, expectedSummary(collection)])));
+        expect(summaries['excluded'].count).toBe(1);
+        expect(mocks.selects).toHaveLength(1);
+        const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${mocks.selects[0]}`).all();
+        expect(plan.filter(({ detail }) => detail === 'SCAN image_prompts')).toHaveLength(promptScans);
+    });
+
+    // The pass reads the images in another order when a collection without words joins it.
+    it('keeps the cover among images of the same date, whichever collections are read together', async () => {
+        sqlite.exec(`
+            INSERT INTO images (id, path, positive_prompt, timestamp, thumbnail_path) VALUES
+                ('tie-b', 'C:/lib/tb.png', 'twin', 50, 'C:/t/tie-b.webp'),
+                ('tie-a', 'C:/lib/ta.png', 'twin', 50, 'C:/t/tie-a.webp');
+        `);
+        const { getSmartCollectionSummaries } = await import('../collectionRepo');
+        const twins = makeSmart('twins', { searchQuery: 'twin' });
+
+        const alone = await getSmartCollectionSummaries([twins]);
+        const together = await getSmartCollectionSummaries([twins, makeSmart('everything', {})]);
+
+        expect(alone['twins'].thumbnail).toBe('asset://C:/t/tie-b.webp');
+        expect(together['twins']).toEqual(alone['twins']);
     });
 
     it('reads one collection in one query', async () => {
@@ -266,6 +310,17 @@ describe('smart collection summaries in one pass over SQLite', () => {
         expect(summaries['big'].count).toBe(expectedSummary(big).count);
         expect(summaries['big'].count).toBe(summaries['small-before'].count - 1);
         expect(summaries['small-after']).toEqual(expectedSummary(smallAfter));
+    });
+
+    // Starting from the prompts binds the words a second time, which must not push a collection over the limit.
+    it('reads a collection that only fits the variable limit when its words are bound once', async () => {
+        const { getSmartCollectionSummaries } = await import('../collectionRepo');
+        const exclusions = Array.from({ length: 32_763 }, (_, index) => `gone-${index}`);
+        const full = makeSmart('full', { searchQuery: 'portrait cat' }, { manualExclusions: exclusions });
+
+        const summaries = await getSmartCollectionSummaries([full]);
+
+        expect(summaries['full']).toEqual(expectedSummary(full));
     });
 
     // SQLite binds at most 32,766 variables per statement: a collection beyond that cannot run at

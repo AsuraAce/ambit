@@ -29,11 +29,15 @@ describe('dbTiming', () => {
         expect(describeDbQueryReason(undefined)).toBe('default');
         expect(
             describeDbQueryReason(
-                'positive_prompt LIKE ? AND negative_prompt LIKE ? AND timestamp >= ? AND timestamp < ? AND privacy_hidden = 0 AND EXISTS (SELECT 1 FROM image_resources)',
+                'id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?) AND negative_prompt LIKE ? AND timestamp >= ? AND timestamp < ? AND privacy_hidden = 0 AND EXISTS (SELECT 1 FROM image_resources)',
                 'collection-1',
                 'detail'
             )
         ).toBe('collection+lora+prompt-like+negative-prompt-like+date+privacy+resource-exists');
+        // Looking up prompts is not a resource filter.
+        expect(
+            describeDbQueryReason('EXISTS (SELECT 1 FROM image_prompts WHERE image_id = id AND prompt_text LIKE ?)', 'collection-1')
+        ).toBe('collection+prompt-like');
     });
 
     it('logs duration for successful and failed calls', async () => {

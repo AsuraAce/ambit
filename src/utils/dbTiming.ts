@@ -28,11 +28,11 @@ export const describeDbQueryReason = (whereClause: string | undefined, collectio
 
     if (collectionId) reasons.push('collection');
     if (loraName) reasons.push('lora');
-    if (where.includes('positive_prompt LIKE')) reasons.push('prompt-like');
+    if (where.includes('FROM image_prompts')) reasons.push('prompt-like');
     if (where.includes('negative_prompt LIKE')) reasons.push('negative-prompt-like');
     if (where.includes('timestamp >=') || where.includes('timestamp <')) reasons.push('date');
     if (where.includes('privacy_hidden = 0')) reasons.push('privacy');
-    if (where.includes('EXISTS (SELECT 1 FROM image_')) reasons.push('resource-exists');
+    if (/EXISTS \(SELECT 1 FROM image_(?!prompts\b)/.test(where)) reasons.push('resource-exists');
 
     return reasons.length > 0 ? reasons.join('+') : 'default';
 };

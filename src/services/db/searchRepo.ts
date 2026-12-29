@@ -7,7 +7,7 @@ import { WORD_CLOUD_CONFIG } from '../../config/wordCloud';
 import { getAssetMatchKey, resolveAssetMatchKey, uniqueAssetAliases } from '../../utils/assetIdentity';
 import { describeDbQueryReason, timeDbCall } from '../../utils/dbTiming';
 import { commands } from '../../bindings';
-import { resourceReferenceEqualsSql, resourceReferenceSql } from '../../utils/sqlHelpers';
+import { joinPrompts, lookUpPrompts, resourceReferenceEqualsSql, resourceReferenceSql, searchesOnlyPrompts } from '../../utils/sqlHelpers';
 
 export interface LibraryStats {
     totalItems?: number;
@@ -412,6 +412,15 @@ const countSourceFor = (finalWhere: string): string =>
         ? 'scoped_count_images'
         : 'scoped_images';
 
+// The name and size sort indexes (m50) start with these terms, so SQLite walks them only when the query has all
+// three. The date index holds none of them, and a term it lacks would make SQLite read every image row.
+const SORT_INDEX_TERMS = ['is_deleted = 0', 'IFNULL(is_intermediate_gen, 0) = 0', 'IFNULL(is_grid_gen, 0) = 0'];
+
+const sortIndexWhere = (sortField: string, finalWhere: string): string =>
+    sortField !== 'display_timestamp' && SORT_INDEX_TERMS.every((term) => finalWhere.includes(term))
+        ? ` WHERE ${SORT_INDEX_TERMS.join(' AND ')}`
+        : '';
+
 const KEYWORD_BATCH_SIZE = 500;
 
 const isDefaultGlobalScope = (whereClause: string, params: unknown[], collectionId?: string, loraName?: string): boolean => {
@@ -570,9 +579,18 @@ export const searchImages = async (
     const finalWhere = whereClause ? whereClause : DEFAULT_VISIBLE_WHERE;
     const reason = describeDbQueryReason(finalWhere, collectionId, loraName);
 
+    // A prompt search walks the index of the sort order with only the prompts beside it, and reads the wide image
+    // row only for a match: a common word fills the page within a few rows, a rare one passes over most images.
+    // Another filter may leave too few images to fill the page, and that walk would then pass over the whole library:
+    // SQLite picks the start, and the prompts of what it finds are looked up. Pins first has no sort index, so it
+    // starts from the matches.
+    const alongSort = !prioritizePinned && !collectionId && !loraName && searchesOnlyPrompts(finalWhere);
+    const sortColumn = alongSort ? 'sort_value' : `images.${sortField}`;
+    const idColumn = alongSort ? 'sorted_id' : 'images.id';
+
     const orderBy = prioritizePinned
         ? `ORDER BY images.is_pinned DESC, images.${sortField} ${sortOrder}, images.id ${sortOrder === 'DESC' ? 'DESC' : 'ASC'}` // Strict tie-breaker
-        : `ORDER BY images.${sortField} ${sortOrder}, images.id ${sortOrder === 'DESC' ? 'DESC' : 'ASC'}`;
+        : `ORDER BY ${sortColumn} ${sortOrder}, ${idColumn} ${sortOrder === 'DESC' ? 'DESC' : 'ASC'}`;
 
     const buildCursorWhere = (): { sql: string; params: unknown[] } => {
         if (!cursor) return { sql: '', params: [] };
@@ -613,7 +631,7 @@ export const searchImages = async (
 
         // Simple case: (sortField, id) < (val, id)
         return {
-            sql: `AND (images.${sortField}, images.id) ${op} (?, ?)`,
+            sql: `AND (${sortColumn}, ${idColumn}) ${op} (?, ?)`,
             params: [cursor.val, cursor.id],
         };
     };
@@ -681,11 +699,16 @@ export const searchImages = async (
 
     // Keep table-style prefixes because the scoped view is consistently aliased as images.
 
-    const fromClause = 'FROM scoped_images AS images';
+    const fromClause = alongSort
+        ? `FROM (SELECT id AS sorted_id, ${sortField} AS sort_value FROM images${sortIndexWhere(sortField, finalWhere)}) AS sorted
+        CROSS JOIN image_prompts ON image_prompts.image_id = sorted_id
+        CROSS JOIN scoped_images AS images ON images.id = sorted_id`
+        : 'FROM scoped_images AS images';
+    const unpinnedWhere = alongSort ? joinPrompts(finalWhere) : lookUpPrompts(finalWhere);
     const query = `
         SELECT ${getImageFieldsLight()}
         ${fromClause}
-        ${finalWhere} 
+        ${prioritizePinned ? finalWhere : unpinnedWhere}
         ${cursorWhere.sql}
         ${orderBy} 
         LIMIT ${limit}

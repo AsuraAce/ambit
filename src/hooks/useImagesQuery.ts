@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQuery, type InfiniteData, type Query, type QueryCl
 import { measureStartupPhase } from '../utils/startupDiagnostics';
 import { AIImage, FilterState, SortOption, AppSettings, Collection, PaginationCursor } from '../types';
 import { searchImages, countImages, countGlobalImages } from '../services/db/searchRepo';
-import { buildSqlWhereClause } from '../utils/sqlHelpers';
+import { buildSqlWhereClause, lookUpPrompts } from '../utils/sqlHelpers';
 import { isBrowserMockMode } from '../services/runtime';
 import { searchBrowserMockImages } from '../services/browserMockData';
 import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
@@ -173,7 +173,7 @@ export const useImagesQuery = ({
     const readInView = async (ids: string[]): Promise<AIImage[]> => {
         if (useBrowserMocks) return [];
         const { where, params, collectionId, loraName } = buildWhere();
-        const inView = `${where} AND images.id IN (${ids.map(() => '?').join(', ')})`;
+        const inView = `${lookUpPrompts(where)} AND images.id IN (${ids.map(() => '?').join(', ')})`;
         return searchImages(inView, [...params, ...ids], ids.length, 'display_timestamp', 'DESC', true, collectionId, loraName);
     };
 

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { countLibraryScopes } from '../searchRepo';
 import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
 import { createDefaultFilters } from '../../../utils/filterState';
+import { createImagePrompts } from '../../../test/imagePrompts';
 import type { Collection, FilterState } from '../../../types';
 
 const mocks = vi.hoisted(() => ({ getDb: vi.fn() }));
@@ -54,6 +55,7 @@ describe('library media scopes over SQLite', () => {
                 ('removed', 'image', 'photograph', 1);
             INSERT INTO collection_images VALUES ('selected', 'photo'), ('selected', 'video');
         `);
+        createImagePrompts(sqlite);
         mocks.getDb.mockResolvedValue({
             select: async (sql: string, params: SQLInputValue[] = []) => sqlite.prepare(sql).all(...params),
         });

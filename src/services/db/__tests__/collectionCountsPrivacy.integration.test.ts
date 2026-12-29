@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
 import { createDefaultFilters } from '../../../utils/filterState';
+import { createImagePrompts } from '../../../test/imagePrompts';
 import { GeneratorTool, type AppSettings, type Collection } from '../../../types';
 
 const mocks = vi.hoisted(() => ({ getDb: vi.fn(), execute: vi.fn() }));
@@ -97,6 +98,7 @@ describe('collection counts under privacy hide mode', () => {
                 ('mixed', 'v1'), ('mixed', 'v2'), ('mixed', 'h1'),
                 ('all-hidden', 'h1'), ('all-hidden', 'h2');
         `);
+        createImagePrompts(sqlite);
         mocks.getDb.mockResolvedValue({
             select: async (sql: string, params: SQLInputValue[] = []) => sqlite.prepare(sql).all(...params),
             execute: mocks.execute,

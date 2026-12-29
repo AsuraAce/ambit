@@ -322,13 +322,13 @@ describe('sqlHelpers', () => {
         describe('Search Query Parsing', () => {
             it('should handle simple text search', () => {
                 const { where, params } = buildSqlWhereClause({ ...defaultFilters, searchQuery: 'sunset' }, false, 'blur', []);
-                expect(where).toContain('positive_prompt LIKE ?');
+                expect(where).toContain('prompt_text LIKE ?');
                 expect(params).toEqual(['%sunset%']);
             });
 
             it('should handle negative text search', () => {
                 const { where, params } = buildSqlWhereClause({ ...defaultFilters, searchQuery: '-bird' }, false, 'blur', []);
-                expect(where).toContain('positive_prompt NOT LIKE ?');
+                expect(where).toContain('prompt_text NOT LIKE ?');
                 expect(params).toEqual(['%bird%']);
             });
 
@@ -399,25 +399,25 @@ describe('sqlHelpers', () => {
 
             it('should handle quoted phrases', () => {
                 const { where, params } = buildSqlWhereClause({ ...defaultFilters, searchQuery: '"golden hour"' }, false, 'blur', []);
-                expect(where).toContain('positive_prompt LIKE ?');
+                expect(where).toContain('prompt_text LIKE ?');
                 expect(params).toEqual(['%golden hour%']);
             });
 
             it('should group explicit OR prompt terms', () => {
                 const { where, params } = buildSqlWhereClause({ ...defaultFilters, searchQuery: 'orc OR elf' }, false, 'blur', []);
-                expect(where).toContain('(positive_prompt LIKE ? OR positive_prompt LIKE ?)');
+                expect(where).toContain('(prompt_text LIKE ? OR prompt_text LIKE ?)');
                 expect(params).toEqual(['%orc%', '%elf%']);
             });
 
             it('should keep space-separated prompt terms as AND filters', () => {
                 const { where, params } = buildSqlWhereClause({ ...defaultFilters, searchQuery: 'orc elf' }, false, 'blur', []);
-                expect(where).toContain('positive_prompt LIKE ? AND positive_prompt LIKE ?');
+                expect(where).toContain('prompt_text LIKE ? AND prompt_text LIKE ?');
                 expect(params).toEqual(['%orc%', '%elf%']);
             });
 
             it('should group explicit OR with quoted phrases', () => {
                 const { where, params } = buildSqlWhereClause({ ...defaultFilters, searchQuery: '"dark elf" OR orc' }, false, 'blur', []);
-                expect(where).toContain('(positive_prompt LIKE ? OR positive_prompt LIKE ?)');
+                expect(where).toContain('(prompt_text LIKE ? OR prompt_text LIKE ?)');
                 expect(params).toEqual(['%dark elf%', '%orc%']);
             });
 
@@ -428,14 +428,16 @@ describe('sqlHelpers', () => {
                     'blur',
                     []
                 );
-                expect(where).toContain('(positive_prompt LIKE ? OR positive_prompt LIKE ?)');
+                expect(where).toContain('(prompt_text LIKE ? OR prompt_text LIKE ?)');
                 expect(where).toContain("(resolved_model_name LIKE ? OR json_extract(metadata_json, '$.model') LIKE ?)");
-                expect(params).toEqual(['%orc%', '%elf%', '%pony%', '%pony%']);
+                // The prompt words are one condition at the end, so their values must come last too.
+                expect(where.indexOf('prompt_text')).toBeGreaterThan(where.indexOf('resolved_model_name'));
+                expect(params).toEqual(['%pony%', '%pony%', '%orc%', '%elf%']);
             });
 
             it('should handle dangling OR safely', () => {
                 const { where, params } = buildSqlWhereClause({ ...defaultFilters, searchQuery: 'orc OR' }, false, 'blur', []);
-                const promptMatches = where.match(/positive_prompt LIKE \?/g) ?? [];
+                const promptMatches = where.match(/prompt_text LIKE \?/g) ?? [];
                 expect(promptMatches).toHaveLength(1);
                 expect(params).toEqual(['%orc%']);
             });
@@ -448,7 +450,7 @@ describe('sqlHelpers', () => {
                 expect(leading.params).toEqual(['%orc%']);
 
                 const interrupted = buildSqlWhereClause({ ...defaultFilters, searchQuery: 'orc OR model:pony' }, false, 'blur', []);
-                expect(interrupted.where).toContain('positive_prompt LIKE ?');
+                expect(interrupted.where).toContain('prompt_text LIKE ?');
                 expect(interrupted.where).toContain('resolved_model_name LIKE ?');
             });
 
@@ -560,7 +562,7 @@ describe('sqlHelpers', () => {
                     [],
                     mockCollections
                 );
-                expect(where).toContain('positive_prompt LIKE ?'); // From smart filters
+                expect(where).toContain('prompt_text LIKE ?'); // From smart filters
                 expect(params).toContain('%ocean%');
             });
 

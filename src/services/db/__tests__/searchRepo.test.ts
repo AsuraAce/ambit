@@ -138,7 +138,7 @@ describe('searchRepo basic queries', () => {
         await countImages('', []);
         await countImages(`${visible} AND privacy_hidden = 0`, []);
         await countLibraryScopes(`${visible} AND (media_type = ? OR media_type IS NULL) AND source_kind = ?`, ['image', 'photograph']);
-        await countImages(`${visible} AND positive_prompt LIKE ?`, ['%cat%']);
+        await countImages(`${visible} AND id IN (SELECT image_id FROM image_prompts WHERE prompt_text LIKE ?)`, ['%cat%']);
         await countLibraryScopes(`${visible} AND privacy_hidden = 0`, [], 'collection-1');
 
         const sources = db.select.mock.calls.map(([sql]) => /FROM (\S+) AS images|JOIN (\S+) AS images/.exec(sql as string));

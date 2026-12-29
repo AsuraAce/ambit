@@ -55,6 +55,7 @@ pub mod m84_thumbnail_repair_version;
 pub mod m85_invoke_name_override;
 pub mod m86_scope_count_indexes;
 pub mod m87_thumbnail_repair_ignores_corrupt;
+pub mod m88_image_prompts;
 
 pub fn init_db() -> Vec<Migration> {
     get_migrations()
@@ -118,6 +119,7 @@ pub fn get_migrations() -> Vec<Migration> {
     migrations.push(m85_invoke_name_override::migration85());
     migrations.push(m86_scope_count_indexes::migration86());
     migrations.push(m87_thumbnail_repair_ignores_corrupt::migration87());
+    migrations.push(m88_image_prompts::migration88());
 
     migrations.sort_by_key(|m| m.version);
 
@@ -169,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn migrations_include_mainline_and_photography_through_thumbnail_repair_87() {
+    fn migrations_include_mainline_and_photography_through_image_prompts_88() {
         let versions: Vec<i64> = get_migrations()
             .iter()
             .map(|migration| migration.version)
@@ -214,6 +216,7 @@ mod tests {
         assert!(versions.contains(&85));
         assert!(versions.contains(&86));
         assert!(versions.contains(&87));
+        assert!(versions.contains(&88));
     }
 
     #[test]
@@ -246,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn database_at_mainline_49_has_migrations_through_thumbnail_repair_87_pending() {
+    fn database_at_mainline_49_has_migrations_through_image_prompts_88_pending() {
         let migrations = get_migrations();
         let has_49 = migrations.iter().any(|migration| migration.version == 49);
         let pending_after_49: Vec<i64> = migrations
@@ -260,7 +263,7 @@ mod tests {
             pending_after_49,
             vec![
                 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
-                71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87
+                71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88
             ]
         );
     }
