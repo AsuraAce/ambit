@@ -13,6 +13,7 @@ import { buildSqlWhereClause } from '../../../utils/sqlHelpers';
 import { toStandaloneWhere } from '../../../utils/libraryFilterSql';
 import { createDefaultFilters } from '../../../utils/filterState';
 import type { FilterState } from '../../../types';
+import { createImagePrompts } from '../../../test/imagePrompts';
 
 const mocks = vi.hoisted(() => ({ getDb: vi.fn() }));
 vi.mock('../connection', () => ({ getDb: mocks.getDb, dbMutex: {} }));
@@ -100,6 +101,18 @@ describe('Maintenance filtered scope over SQLite', () => {
         expect((await getIntermediateImages(intermediates.where, intermediates.params)).map(({ id }) => id)).toEqual(
             expected.map((id) => `step-${id}`)
         );
+    });
+
+    // A LoRA or a collection changes how the word search itself is written.
+    it.each([
+        ['one LoRA', { loras: ['Ink Style'] }, ['lora']],
+        ['a manual collection', { collectionId: 'picked' }, ['collection']],
+    ])('combines a word search with %s', async (_name, filters, expected) => {
+        db.exec(`UPDATE images SET positive_prompt = CASE WHEN id = 'both' THEN 'a dog' ELSE 'a cat' END`);
+        createImagePrompts(db);
+        const { where, params } = scopeOf({ ...filters, searchQuery: 'cat', minSteps: 10 });
+        expect((await getUnoptimizedImages(where, params)).map(({ id }) => id)).toEqual(expected);
+        expect((await getUnoptimizedImageEntries(null, 10, where, params)).map(({ id }) => id)).toEqual(expected);
     });
 
     it('regenerates only the filtered images, page after page', async () => {
