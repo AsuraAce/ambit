@@ -13,6 +13,8 @@ import { useLibraryStore } from '../../stores/libraryStore';
 const library = vi.hoisted(() => ({
     missing: [] as string[],
     removed: [] as string[],
+    untagged: [] as string[],
+    intermediate: [] as string[],
     /** Holds the next write back until the test lets it go on. */
     writeGate: null as Promise<void> | null,
     failWrites: false,
@@ -25,9 +27,10 @@ const lifecycleResult = (ids: string[]) => ({
     touchedResources: { checkpoints: [], loras: [], embeddings: [], hypernetworks: [], tools: [] },
 });
 
-const move = async (ids: string[], from: 'missing' | 'removed', to: 'missing' | 'removed') => {
+type ListName = 'missing' | 'removed' | 'untagged' | 'intermediate';
+const move = async (ids: string[], from: ListName, to: ListName) => {
     await library.writeGate;
-    if (library.failWrites) throw new Error('database is locked');
+    if (library.failWrites || ids.includes('locked')) throw new Error('database is locked');
     library[from] = library[from].filter((id) => !ids.includes(id));
     library[to] = [...library[to], ...ids];
 };
@@ -41,6 +44,9 @@ vi.mock('../../services/db/imageRepo', () => ({
         await move(ids, 'removed', 'missing');
         return lifecycleResult(ids);
     },
+    // The images have no prompt, so one that is no longer an intermediate belongs in Untagged.
+    toggleImageIntermediate: (id: string, isIntermediate: boolean) =>
+        isIntermediate ? move([id], 'untagged', 'intermediate') : move([id], 'intermediate', 'untagged'),
     refreshFacetCacheForResourcesStrict: vi.fn().mockResolvedValue(0),
     rebuildFacetCache: vi.fn().mockResolvedValue(0),
     rebuildFacetCacheIncremental: vi.fn().mockResolvedValue(0),
@@ -56,6 +62,7 @@ vi.mock('../../services/db/exactDuplicateRepo', () => ({
 vi.mock('../../services/db/maintenanceRepo', () => ({
     getMissingImages: async () => library.missing.map((id) => ({ id })),
     getDeletedImages: async () => library.removed.map((id) => ({ id })),
+    getUntaggedImages: async () => library.untagged.map((id) => ({ id })),
 }));
 
 vi.mock('../../services/db/invokeReferenceRepo', () => ({
@@ -94,6 +101,9 @@ const openMaintenance = async (firstTab: MaintenanceTab) => {
         openTab: (tab: MaintenanceTab) => act(async () => view.rerender({ tab })),
         actions: () => view.result.current.actions,
         ops: () => view.result.current.ops,
+        /** Untagged loads only when the user starts its scan. */
+        scanUntagged: () => act(() => view.result.current.lists.refreshData('untagged')),
+        shownUntagged: () => view.result.current.lists.localUntaggedImages.map((image) => image.id),
         shownRemoved: () => view.result.current.lists.localDeletedImages.map((image) => image.id),
         shownMissing: () => view.result.current.lists.localMissingImages.map((image) => image.id),
     };
@@ -103,6 +113,8 @@ describe('Maintenance lists after an action in another tab', () => {
     beforeEach(() => {
         library.missing = ['a', 'b'];
         library.removed = [];
+        library.untagged = [];
+        library.intermediate = [];
         library.writeGate = null;
         library.failWrites = false;
         useLibraryStore.setState(useLibraryStore.getInitialState(), true);
@@ -157,9 +169,27 @@ describe('Maintenance lists after an action in another tab', () => {
         expect(maintenance.shownRemoved()).toEqual(['a']);
     });
 
+    it.each([
+        ['every image', ['a']],
+        ['the images that were saved before one failed', ['a', 'locked']],
+    ])('shows %s from Move to Gallery in Untagged, although it was scanned before', async (_case, ids) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        library.intermediate = ['a', 'locked'];
+        const maintenance = await openMaintenance('untagged');
+        await maintenance.scanUntagged();
+        expect(maintenance.shownUntagged()).toEqual([]);
+        await maintenance.openTab('intermediates');
+
+        await act(async () => void (await maintenance.actions().handleSetIntermediate(ids, false)));
+        await maintenance.openTab('untagged');
+
+        expect(maintenance.shownUntagged()).toEqual(['a']);
+    });
+
     it('does not report a change when nothing was saved', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         library.removed = ['c'];
+        library.intermediate = ['d'];
         library.failWrites = true;
         const maintenance = await openMaintenance('missing');
         const before = useLibraryStore.getState().libraryContentVersion;
@@ -169,6 +199,7 @@ describe('Maintenance lists after an action in another tab', () => {
             await expect(maintenance.actions().handleRestoreImages(['c'])).rejects.toThrow();
             await expect(maintenance.actions().handleResolveDuplicate([{ keepId: 'b', removeIds: ['a'] }])).rejects.toThrow();
             expect(await maintenance.ops().deleteImages(['a'])).toBe(false);
+            expect(await maintenance.actions().handleSetIntermediate(['d'], false)).toBe(false);
         });
 
         expect(useLibraryStore.getState().libraryContentVersion).toBe(before);

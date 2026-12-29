@@ -31,8 +31,8 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const incrementFacetCacheVersion = useLibraryStore((state) => state.incrementFacetCacheVersion);
-    // Called as soon as a removal or restore is saved: the Maintenance lists that show the other side of it
-    // were loaded before.
+    // Called as soon as a removal, a restore or an intermediate mark is saved: the Maintenance lists that show
+    // the other side of it were loaded before.
     const incrementLibraryContentVersion = useLibraryStore((state) => state.incrementLibraryContentVersion);
     const refreshCollections = useCollectionStore((state) => state.refreshCollections);
     const refreshSmartCounts = useCollectionStore((state) => state.refreshSmartCounts);
@@ -314,6 +314,7 @@ export const useAppHandlers = ({ refreshMaintenanceCounts, refreshHiddenAvailabi
             // The mark hides an image from the gallery, its counts and smart collections, and no watcher sees
             // a change that is only in the database (#703).
             void refreshMaintenanceCounts();
+            incrementLibraryContentVersion();
             // The collections refresh skips archived and prompt-search smart collections, so count the open one here.
             const activeCollectionId = useSearchStore.getState().filters.collectionId;
             void Promise.all([
