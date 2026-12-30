@@ -16,8 +16,6 @@ use std::collections::{HashSet, VecDeque};
 
 const MAX_TRANSFORM_STRING_BYTES: usize = 64 * 1024;
 const MAX_TRANSFORM_PATTERN_BYTES: usize = 4 * 1024;
-/// ComfyUI's core LLM prompt enhancer node.
-pub(crate) const PROMPT_ENHANCER_NODE_TYPE: &str = "TextGenerate";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StringEvaluationMode {
@@ -1442,7 +1440,21 @@ fn evaluate_string_node_with_mode(
 }
 
 const MAX_ENHANCER_PATH_DEPTH: usize = 10;
-const ENHANCER_MEDIA_INPUTS: [&str; 3] = ["image", "video", "audio"];
+
+/// How a prompt enhancer's generated text reaches the encoder.
+#[derive(Default)]
+struct EnhancerPath<'a> {
+    /// The branch every switch on the way did not take.
+    unselected_branches: Vec<(&'a Value, &'static str)>,
+    /// The typed texts joined to the generated text, nearest the encoder first.
+    joined_texts: Vec<JoinedText>,
+}
+
+struct JoinedText {
+    text: String,
+    delimiter: String,
+    before_generated: bool,
+}
 
 /// The request typed into a prompt enhancer whose generated text is the
 /// sampler's positive prompt. The generated text is not stored in the image,
@@ -1456,6 +1468,12 @@ const ENHANCER_MEDIA_INPUTS: [&str; 3] = ["image", "video", "audio"];
 /// Anything else (captioning a picture, text added after the enhancer,
 /// instructions mixed into the request) returns `None`, because the request
 /// would not describe what the model was given.
+///
+/// A switch on the way that offers the request as the plain prompt when the
+/// enhancer is off is proof enough to go further: the enhancer may then read a
+/// reference image (MOSS-Image), or read the request joined with its
+/// instructions, and typed text may be added after it (both Krea2 Turbo). The
+/// result is the prompt the graph would use with the enhancer switched off.
 pub(crate) fn direct_enhancer_request(
     graph: &ComfyGraph,
     sampler_id: &str,
@@ -1484,42 +1502,85 @@ pub(crate) fn direct_enhancer_request(
     if get_node_type(encoder) != "CLIPTextEncode" {
         return None;
     }
-    let mut unselected_branches = Vec::new();
-    let enhancer = enhancer_feeding_input(graph, encoder, "text", 0, &mut unselected_branches)?;
-    let is_linked =
-        |input: &str| get_input_source(enhancer, input) != InputSourceConnection::Unconnected;
-    if ENHANCER_MEDIA_INPUTS
-        .iter()
-        .any(|input| *input != "image" && is_linked(input))
-    {
+    let mut path = EnhancerPath::default();
+    let enhancer = enhancer_feeding_input(graph, encoder, "text", 0, &mut path)?;
+    if reads_media(enhancer, "video") || reads_media(enhancer, "audio") {
         return None;
     }
-    // A linked image usually means a captioner, whose request is an
-    // instruction about the image. A switch on the way that offers the same
-    // request as the plain prompt when the enhancer is off (MOSS-Image with a
-    // reference image) shows the request is the user's prompt instead.
-    if is_linked("image") {
-        let request = plain_request_origin(graph, enhancer, "prompt", 0)?;
-        let switch_offers_request = unselected_branches.iter().any(|(switch, branch)| {
-            plain_request_origin(graph, switch, branch, 0).as_ref() == Some(&request)
-        });
-        if !switch_offers_request {
-            return None;
+    let reads_image = reads_media(enhancer, "image");
+    let switch_offers = |node: &Value, input: &str| {
+        plain_request_origin(graph, node, input, 0).is_some_and(|request| {
+            path.unselected_branches.iter().any(|(switch, branch)| {
+                plain_request_origin(graph, switch, branch, 0).as_ref() == Some(&request)
+            })
+        })
+    };
+
+    let request = match plain_request_value(graph, enhancer, "prompt", 0) {
+        Some(request) => {
+            // A linked image usually means a captioner, whose request is an
+            // instruction about the image.
+            let needs_proof = reads_image || !path.joined_texts.is_empty();
+            if needs_proof && !switch_offers(enhancer, "prompt") {
+                return None;
+            }
+            request
         }
+        // Instructions joined with text about a linked image are a captioner
+        // with a hint (SUPIR), even when a switch offers the hint.
+        None if reads_image => return None,
+        None => {
+            let joined = joined_request(graph, enhancer, "prompt", 0)?;
+            let part = ["string_a", "string_b"]
+                .into_iter()
+                .find(|part| switch_offers(joined, part))?;
+            plain_request_value(graph, joined, part, 0)?
+        }
+    };
+    if is_missing_prompt_value(&request) {
+        return None;
     }
-    plain_request_value(graph, enhancer, "prompt", 0)
-        .filter(|request| !is_missing_prompt_value(request))
+    let prompt = path
+        .joined_texts
+        .iter()
+        .rev()
+        .filter(|joined| !joined.text.is_empty())
+        .fold(request, |prompt, joined| {
+            if joined.before_generated {
+                format!("{}{}{prompt}", joined.text, joined.delimiter)
+            } else {
+                format!("{prompt}{}{}", joined.delimiter, joined.text)
+            }
+        });
+    (prompt.len() <= MAX_TRANSFORM_STRING_BYTES).then_some(prompt)
 }
 
-/// The prompt enhancer whose generated text reaches `input_name` unchanged.
-/// Every switch on the way records its unselected branch in
-/// `unselected_branches`.
-fn enhancer_feeding_input<'a>(
+/// Whether the enhancer has a linked `medium` input. `TextGenerate` has one per
+/// medium (`image`), `TextGenerateV2` a growing group (`images.image1`).
+fn reads_media(enhancer: &Value, medium: &str) -> bool {
+    let is_medium = |name: &str| {
+        let group = name.split('.').next().unwrap_or(name);
+        group == medium || group.strip_suffix('s') == Some(medium)
+    };
+    let inputs = enhancer.get("inputs");
+    let by_key = inputs.and_then(Value::as_object).into_iter().flatten();
+    let by_name = inputs.and_then(Value::as_array).into_iter().flatten();
+    by_key
+        .map(|(name, _)| name.as_str())
+        .chain(by_name.filter_map(|input| input.get("name")?.as_str()))
+        .any(|name| {
+            is_medium(name)
+                && get_input_source(enhancer, name) != InputSourceConnection::Unconnected
+        })
+}
+
+/// The `StringConcatenate` whose output `input_name` receives, through previews
+/// and switches only.
+fn joined_request<'a>(
     graph: &'a ComfyGraph,
     node: &Value,
     input_name: &str,
     depth: usize,
-    unselected_branches: &mut Vec<(&'a Value, &'static str)>,
 ) -> Option<&'a Value> {
     if depth > MAX_ENHANCER_PATH_DEPTH {
         return None;
@@ -1529,10 +1590,53 @@ fn enhancer_feeding_input<'a>(
     };
     let source_node = graph.get_node(&source.node_id)?;
     match get_node_type(source_node) {
-        // Slot 0 is the generated text; slot 1 is the model's reasoning.
-        PROMPT_ENHANCER_NODE_TYPE if source.output_slot.unwrap_or(0) == 0 => Some(source_node),
-        "PreviewAny" => {
-            enhancer_feeding_input(graph, source_node, "source", depth + 1, unselected_branches)
+        "StringConcatenate" => Some(source_node),
+        "PreviewAny" => joined_request(graph, source_node, "source", depth + 1),
+        "ComfySwitchNode" => {
+            let branch = get_switch_branch_input_strict(graph, source_node)?;
+            joined_request(graph, source_node, branch, depth + 1)
+        }
+        _ => None,
+    }
+}
+
+/// The prompt enhancer whose generated text reaches `input_name`, unchanged or
+/// joined with typed text. What lies on the way is recorded in `path`.
+fn enhancer_feeding_input<'a>(
+    graph: &'a ComfyGraph,
+    node: &Value,
+    input_name: &str,
+    depth: usize,
+    path: &mut EnhancerPath<'a>,
+) -> Option<&'a Value> {
+    if depth > MAX_ENHANCER_PATH_DEPTH {
+        return None;
+    }
+    let InputSourceConnection::Connected(source) = get_input_source(node, input_name) else {
+        return None;
+    };
+    let source_node = graph.get_node(&source.node_id)?;
+    match get_node_type(source_node) {
+        // ComfyUI's core prompt enhancers. Slot 0 is the generated text; slot 1
+        // is the model's reasoning.
+        "TextGenerate" | "TextGenerateV2" if source.output_slot.unwrap_or(0) == 0 => {
+            Some(source_node)
+        }
+        "PreviewAny" => enhancer_feeding_input(graph, source_node, "source", depth + 1, path),
+        "StringConcatenate" => {
+            // One side is typed text, so the generated text is the other.
+            let typed = |input| plain_request_value(graph, source_node, input, 0);
+            let (generated, text) = match (typed("string_a"), typed("string_b")) {
+                (None, Some(text)) => ("string_a", text),
+                (Some(text), None) => ("string_b", text),
+                _ => return None,
+            };
+            path.joined_texts.push(JoinedText {
+                text,
+                delimiter: typed("delimiter")?,
+                before_generated: generated == "string_b",
+            });
+            enhancer_feeding_input(graph, source_node, generated, depth + 1, path)
         }
         "ComfySwitchNode" => {
             let branch = get_switch_branch_input_strict(graph, source_node)?;
@@ -1541,8 +1645,8 @@ fn enhancer_feeding_input<'a>(
             } else {
                 "on_true"
             };
-            unselected_branches.push((source_node, other));
-            enhancer_feeding_input(graph, source_node, branch, depth + 1, unselected_branches)
+            path.unselected_branches.push((source_node, other));
+            enhancer_feeding_input(graph, source_node, branch, depth + 1, path)
         }
         _ => None,
     }
