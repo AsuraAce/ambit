@@ -17,6 +17,22 @@ const ignoredAdvisories = new Map([
             reason: "optional rkyv feature of rust_decimal is not enabled in Ambit's compiled dependency graph",
         },
     ],
+    // Name the version when the lockfile holds several: `cargo tree --invert` needs it, and it fails
+    // once that version is gone, so the entry has to be removed. Never list a version that has a fix.
+    ...['RUSTSEC-2026-0724', 'RUSTSEC-2026-0740'].map((id) => [
+        id,
+        {
+            packageName: 'zbus@3.15.2',
+            reason: 'Linux-only D-Bus dependency of keyring 2, no fix in 3.x: https://github.com/AsuraAce/ambit/issues/353',
+        },
+    ]),
+    [
+        'RUSTSEC-2026-0741',
+        {
+            packageName: 'zvariant@3.15.2',
+            reason: 'Linux-only D-Bus dependency of keyring 2, no fix in 3.x: https://github.com/AsuraAce/ambit/issues/353',
+        },
+    ],
 ]);
 
 // Advisories on crates that ARE compiled, accepted only until `expiresOn` (UTC date) and only for
