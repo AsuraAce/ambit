@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.19.0](https://github.com/AsuraAce/ambit/compare/v0.18.0...v0.19.0) (2026-12-30)
+
+
+### Features
+
+* **library:** back up the library before an update changes it ([#755](https://github.com/AsuraAce/ambit/issues/755)) ([9de93d9](https://github.com/AsuraAce/ambit/commit/9de93d9741ba56da8ba9f8aac9f5085f62916d70))
+
+
+### Bug Fixes
+
+* **deps:** clear the D-Bus advisories in the Rust audit ([#756](https://github.com/AsuraAce/ambit/issues/756)) ([7ccd369](https://github.com/AsuraAce/ambit/commit/7ccd369273f207b088beeb8ffaa4095ac26ed619))
+* **library:** continue the gallery exactly where the last page ended ([#736](https://github.com/AsuraAce/ambit/issues/736)) ([d97fc1e](https://github.com/AsuraAce/ambit/commit/d97fc1e4fe207557314d00be4e709785cd29bf71))
+* **library:** keep a reload that loading more or a first load would drop ([#742](https://github.com/AsuraAce/ambit/issues/742)) ([70e2ce7](https://github.com/AsuraAce/ambit/commit/70e2ce7d1edeedaec6826e08a6193c2886ac73f3))
+* **library:** keep changes made while images load and reload Maintenance after a sync ([#726](https://github.com/AsuraAce/ambit/issues/726)) ([43960a3](https://github.com/AsuraAce/ambit/commit/43960a3766cc05a5de65585536a45e27c277bf6e))
+* **library:** keep reading the local library while the computer is offline ([#754](https://github.com/AsuraAce/ambit/issues/754)) ([2a93217](https://github.com/AsuraAce/ambit/commit/2a9321785380334fa0f5ce6597bc1fc506bf5228)), closes [#727](https://github.com/AsuraAce/ambit/issues/727)
+* **library:** keep the gallery list right when pins change during a refresh ([#738](https://github.com/AsuraAce/ambit/issues/738)) ([1eb5650](https://github.com/AsuraAce/ambit/commit/1eb565082e70c72434c6be126407841baa7c17b3))
+* **library:** keep the sort order when pinning and act on the whole selection ([#732](https://github.com/AsuraAce/ambit/issues/732)) ([f185681](https://github.com/AsuraAce/ambit/commit/f18568118de65e58b7a48c69789b4bc34ceb431c))
+* **library:** reload a view whose first load missed a saved pin ([#741](https://github.com/AsuraAce/ambit/issues/741)) ([99ba0c7](https://github.com/AsuraAce/ambit/commit/99ba0c7877d2d1ceebbf5f6f790b234f8fc2da5e))
+* **maintenance:** ask before removing an image from the viewer ([#743](https://github.com/AsuraAce/ambit/issues/743)) ([620e1ed](https://github.com/AsuraAce/ambit/commit/620e1ed27bea87b6434d8e3ab2751ae7cd41274c))
+* **maintenance:** ask before removing images from the Missing and Untagged lists ([#744](https://github.com/AsuraAce/ambit/issues/744)) ([22a27c8](https://github.com/AsuraAce/ambit/commit/22a27c887e6f9c540eaf8c71b4cec164e3cd016f))
+* **maintenance:** keep Current Filter to the chosen LoRA and collection ([#750](https://github.com/AsuraAce/ambit/issues/750)) ([afcfd0a](https://github.com/AsuraAce/ambit/commit/afcfd0a173dcf5042553d16fa3b00e230082582a))
+* **maintenance:** keep the Removed and Missing lists current after a removal or restore ([#745](https://github.com/AsuraAce/ambit/issues/745)) ([f31521c](https://github.com/AsuraAce/ambit/commit/f31521c54d7149f2c08c80776cf3fbf4ee164617))
+* **maintenance:** show images from Move to Gallery in lists that were loaded before ([#746](https://github.com/AsuraAce/ambit/issues/746)) ([a3cb0db](https://github.com/AsuraAce/ambit/commit/a3cb0db52d1ba38ecc58950645f2bb37f04d1f44))
+* **search:** keep a smart collection to its LoRA when it has only one ([#749](https://github.com/AsuraAce/ambit/issues/749)) ([66b1a45](https://github.com/AsuraAce/ambit/commit/66b1a4531930f6cceb6674e13699d3254a40fff4))
+* **viewer:** show the remove question above the viewer and forget it on cancel ([#724](https://github.com/AsuraAce/ambit/issues/724)) ([635215e](https://github.com/AsuraAce/ambit/commit/635215ef9344b1d6ef4c4cb2cdf7b45130bc97a3))
+
+
+### Performance Improvements
+
+* **filters:** find the matching images once for the whole filter panel ([#752](https://github.com/AsuraAce/ambit/issues/752)) ([ca4ba0f](https://github.com/AsuraAce/ambit/commit/ca4ba0f5a6a8f1c3a152687221bfd0e8e3b4815c))
+* **filters:** refresh tool and unknown-model filters without full scans ([#712](https://github.com/AsuraAce/ambit/issues/712)) ([c2522e3](https://github.com/AsuraAce/ambit/commit/c2522e35474815e33b8f730d3af60f798f26f333))
+* **filters:** start the filter panel 0.3 seconds after a search ([#753](https://github.com/AsuraAce/ambit/issues/753)) ([a616b44](https://github.com/AsuraAce/ambit/commit/a616b4459b7496c37a1b6ac3801078fb03d7ca72))
+* **search:** keep the prompts in their own small table ([#748](https://github.com/AsuraAce/ambit/issues/748)) ([7839895](https://github.com/AsuraAce/ambit/commit/7839895b09c09b74498f8ce69d1363ef00ba561f))
+
 ## [0.18.0](https://github.com/AsuraAce/ambit/compare/v0.17.0...v0.18.0) (2026-12-24)
 
 
