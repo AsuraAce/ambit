@@ -49,11 +49,15 @@ after:2026-03 tool:comfy
 
 Save a search as a **smart collection**, and new images that match appear in it by themselves. Filters for models, LoRAs, embeddings, ControlNet and IP-Adapter show what you really used. [Search guide](docs/manual/search-filters-collections.md)
 
-![Ambit in the light theme, searching by model, date and prompt](docs/assets/showcase/ambit-gallery-light.webp)
+![Ambit in the light theme, searching for "coffee OR train" since June 2026](docs/assets/showcase/ambit-gallery-light.webp)
 
 ### See how an image was made
 
-Open an image to read its prompt, settings, models and LoRAs. For ComfyUI files, Ambit also draws the full workflow as a graph, without starting ComfyUI. Search the nodes, follow the wires, open subgraphs, and copy or download the workflow. [Viewer guide](docs/manual/viewer-and-metadata.md)
+Open an image to read its prompt, settings, models and LoRAs.
+
+![An open image with its prompt, model and settings at the side](docs/assets/showcase/ambit-viewer-dark.webp)
+
+For ComfyUI files, Ambit also draws the full workflow as a graph, without starting ComfyUI. Search the nodes, follow the wires, open subgraphs, and copy or download the workflow. [Viewer guide](docs/manual/viewer-and-metadata.md)
 
 ![A ComfyUI workflow drawn as a graph in Ambit](docs/assets/showcase/ambit-workflow-graph.webp)
 
@@ -61,7 +65,7 @@ Open an image to read its prompt, settings, models and LoRAs. For ComfyUI files,
 
 Browse a fast grid or a timeline. Pin and favorite images, add notes, drag images into collections, and export a collection as a ZIP file. With **Live Watch**, new images appear while your generator is running. [Browsing guide](docs/manual/browsing-library.md)
 
-![The Ambit timeline, grouped by day](docs/assets/showcase/ambit-timeline-dark.webp)
+![The Ambit timeline, grouped by month](docs/assets/showcase/ambit-timeline-dark.webp)
 
 ### Clean up safely
 
