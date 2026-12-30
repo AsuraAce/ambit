@@ -98,7 +98,7 @@ Online model resolution sends unresolved model hash strings to CivitAI. It does 
 An earlier Ambit version cannot open a library that a newer version has updated. Use the copy that Ambit saved before the update. Changes made in Ambit after that copy, such as favorites and collections, are lost. Your image files are not affected.
 
 1. Close Ambit and install the earlier version, but do not start it yet.
-2. Open `%LOCALAPPDATA%\io.github.asuraace.ambit` in File Explorer. The saved copy is in its `backups` folder, and its name starts with `images_before-upgrade`. If there are two, an update stopped halfway: use the newest one that the earlier version can open.
+2. Open `%LOCALAPPDATA%\io.github.asuraace.ambit` in File Explorer. The saved copy is in its `backups` folder, and its name starts with `images_before-upgrade`. If there is more than one, an update stopped halfway: use the newest first. If Ambit does not open with it, repeat steps 3 and 4 with an older one.
 3. In the folder above `backups`, move `images.db`, `images.db-wal`, and `images.db-shm` somewhere safe. The last two may not exist.
 4. Copy the saved file into that folder and rename it to `images.db`.
 5. Start Ambit.

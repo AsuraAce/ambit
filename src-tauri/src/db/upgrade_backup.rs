@@ -22,7 +22,8 @@ use super::{configure_connection, resolve_db_path};
 const FILE_PREFIX: &str = "images_before-upgrade_v";
 /// How long each step waits for another program to let go of the library before the user is asked.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
-const LIBRARY_IN_USE: &str = "Another program is using the library.";
+/// Another program holds it, or this process still upgrades it for a page that was reloaded.
+const LIBRARY_IN_USE: &str = "The library is still in use. Wait a moment, then try again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Upgrade {
