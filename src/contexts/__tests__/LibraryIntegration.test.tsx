@@ -229,6 +229,7 @@ vi.mock('../../bindings', () => ({
         deleteApiKey: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
         refreshPrivacyMaskIndex: vi.fn().mockResolvedValue({ status: 'ok', data: { changed: false, updated: 0 } }),
         getMainDatabaseUrl: vi.fn().mockResolvedValue({ status: 'ok', data: 'sqlite:test.db' }),
+        backUpBeforeUpgrade: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
         registerLibraryPath: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
         revokeLibraryGrant: (...args: unknown[]) => mocks.revokeLibraryGrant(...args),
         waitForLibraryGrants: vi.fn().mockResolvedValue({ status: 'ok', data: null }),

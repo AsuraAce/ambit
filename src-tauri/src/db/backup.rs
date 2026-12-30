@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::db::upgrade_backup::is_upgrade_backup;
 use crate::db::{configure_connection, resolve_db_path};
 use chrono::{DateTime, Local};
 use rusqlite::params;
@@ -44,11 +45,13 @@ pub struct BackupInfo {
     pub path: String,
     pub created_at: String,
     pub size_bytes: u64,
+    /// Made before an upgrade, see [`super::upgrade_backup`]. Not one of the daily backups.
+    pub before_upgrade: bool,
 }
 
 /// Helper to get the backups directory.
 /// Ensures the directory exists.
-fn resolve_backup_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub(super) fn resolve_backup_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let db_path = resolve_db_path(app)?;
     let parent = db_path
         .parent()
@@ -63,7 +66,7 @@ fn resolve_backup_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Helper to list backups sorted by date (newest first).
-fn list_backups_internal(backup_dir: &PathBuf) -> Result<Vec<BackupInfo>, String> {
+pub(super) fn list_backups_internal(backup_dir: &PathBuf) -> Result<Vec<BackupInfo>, String> {
     let mut backups = Vec::new();
 
     let entries = fs::read_dir(backup_dir).map_err(|e| e.to_string())?;
@@ -77,8 +80,10 @@ fn list_backups_internal(backup_dir: &PathBuf) -> Result<Vec<BackupInfo>, String
             let created = metadata.created().unwrap_or(std::time::SystemTime::now());
             let created_datetime: DateTime<Local> = created.into();
 
+            let name = entry.file_name().to_string_lossy().to_string();
             backups.push(BackupInfo {
-                name: entry.file_name().to_string_lossy().to_string(),
+                before_upgrade: is_upgrade_backup(&name),
+                name,
                 path: path.to_string_lossy().to_string(),
                 created_at: created_datetime.to_rfc3339(),
                 size_bytes: metadata.len(),
@@ -89,6 +94,14 @@ fn list_backups_internal(backup_dir: &PathBuf) -> Result<Vec<BackupInfo>, String
     // Sort by created date descending
     backups.sort_by(|a, b| b.created_at.cmp(&a.created_at));
 
+    Ok(backups)
+}
+
+/// The daily and manual backups. A copy made before an upgrade neither counts as the day's
+/// backup nor is replaced by one.
+fn list_regular_backups(backup_dir: &Path) -> Result<Vec<BackupInfo>, String> {
+    let mut backups = list_backups_internal(&backup_dir.to_path_buf())?;
+    backups.retain(|backup| !backup.before_upgrade);
     Ok(backups)
 }
 
@@ -147,7 +160,7 @@ fn run_automatic_backup_in(
     stop: Option<Arc<AtomicBool>>,
 ) -> Result<AutoBackupOutcome, String> {
     sweep_stale_partials(backup_dir);
-    let backups = list_backups_internal(&backup_dir.to_path_buf())?;
+    let backups = list_regular_backups(backup_dir)?;
     if !backup_is_due(&backups, &now) {
         return Ok(AutoBackupOutcome::NotDue);
     }
@@ -210,6 +223,7 @@ fn create_backup(
         path: backup_path.to_string_lossy().to_string(),
         created_at: now.to_rfc3339(),
         size_bytes: metadata.len(),
+        before_upgrade: false,
     })
 }
 
@@ -249,7 +263,10 @@ fn resolve_unique_backup_path(
     Err("Failed to find a unique backup filename".to_string())
 }
 
-fn ensure_backup_path_stays_in_dir(backup_dir: &Path, backup_path: &Path) -> Result<(), String> {
+pub(super) fn ensure_backup_path_stays_in_dir(
+    backup_dir: &Path,
+    backup_path: &Path,
+) -> Result<(), String> {
     let canonical_backup_dir =
         fs::canonicalize(backup_dir).map_err(|e| format!("Failed to resolve backup dir: {}", e))?;
     let backup_parent = backup_path
@@ -299,13 +316,13 @@ fn vacuum_database_into(
     }
 }
 
-fn partial_file_name(filename: &str) -> String {
+pub(super) fn partial_file_name(filename: &str) -> String {
     format!("{filename}.{}.{PARTIAL_EXTENSION}", std::process::id())
 }
 
 /// Deletes partial backup files that earlier processes left behind (a crash or exit during a
 /// copy). This process's own partial files are kept: a manual backup may be copying.
-fn sweep_stale_partials(backup_dir: &Path) {
+pub(super) fn sweep_stale_partials(backup_dir: &Path) {
     let partial_suffix = format!(".{PARTIAL_EXTENSION}");
     let own_suffix = format!(".{}{partial_suffix}", std::process::id());
     let Ok(entries) = fs::read_dir(backup_dir) else {
@@ -315,8 +332,12 @@ fn sweep_stale_partials(backup_dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        // `VACUUM INTO` also writes `<partial>-journal` while it copies.
-        let stem = name.strip_suffix("-journal").unwrap_or(&name);
+        // `VACUUM INTO` also writes `<partial>-journal` while it copies, and checking the copy
+        // made before an upgrade writes the other two.
+        let stem = ["-journal", "-wal", "-shm"]
+            .iter()
+            .find_map(|suffix| name.strip_suffix(suffix))
+            .unwrap_or(&name);
         if !stem.ends_with(&partial_suffix) || stem.ends_with(&own_suffix) || !path.is_file() {
             continue;
         }
@@ -334,7 +355,7 @@ fn sweep_stale_partials(backup_dir: &Path) {
 }
 
 fn prune_old_backups(backup_dir: &Path) {
-    let Ok(backups) = list_backups_internal(&backup_dir.to_path_buf()) else {
+    let Ok(backups) = list_regular_backups(backup_dir) else {
         return;
     };
 
@@ -489,6 +510,8 @@ mod tests {
         for name in [
             stale,
             stale_journal,
+            "images_2026-01-01_00-00-00.db.1.partial-wal",
+            "images_2026-01-01_00-00-00.db.1.partial-shm",
             own.as_str(),
             own_journal.as_str(),
             finished,
@@ -523,6 +546,35 @@ mod tests {
 
         assert_eq!(files_in(&backup_dir), vec![info.name.clone()]);
         assert!(info.size_bytes > 0);
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+    // The way back to the version before an upgrade must outlive the daily backups, and the
+    // day's normal backup must still be made after an upgrade.
+    #[test]
+    fn daily_backups_neither_replace_a_copy_made_before_an_upgrade_nor_count_it() {
+        let temp_root = temp_dir("beside_upgrade");
+        let backup_dir = temp_root.join("backups");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let db_path = source_db(&temp_root, 1);
+        let upgrade_copy = "images_before-upgrade_v87-v88_2026-12-30_09-00-00.db";
+        fs::write(backup_dir.join(upgrade_copy), b"copy").unwrap();
+
+        let outcome = run_automatic_backup_in(&db_path, &backup_dir, Local::now(), None).unwrap();
+        assert!(
+            matches!(outcome, AutoBackupOutcome::Created(_)),
+            "{outcome:?}"
+        );
+        // One a day: Windows gives a reused file name the creation time of the deleted file.
+        for day in 1..=4 {
+            let now = Local::now() + chrono::Duration::days(day);
+            create_backup_internal(&db_path, &backup_dir, now).unwrap();
+        }
+
+        let files = files_in(&backup_dir);
+        assert_eq!(files.len(), 4, "three regular backups and the copy");
+        assert!(files.contains(&upgrade_copy.to_string()));
 
         let _ = fs::remove_dir_all(temp_root);
     }

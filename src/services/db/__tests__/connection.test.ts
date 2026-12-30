@@ -14,6 +14,8 @@ vi.mock('@tauri-apps/plugin-sql', () => ({
 vi.mock('../../../bindings', () => ({
     commands: {
         getMainDatabaseUrl: getMainDatabaseUrlMock,
+        getPendingMigrationCount: async () => ({ status: 'ok', data: 0 }),
+        backUpBeforeUpgrade: async () => ({ status: 'ok', data: null }),
     },
 }));
 

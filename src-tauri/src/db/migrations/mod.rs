@@ -1,4 +1,7 @@
-use tauri_plugin_sql::Migration;
+use rusqlite::{Connection, OpenFlags};
+use std::collections::HashSet;
+use std::path::Path;
+use tauri_plugin_sql::{Migration, MigrationKind};
 
 mod image_scope_sql;
 pub mod legacy;
@@ -59,6 +62,46 @@ pub mod m88_image_prompts;
 
 pub fn init_db() -> Vec<Migration> {
     get_migrations()
+}
+
+/// The versions the SQL plugin applies when it loads the library.
+pub(crate) fn registered_versions() -> Vec<i64> {
+    init_db()
+        .iter()
+        .filter(|migration| matches!(migration.kind, MigrationKind::Up))
+        .map(|migration| migration.version)
+        .collect()
+}
+
+/// The versions a library file has already, or `None` for a missing file or one without a
+/// history table. Reads through its own read-only connection.
+pub(crate) fn applied_versions(db_path: &Path) -> Result<Option<HashSet<i64>>, String> {
+    if !db_path.exists() {
+        return Ok(None);
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| error.to_string())?;
+    let has_history: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !has_history {
+        return Ok(None);
+    }
+    let mut statement = conn
+        .prepare("SELECT version FROM _sqlx_migrations WHERE success = 1")
+        .map_err(|error| error.to_string())?;
+    let applied = statement
+        .query_map([], |row| row.get(0))
+        .and_then(Iterator::collect)
+        .map_err(|error| error.to_string())?;
+    Ok(Some(applied))
 }
 
 pub fn get_migrations() -> Vec<Migration> {
