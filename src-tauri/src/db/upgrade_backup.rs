@@ -468,13 +468,12 @@ mod tests {
             .unwrap();
         assert_eq!(library.copy(), Err(LIBRARY_IN_USE.to_string()), "reader");
         reader.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(library.copy(), Ok(()));
 
+        // The log is empty now: only the write lock tells that a change is about to come.
         let writer = library.open();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
         assert_eq!(library.copy(), Err(LIBRARY_IN_USE.to_string()), "writer");
-        writer.execute_batch("ROLLBACK").unwrap();
-
-        assert_eq!(library.copy(), Ok(()));
     }
 
     #[test]
