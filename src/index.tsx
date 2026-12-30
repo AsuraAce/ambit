@@ -6,20 +6,12 @@ import { ToastProvider } from './contexts/ToastContext';
 import { LibraryProvider } from './contexts/LibraryContext';
 import { StartupMaintenanceGate } from './components/StartupMaintenanceGate';
 import { StartupBoundary } from './components/StartupBoundary';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createAppQueryClient } from './queryClient';
 import { isCaptureMode } from './utils/buildFlags';
 import { markReactMounted } from './utils/startupDiagnostics';
 
-const queryClient = new QueryClient({
-    defaultOptions: {
-        queries: {
-            staleTime: 1000 * 60 * 5,
-            gcTime: 1000 * 60 * 60,
-            refetchOnWindowFocus: false,
-            retry: 1,
-        },
-    },
-});
+const queryClient = createAppQueryClient();
 
 const ReactQueryDevtools = React.lazy(() =>
     import('@tanstack/react-query-devtools').then(({ ReactQueryDevtools }) => ({
