@@ -475,6 +475,18 @@ async checkAndRunAutobackup() : Promise<Result<BackupInfo | null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Copies the library if opening it will upgrade it. Startup calls this before it loads the
+ * database, which runs the migrations, and asks the user what to do when it fails.
+ */
+async backUpBeforeUpgrade() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("back_up_before_upgrade") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async recordStartupDiagnostic(event: StartupDiagnosticEvent) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("record_startup_diagnostic", { event }) };
@@ -1016,7 +1028,11 @@ thumbnailOptimizationProgress: "thumbnail-optimization-progress"
 export type A1111DiscoveryCandidate = { path: string; name: string; imageCount: number; inferredType: string; isPriority: boolean; variant: string }
 export type A1111DiscoveryResult = { detectedVariant: string; candidates: A1111DiscoveryCandidate[]; logs: string[]; warnings: string[] }
 export type AmbitCollectionScopeMode = "global" | "all" | "owner"
-export type BackupInfo = { name: string; path: string; createdAt: string; sizeBytes: number }
+export type BackupInfo = { name: string; path: string; createdAt: string; sizeBytes: number; 
+/**
+ * Made before an upgrade, see [`super::upgrade_backup`]. Not one of the daily backups.
+ */
+beforeUpgrade: boolean }
 export type CaptureTimeMetadata = { local: string; offset: string | null; subsecond: string | null }
 export type CollectionMembershipMutationInput = { operation: CollectionMembershipOperation; imageIds: string[]; sourceCollectionId: string | null; targetCollectionId: string | null }
 export type CollectionMembershipMutationResult = { affectedIds: string[]; sourceCollectionId: string | null; targetCollectionId: string | null }

@@ -127,6 +127,7 @@ pub fn create_builder() -> tauri_specta::Builder<tauri::Wry> {
             db::backup::get_backups,
             db::backup::backup_database,
             db::backup::check_and_run_autobackup,
+            db::upgrade_backup::back_up_before_upgrade,
             // startup readiness commands
             startup::record_startup_diagnostic,
             startup::log_frontend_error,

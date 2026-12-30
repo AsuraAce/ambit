@@ -374,6 +374,7 @@ const commandCases: CommandCase[] = [
     { name: 'getBackups', invokeName: 'get_backups', args: [], returnsResult: true },
     { name: 'backupDatabase', invokeName: 'backup_database', args: [], returnsResult: true },
     { name: 'checkAndRunAutobackup', invokeName: 'check_and_run_autobackup', args: [], returnsResult: true },
+    { name: 'backUpBeforeUpgrade', invokeName: 'back_up_before_upgrade', args: [], returnsResult: true },
     {
         name: 'scanImage',
         invokeName: 'scan_image',

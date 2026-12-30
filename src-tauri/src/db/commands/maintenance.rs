@@ -1915,11 +1915,7 @@ pub fn get_main_database_url(app: AppHandle) -> Result<String, String> {
 #[specta::specta]
 pub async fn get_pending_migration_count(app: AppHandle) -> Result<u32, String> {
     let db_path = resolve_db_path(&app)?;
-    let registered: Vec<i64> = crate::db::migrations::init_db()
-        .iter()
-        .filter(|migration| matches!(migration.kind, tauri_plugin_sql::MigrationKind::Up))
-        .map(|migration| migration.version)
-        .collect();
+    let registered = crate::db::migrations::registered_versions();
     tauri::async_runtime::spawn_blocking(move || pending_migration_count(&db_path, &registered))
         .await
         .map_err(|error| error.to_string())?
@@ -1927,35 +1923,8 @@ pub async fn get_pending_migration_count(app: AppHandle) -> Result<u32, String> 
 
 /// Counts registered versions without a successful `_sqlx_migrations` row.
 /// A missing database or history table means every migration is pending.
-/// Reads through its own read-only connection.
 fn pending_migration_count(db_path: &Path, registered: &[i64]) -> Result<u32, String> {
-    let all_pending = u32::try_from(registered.len()).map_err(|error| error.to_string())?;
-    if !db_path.exists() {
-        return Ok(all_pending);
-    }
-    let conn = Connection::open_with_flags(
-        db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| error.to_string())?;
-    let has_history: bool = conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if !has_history {
-        return Ok(all_pending);
-    }
-    let mut statement = conn
-        .prepare("SELECT version FROM _sqlx_migrations WHERE success = 1")
-        .map_err(|error| error.to_string())?;
-    let applied = statement
-        .query_map([], |row| row.get::<_, i64>(0))
-        .map_err(|error| error.to_string())?
-        .collect::<Result<HashSet<i64>, _>>()
-        .map_err(|error| error.to_string())?;
+    let applied = crate::db::migrations::applied_versions(db_path)?.unwrap_or_default();
     let pending = registered
         .iter()
         .filter(|version| !applied.contains(version))

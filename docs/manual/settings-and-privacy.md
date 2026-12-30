@@ -83,6 +83,8 @@ Support Diagnostics also shows the app log file location. Use Show Logs Folder o
 
 The log is local only. Ambit rolls `Ambit.log` over at about 2 MB and keeps the four most recent older files beside it, named `Ambit_<date>.log`, so a whole session's log is normally still there when you collect it. Attach the files from Show Logs Folder, not only the one path shown.
 
+Ambit backs up its library database, not your image files. It makes a backup once every 24 hours and keeps the newest three, including those you make with Backup Now. When a new Ambit version has to update the library, it first saves a separate copy, marked **Saved before an Ambit update** in the list. Daily backups never replace that copy; it stays until the next update that changes the library. It needs about as much free disk space as the library itself. If it cannot be made, Ambit tells you why and lets you try again, close Ambit, or update without a backup. To use a backup, see [I Want To Go Back To An Earlier Version](troubleshooting.md#i-want-to-go-back-to-an-earlier-version).
+
 Use Purge Database only when you intentionally want to remove all imported metadata and reset application state. The confirmation explains that source image files are not touched, but Ambit's catalog and linked folders are reset.
 
 ## Next Step

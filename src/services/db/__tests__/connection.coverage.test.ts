@@ -4,6 +4,7 @@ const databaseLoadMock = vi.hoisted(() => vi.fn());
 const databaseGetMock = vi.hoisted(() => vi.fn());
 const getMainDatabaseUrlMock = vi.hoisted(() => vi.fn());
 const getPendingMigrationCountMock = vi.hoisted(() => vi.fn());
+const backUpBeforeUpgradeMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@tauri-apps/plugin-sql', () => ({
     default: {
@@ -16,6 +17,7 @@ vi.mock('../../../bindings', () => ({
     commands: {
         getMainDatabaseUrl: getMainDatabaseUrlMock,
         getPendingMigrationCount: getPendingMigrationCountMock,
+        backUpBeforeUpgrade: backUpBeforeUpgradeMock,
     },
 }));
 
@@ -37,6 +39,49 @@ describe('database connection', () => {
             select: vi.fn().mockRejectedValue(`database ${path} not loaded`),
         }));
         getPendingMigrationCountMock.mockResolvedValue({ status: 'ok', data: 0 });
+        backUpBeforeUpgradeMock.mockResolvedValue({ status: 'ok', data: null });
+    });
+
+    // Loading upgrades the library, and an earlier version cannot open it afterwards.
+    it('finishes the backup before it loads and so upgrades the library', async () => {
+        getPendingMigrationCountMock.mockResolvedValue({ status: 'ok', data: 1 });
+        let finishBackup!: (result: { status: 'ok'; data: null }) => void;
+        backUpBeforeUpgradeMock.mockReturnValue(new Promise((resolve) => (finishBackup = resolve)));
+        const phases: string[] = [];
+        const { getDb } = await import('../connection');
+
+        const opening = getDb({ onPhase: (phase) => phases.push(phase) });
+        await vi.waitFor(() => expect(phases).toEqual(['Backing up library']));
+        expect(databaseLoadMock).not.toHaveBeenCalled();
+        finishBackup({ status: 'ok', data: null });
+        await opening;
+
+        expect(phases.slice(0, 2)).toEqual(['Backing up library', 'Updating database schema']);
+        expect(databaseLoadMock).toHaveBeenCalledOnce();
+    });
+
+    it('does not upgrade when the backup fails, unless the user goes on without one', async () => {
+        backUpBeforeUpgradeMock.mockResolvedValue({ status: 'error', error: 'Not enough free disk space.' });
+        const { getDb } = await import('../connection');
+        const { UpgradeBackupError } = await import('../upgradeBackupError');
+
+        const failure = await getDb().catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(UpgradeBackupError);
+        expect((failure as Error).message).toBe('Not enough free disk space.');
+        expect(databaseLoadMock).not.toHaveBeenCalled();
+
+        await getDb({ withoutUpgradeBackup: true });
+        expect(backUpBeforeUpgradeMock).toHaveBeenCalledTimes(1);
+        expect(databaseLoadMock).toHaveBeenCalledOnce();
+    });
+
+    it('asks for the backup even when it could not check for pending migrations', async () => {
+        getPendingMigrationCountMock.mockRejectedValue(new Error('database busy'));
+        const { getDb } = await import('../connection');
+
+        await getDb();
+
+        expect(backUpBeforeUpgradeMock).toHaveBeenCalledOnce();
     });
 
     it('loads the backend-selected main database URL', async () => {

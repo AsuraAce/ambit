@@ -2,6 +2,7 @@ import Database from '@tauri-apps/plugin-sql';
 import { commands } from '../../bindings';
 import { unwrap } from '../../utils/spectaUtils';
 import { measureStartupPhase, startupDiagnostics } from '../../utils/startupDiagnostics';
+import { UpgradeBackupError } from './upgradeBackupError';
 
 let db: Database | null = null;
 let dbInitialized = false;
@@ -10,10 +11,17 @@ let dbUrlPromise: Promise<string> | null = null;
 const SLOW_STARTUP_PHASE_MS = 1000;
 
 export type StartupDbPhase =
-    'Preparing library database' | 'Opening library' | 'Updating database schema' | 'Optimizing database' | 'Loading library';
+    | 'Preparing library database'
+    | 'Opening library'
+    | 'Backing up library'
+    | 'Updating database schema'
+    | 'Optimizing database'
+    | 'Loading library';
 
 interface GetDbOptions {
     onPhase?: (phase: StartupDbPhase) => void;
+    /** Upgrade the library even though it could not be backed up. Only the user decides this. */
+    withoutUpgradeBackup?: boolean;
 }
 
 const logStartupDbPhase = (phase: string, startedAt: number) => {
@@ -73,6 +81,16 @@ const getOpeningPhase = async (): Promise<StartupDbPhase> => {
     }
 };
 
+// `Database.load` upgrades the library, and earlier versions cannot open it afterwards. The
+// backend decides whether an upgrade is due, so this runs before every first load.
+const backUpBeforeUpgrade = async () => {
+    try {
+        await unwrap(commands.backUpBeforeUpgrade());
+    } catch (error) {
+        throw new UpgradeBackupError(error instanceof Error ? error.message : String(error));
+    }
+};
+
 // A reload keeps this process's plugin pool, which `Database.load` (and so the migrations)
 // already opened for this URL. Loading again would wait for every query the previous page left
 // running, minutes on a large library (#431). A first start has no pool and always loads.
@@ -115,7 +133,12 @@ export const getDb = async (options: GetDbOptions = {}) => {
                         db = reused;
                         logStartupDbPhase('Database reuse', loadStartedAt);
                     } else {
-                        options.onPhase?.(await getOpeningPhase());
+                        const openingPhase = await getOpeningPhase();
+                        if (!options.withoutUpgradeBackup) {
+                            if (openingPhase === 'Updating database schema') options.onPhase?.('Backing up library');
+                            await backUpBeforeUpgrade();
+                        }
+                        options.onPhase?.(openingPhase);
                         db = await measureStartupPhase('database-schema', () => Database.load(databaseUrl));
                         logStartupDbPhase('Database.load', loadStartedAt);
                     }

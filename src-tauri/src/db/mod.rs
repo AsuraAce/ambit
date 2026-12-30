@@ -10,6 +10,7 @@ pub mod facets;
 pub mod migrations;
 pub mod readonly_select;
 pub mod reparse;
+pub mod upgrade_backup;
 pub mod write_hold;
 
 #[cfg(all(

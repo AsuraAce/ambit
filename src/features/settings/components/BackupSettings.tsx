@@ -6,6 +6,9 @@ import { isOsOpenUnavailable, showPathInFolder } from '../../../services/osOpen'
 import { isBrowserMockMode } from '../../../services/runtime';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
 
+// The three regular backups and the copy saved before an update.
+const LISTED_BACKUPS = 4;
+
 export const BackupSettings: React.FC = () => {
     const [backups, setBackups] = React.useState<BackupInfo[]>([]);
     const { addToast } = useToast();
@@ -127,7 +130,7 @@ export const BackupSettings: React.FC = () => {
                         <p>{browserMockMode ? 'Backups are unavailable in browser mock mode' : 'No backups found'}</p>
                     </div>
                 ) : (
-                    backups.slice(0, 3).map((backup) => (
+                    backups.slice(0, LISTED_BACKUPS).map((backup) => (
                         <div
                             key={backup.name}
                             className="flex items-center justify-between p-3 bg-gray-50 dark:bg-black/20 rounded-lg border border-transparent hover:border-gray-200 dark:hover:border-white/10 transition-colors group"
@@ -138,15 +141,18 @@ export const BackupSettings: React.FC = () => {
                                 </div>
                                 <div>
                                     <div className="text-sm font-medium text-gray-900 dark:text-gray-200">{backup.name}</div>
-                                    <div className="text-xs text-gray-500">{formatDate(backup.createdAt)}</div>
+                                    <div className="text-xs text-gray-500">
+                                        {formatDate(backup.createdAt)}
+                                        {backup.beforeUpgrade && ' · Saved before an Ambit update'}
+                                    </div>
                                 </div>
                             </div>
                             <div className="text-sm text-gray-500 font-mono">{formatSize(backup.sizeBytes)}</div>
                         </div>
                     ))
                 )}
-                {backups.length > 3 && (
-                    <div className="text-center text-xs text-gray-500 pt-2">+ {backups.length - 3} more archived backups</div>
+                {backups.length > LISTED_BACKUPS && (
+                    <div className="text-center text-xs text-gray-500 pt-2">+ {backups.length - LISTED_BACKUPS} more archived backups</div>
                 )}
             </div>
 
@@ -154,7 +160,8 @@ export const BackupSettings: React.FC = () => {
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <p>
                     Production builds create backups automatically once every 24 hours. The newest 3 backups are kept. Development builds
-                    only create backups when you use Backup Now. To restore, please manually replace the <code>images.db</code> file.
+                    only create these when you use Backup Now. Before an Ambit update changes the library format, a separate copy is saved
+                    and kept until the next such update. To restore, please manually replace the <code>images.db</code> file.
                 </p>
             </div>
         </section>
