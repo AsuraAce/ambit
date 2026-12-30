@@ -20,7 +20,7 @@ pub use parsers::{extract_png_chunks, scan_jpeg_metadata, scan_webp_metadata};
 /// Current parser version. Increment when any parser logic changes.
 /// Images with parser_version < CURRENT_PARSER_VERSION will be queued
 /// for background re-parsing from their stored original_metadata_json.
-pub const CURRENT_PARSER_VERSION: u32 = 48;
+pub const CURRENT_PARSER_VERSION: u32 = 49;
 
 /// Video metadata evolves independently from the mature image parsers.
 pub const VIDEO_PARSER_VERSION: u32 = 1;

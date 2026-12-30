@@ -1956,6 +1956,166 @@ fn enhancer_request_with_a_linked_video_is_not_shown_even_behind_a_switch() {
     }
 }
 
+/// The text path of the Krea2 Turbo template: the enhancer reads its own
+/// instructions joined with the request (node "19"), the refine switch offers
+/// the request as the plain prompt, and the LoRA switch adds a trigger word.
+fn krea_template_nodes(
+    enhancer_type: &str,
+    refine: bool,
+    lora: bool,
+    trigger_word: &str,
+) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "3",
+            json!({
+                "class_type": "ComfySwitchNode",
+                "inputs": { "switch": lora, "on_true": ["27", 0], "on_false": ["20", 0] }
+            }),
+        ),
+        (
+            "16",
+            json!({ "class_type": enhancer_type, "inputs": { "prompt": ["17", 0] } }),
+        ),
+        (
+            "17",
+            json!({
+                "class_type": "StringConcatenate",
+                "inputs": { "string_a": ["18", 0], "string_b": ["19", 0], "delimiter": "" }
+            }),
+        ),
+        (
+            "18",
+            json!({
+                "class_type": "PrimitiveStringMultiline",
+                "inputs": { "value": "Rewrite the request as a detailed prompt. " }
+            }),
+        ),
+        (
+            "19",
+            json!({ "class_type": "PrimitiveStringMultiline", "inputs": { "value": "a cat" } }),
+        ),
+        (
+            "20",
+            json!({ "class_type": "PreviewAny", "inputs": { "source": ["21", 0] } }),
+        ),
+        (
+            "21",
+            json!({
+                "class_type": "ComfySwitchNode",
+                "inputs": { "switch": refine, "on_true": ["16", 0], "on_false": ["19", 0] }
+            }),
+        ),
+        (
+            "27",
+            json!({
+                "class_type": "StringConcatenate",
+                "inputs": { "string_a": ["20", 0], "string_b": trigger_word, "delimiter": ", " }
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn krea_template_shows_the_request_with_refine_and_lora_on_or_off() {
+    // The refine switch offers the request on its own, which tells it apart
+    // from the instructions it is joined with. The prompt reads the same with
+    // refine on as with refine off; only the marker differs.
+    for enhancer_type in ["TextGenerate", "TextGenerateV2"] {
+        for (lora, trigger_word, expected) in [
+            (false, "inkwash", "a cat"),
+            (true, "inkwash", "a cat, inkwash"),
+            (true, "", "a cat"),
+        ] {
+            for refine in [true, false] {
+                let case =
+                    format!("{enhancer_type}, refine {refine}, lora {lora} '{trigger_word}'");
+                let chunks = transform_prompt_chunks(krea_template_nodes(
+                    enhancer_type,
+                    refine,
+                    lora,
+                    trigger_word,
+                ));
+                let (meta, _) = extract_comfyui_metadata_with_diagnostics(&chunks);
+                assert_eq!(meta.positive_prompt, expected, "{case}");
+                assert_eq!(meta.positive_prompt_before_enhancer, refine, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn joined_enhancer_request_is_not_shown_without_a_switch_that_offers_it() {
+    for (id, node, why) in [
+        (
+            "3",
+            json!({ "class_type": "PreviewAny", "inputs": { "source": ["16", 0] } }),
+            "without the refine switch nothing tells the request from the instructions",
+        ),
+        (
+            "21",
+            json!({
+                "class_type": "ComfySwitchNode",
+                "inputs": { "switch": true, "on_true": ["16", 0], "on_false": "a cat" }
+            }),
+            "the switch offers the same words from elsewhere, not a part of the enhancer's text",
+        ),
+    ] {
+        assert_enhancer_request_rejected(
+            with_node(
+                krea_template_nodes("TextGenerateV2", true, false, ""),
+                id,
+                node,
+            ),
+            why,
+        );
+    }
+}
+
+#[test]
+fn joined_enhancer_request_is_not_shown_when_the_enhancer_reads_an_image() {
+    // The SUPIR upscaler joins a captioning instruction with a user hint and
+    // offers the hint when captioning is off; the caption is about the image.
+    let mut nodes = krea_template_nodes("TextGenerateV2", true, false, "");
+    nodes.push((
+        "8",
+        json!({ "class_type": "LoadImage", "inputs": { "image": "example.png" } }),
+    ));
+    assert_enhancer_request_rejected(
+        with_node(
+            nodes,
+            "16",
+            json!({
+                "class_type": "TextGenerateV2",
+                "inputs": { "prompt": ["17", 0], "images.image1": ["8", 0] }
+            }),
+        ),
+        "instructions joined with text about a linked image make the enhancer a captioner",
+    );
+}
+
+#[test]
+fn enhancer_request_is_not_shown_when_the_v2_enhancer_reads_media() {
+    // TextGenerateV2 names its media inputs in growing groups.
+    for media in ["images.image1", "videos.video1", "audios.audio2"] {
+        let mut inputs = json!({ "prompt": "Describe this in detail." });
+        inputs[media] = json!(["4", 0]);
+        assert_enhancer_request_rejected(
+            vec![
+                (
+                    "3",
+                    json!({ "class_type": "TextGenerateV2", "inputs": inputs }),
+                ),
+                (
+                    "4",
+                    json!({ "class_type": "LoadImage", "inputs": { "image": "input.png" } }),
+                ),
+            ],
+            &format!("a linked {media} input makes the enhancer a captioner"),
+        );
+    }
+}
+
 #[test]
 fn enhancer_request_is_not_shown_when_its_output_is_concatenated() {
     assert_enhancer_request_rejected(
