@@ -3,6 +3,11 @@
 ## [0.19.0](https://github.com/AsuraAce/ambit/compare/v0.18.0...v0.19.0) (2026-12-30)
 
 
+### Before you update
+
+**No going back without the saved copy:** Once Ambit 0.19.0 has opened your library, Ambit 0.18.0 and older can no longer open it. Before it changes the library, Ambit saves a copy of it automatically. This can take a minute or more for a large library and needs free disk space of about 1.2 times the size of your library file. Your image files are not changed. If you ever need the older version, follow "I Want To Go Back To An Earlier Version" in the [troubleshooting guide](https://github.com/AsuraAce/ambit/blob/main/docs/manual/troubleshooting.md#i-want-to-go-back-to-an-earlier-version).
+
+
 ### Features
 
 * **library:** back up the library before an update changes it ([#755](https://github.com/AsuraAce/ambit/issues/755)) ([9de93d9](https://github.com/AsuraAce/ambit/commit/9de93d9741ba56da8ba9f8aac9f5085f62916d70))
