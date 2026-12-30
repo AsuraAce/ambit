@@ -8,11 +8,13 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { getImagesByIds, refreshFacetCacheForResourcesStrict, removeImagesFromLibrary } from '../services/db/imageRepo';
 import { saveMetadataEdit } from '../services/metadataEdits';
 import { findLoadedImage, removeLoadedImages } from '../utils/loadedImages';
+import type { TouchedFacetResources } from '../utils/touchedFacetTypes';
 import { getEffectiveAiModel, getEffectiveAiThinkingMode, getEffectiveSystemPrompts } from '../utils/settingsUtils';
 import { invalidateInvokeReferenceQueries } from '../services/db/invokeReferenceRepo';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
 
 const RECOVERY_FAILED_MESSAGE = 'AI Prompt Recovery failed. Please try again.';
+const REMOVE_LOG_PREFIX = '[MaintenanceOps] removeFromLibrary';
 
 interface UseMaintenanceOpsProps {
     refreshCollections: () => Promise<void>;
@@ -29,59 +31,57 @@ export const useMaintenanceOps = ({ refreshCollections, settings }: UseMaintenan
     const effectiveAiThinkingMode = getEffectiveAiThinkingMode(settings);
     const effectiveSystemPrompts = getEffectiveSystemPrompts(settings);
 
+    /** Reads again what a removal changes besides the images themselves. Reports its own failures. */
+    const refreshAfterRemoval = useCallback(
+        async (touchedResources: TouchedFacetResources): Promise<void> => {
+            try {
+                console.info(`${REMOVE_LOG_PREFIX}: refreshing collections`);
+                await refreshCollections();
+            } catch (collectionRefreshError) {
+                console.error(`${REMOVE_LOG_PREFIX}: collection refresh failed`, collectionRefreshError);
+                addToast('Removed from library, but collections may need a refresh.', 'warning');
+            }
+
+            try {
+                await Promise.all([queryClient.invalidateQueries({ queryKey: ['images'] }), invalidateInvokeReferenceQueries(queryClient)]);
+            } catch (queryRefreshError) {
+                console.error(`${REMOVE_LOG_PREFIX}: dependent view refresh failed`, queryRefreshError);
+                addToast('Removed from library, but some views may need a refresh.', 'warning');
+            }
+
+            try {
+                console.info(`${REMOVE_LOG_PREFIX}: refreshing affected facet resources`);
+                await refreshFacetCacheForResourcesStrict(touchedResources);
+                incrementFacetCacheVersion();
+            } catch (facetError) {
+                console.error(`${REMOVE_LOG_PREFIX}: facet refresh failed`, facetError);
+                addToast('Library update succeeded, but filters may take a moment to refresh.', 'info');
+            }
+        },
+        [addToast, refreshCollections, incrementFacetCacheVersion, queryClient]
+    );
+
+    /** Resolves once the images are out of the library and the open views; the rest refreshes after that (#526). */
     const deleteImages = useCallback(
         async (ids: string[]): Promise<boolean> => {
             if (refuseWriteDuringOwnerSwitch(addToast)) return false;
-            const logPrefix = '[MaintenanceOps] removeFromLibrary';
-            let rebuildSucceeded = false;
 
             try {
-                console.info(`${logPrefix}: tombstoning images`, { count: ids.length });
+                console.info(`${REMOVE_LOG_PREFIX}: tombstoning images`, { count: ids.length });
                 const result = await removeImagesFromLibrary(ids);
                 const affectedIds = new Set(result.affectedIds);
                 removeLoadedImages(affectedIds);
                 incrementLibraryContentVersion();
                 addToast(`Removed ${affectedIds.size} item${affectedIds.size === 1 ? '' : 's'} from the library`, 'success');
-
-                try {
-                    console.info(`${logPrefix}: refreshing collections`);
-                    await refreshCollections();
-                } catch (collectionRefreshError) {
-                    console.error(`${logPrefix}: collection refresh failed`, collectionRefreshError);
-                    addToast('Removed from library, but collections may need a refresh.', 'warning');
-                }
-
-                try {
-                    await Promise.all([
-                        queryClient.invalidateQueries({ queryKey: ['images'] }),
-                        invalidateInvokeReferenceQueries(queryClient),
-                    ]);
-                } catch (queryRefreshError) {
-                    console.error(`${logPrefix}: dependent view refresh failed`, queryRefreshError);
-                    addToast('Removed from library, but some views may need a refresh.', 'warning');
-                }
-
-                try {
-                    console.info(`${logPrefix}: refreshing affected facet resources`);
-                    await refreshFacetCacheForResourcesStrict(result.touchedResources);
-                    rebuildSucceeded = true;
-                } catch (facetError) {
-                    console.error(`${logPrefix}: facet refresh failed`, facetError);
-                }
-
-                if (rebuildSucceeded) {
-                    incrementFacetCacheVersion();
-                } else {
-                    addToast('Library update succeeded, but filters may take a moment to refresh.', 'info');
-                }
+                void refreshAfterRemoval(result.touchedResources);
                 return true;
             } catch (e) {
-                console.error(`${logPrefix}: mutation failed`, e);
+                console.error(`${REMOVE_LOG_PREFIX}: mutation failed`, e);
                 addToast('Failed to update library state', 'error');
                 return false;
             }
         },
-        [addToast, refreshCollections, incrementFacetCacheVersion, incrementLibraryContentVersion, queryClient]
+        [addToast, refreshAfterRemoval, incrementLibraryContentVersion]
     );
 
     const recoverMetadata = useCallback(
