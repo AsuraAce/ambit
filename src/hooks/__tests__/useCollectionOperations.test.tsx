@@ -48,6 +48,7 @@ vi.mock('../../services/db/collectionRepo', () => ({
     moveImagesBetweenCollections: vi.fn(),
     setCollectionCustomThumbnail: vi.fn(),
     resetInvokeCollection: vi.fn(),
+    countImagesLeavingCollection: vi.fn(),
 }));
 
 const deferred = <T,>() => {
@@ -992,6 +993,20 @@ describe('useCollectionOperations', () => {
         expect(addResult).toBe(false);
         expect(removeResult).toBe(false);
         expect(mockSetAllCollections).not.toHaveBeenCalled();
+    });
+
+    it('counts the images that would leave under the current privacy settings', async () => {
+        const { countImagesLeavingCollection } = await import('../../services/db/collectionRepo');
+        vi.mocked(countImagesLeavingCollection).mockResolvedValue(4);
+        const { privacyEnabled, settings } = useSettingsStore.getState();
+        const { result } = renderHook(() => useCollectionOperations(props));
+
+        await expect(result.current.countImagesLeaving('col1', smartFilters)).resolves.toBe(4);
+        expect(countImagesLeavingCollection).toHaveBeenCalledWith(mockCollections[0], smartFilters, {
+            privacyEnabled,
+            maskingMode: settings.maskingMode,
+        });
+        await expect(result.current.countImagesLeaving('missing', undefined)).rejects.toThrow('not found');
     });
 
     it('sanitizes self-referencing smart filters and converts collections to static', async () => {

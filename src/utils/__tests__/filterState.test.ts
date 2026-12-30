@@ -5,6 +5,7 @@ import {
     createDefaultFilters,
     getEffectiveImageKind,
     hasActiveResultFilters,
+    hasCollectionRules,
     hasNonCollectionResultFilters,
     shouldPrefetchResultPages,
 } from '../filterState';
@@ -144,6 +145,14 @@ describe('filterState', () => {
     it('excludes collection navigation scope from non-collection result criteria', () => {
         expect(hasNonCollectionResultFilters(createDefaultFilters({ collectionId: 'collection-1' }))).toBe(false);
         expect(hasActiveResultFilters(createDefaultFilters({ collectionId: 'collection-1' }))).toBe(true);
+    });
+
+    it('does not count view options or the open collection as collection rules', () => {
+        const viewOnly = { showGrids: true, showIntermediates: true, showInvokeImageAssets: true, collectionId: 'collection-1' };
+        expect(hasCollectionRules(createDefaultFilters(viewOnly))).toBe(false);
+        expect(hasCollectionRules(createDefaultFilters({ ...viewOnly, searchQuery: '  ' }))).toBe(false);
+        expect(hasCollectionRules(createDefaultFilters({ ...viewOnly, searchQuery: 'castle' }))).toBe(true);
+        expect(hasCollectionRules(createDefaultFilters({ pinnedOnly: true }))).toBe(true);
     });
 
     it('prefetches only for unfiltered result browsing', () => {

@@ -140,6 +140,7 @@ const setup = (overrides: Partial<React.ComponentProps<typeof GlobalModals>> = {
         filters: createDefaultFilters(),
         collectionToEditId: 'smart',
         onSaveCollectionFilters: vi.fn(),
+        onCountImagesLeavingCollection: vi.fn(),
         onScanFolder: vi.fn(),
         onInvokeSync: vi.fn(),
         hasPendingUpdate: true,

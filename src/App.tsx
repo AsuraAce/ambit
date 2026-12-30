@@ -1292,6 +1292,7 @@ export default function App() {
                 filters={filters}
                 collectionToEditId={modals.collectionToEditId}
                 onSaveCollectionFilters={colOps.updateCollectionFilters}
+                onCountImagesLeavingCollection={colOps.countImagesLeaving}
                 onUpdateCollectionScope={colOps.updateCollectionScope}
                 onResetInvokeCollection={colOps.resetInvokeCollection}
                 onScanFolder={fileOps.handleImportFolders}

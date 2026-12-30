@@ -842,6 +842,21 @@ export const deleteBrowserMockCollection = (id: string): void => {
     persistState();
 };
 
+export const countBrowserMockImagesLeavingCollection = (collectionId: string, nextRules: FilterState | undefined): number => {
+    const { images } = loadStoredState();
+    const collections = getBrowserMockCollections();
+    const nextCollections = collections.map((item) => (item.id === collectionId ? { ...item, filters: nextRules } : item));
+    const isNormal = !collections.find((item) => item.id === collectionId)?.filters;
+    const view = createDefaultFilters({
+        collectionId,
+        showGrids: isNormal,
+        showIntermediates: isNormal,
+        showInvokeImageAssets: isNormal,
+    });
+    const staying = new Set(filterImages(images, view, nextCollections).map((image) => image.id));
+    return filterImages(images, view, collections).filter((image) => !staying.has(image.id)).length;
+};
+
 export const addBrowserMockImagesToCollection = (collectionId: string, imageIds: string[]): void => {
     const collection = getBrowserMockCollections().find((item) => item.id === collectionId);
     if (!collection) return;

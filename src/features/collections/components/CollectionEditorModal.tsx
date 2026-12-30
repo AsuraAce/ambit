@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Collection, FilterState } from '../../../types';
-import { X, Save, Trash2, Filter, Users, RotateCcw, AlertTriangle } from 'lucide-react';
+import { X, Save, Trash2, Filter, Users, RotateCcw, AlertTriangle, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { getDateFilterLabel } from '../../../utils/dateFilters';
-import { getEffectiveImageKind } from '../../../utils/filterState';
+import { getEffectiveImageKind, hasCollectionRules } from '../../../utils/filterState';
 import { useInvokeOwnerScopeStore } from '../../../stores/invokeOwnerScopeStore';
 import type { AmbitCollectionScopeTarget } from '../../../services/db/collectionRepo';
 
@@ -15,9 +15,27 @@ interface CollectionEditorModalProps {
     collection: Collection | null;
     filters: FilterState; // Current active filters in global state
     onSave: (id: string, newFilters: FilterState | undefined) => void;
+    /** How many images the collection would no longer show with these rules. */
+    onCountLeaving: (id: string, nextRules: FilterState | undefined) => Promise<number>;
     onUpdateScope?: (id: string, target: AmbitCollectionScopeTarget) => Promise<boolean>;
     onResetInvokeCollection?: (id: string) => Promise<boolean>;
 }
+
+/** A switch between normal and smart that waits for an answer. `leaving` is null when the count failed. */
+interface PendingSwitch {
+    nextRules: FilterState | undefined;
+    leaving: number | null;
+}
+
+const describeSwitch = ({ nextRules, leaving }: PendingSwitch): string => {
+    const effect =
+        leaving === null
+            ? 'This may take images out of the collection.'
+            : `This takes ${leaving.toLocaleString()} ${leaving === 1 ? 'image' : 'images'} out of the collection.`;
+    return nextRules
+        ? `${effect} Only images that match the rules are shown. Your library does not change, and removing the rules brings back what you added by hand.`
+        : `${effect} Only images you added by hand remain. Your library does not change.`;
+};
 
 export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
     isOpen,
@@ -25,6 +43,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
     collection,
     filters,
     onSave,
+    onCountLeaving,
     onUpdateScope = async () => false,
     onResetInvokeCollection = async () => false,
 }) => {
@@ -34,6 +53,9 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
     const [isSavingScope, setIsSavingScope] = useState(false);
     const [isResettingInvoke, setIsResettingInvoke] = useState(false);
     const [showResetConfirmation, setShowResetConfirmation] = useState(false);
+    const [isCounting, setIsCounting] = useState(false);
+    const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
+    const countRunRef = useRef(0);
     const discovery = useInvokeOwnerScopeStore((state) => state.ownerScopeState.discovery);
 
     // Initialize draft filters when collection opens
@@ -47,9 +69,22 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
         setScopeSelection(collection?.invokeOwnerId ? `owner:${collection.invokeOwnerId}` : collection?.invokeSourceId ? 'all' : 'global');
     }, [collection]); // Simplified dependency
 
+    // A count or question belongs to one collection and ends when the window closes.
+    const collectionId = collection?.id;
+    useEffect(
+        () => () => {
+            countRunRef.current += 1;
+            setIsCounting(false);
+            setPendingSwitch(null);
+        },
+        [collectionId, isOpen]
+    );
+
     if (!collection) return null;
 
     const hasFilters = !!draftFilters;
+    const isSmart = !!collection.filters;
+    const canUseCurrentView = hasCollectionRules(filters);
     const canEditScope = collection.source !== 'invoke' && discovery?.schemaMode === 'multi_user';
     const scopeChanged =
         scopeSelection !== (collection.invokeOwnerId ? `owner:${collection.invokeOwnerId}` : collection.invokeSourceId ? 'all' : 'global');
@@ -81,22 +116,33 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
         }
     };
 
-    const handleSaveDraft = () => {
-        // If all filters are removed/empty, we might want to ask if they want to make it static?
-        // For now, just save whatever is in draft.
-        onSave(collection.id, draftFilters || undefined);
+    const save = (nextRules: FilterState | undefined) => {
+        onSave(collection.id, nextRules);
         onClose();
     };
 
-    const handleUpdateFromGlobal = () => {
-        onSave(collection.id, filters);
-        onClose();
+    // Switching between normal and smart can take images out of the collection, so it asks first.
+    const requestSave = async (nextRules: FilterState | undefined) => {
+        if (isSmart === !!nextRules) {
+            save(nextRules);
+            return;
+        }
+        const run = ++countRunRef.current;
+        setIsCounting(true);
+        let leaving: number | null = null;
+        try {
+            leaving = await onCountLeaving(collection.id, nextRules);
+        } catch (error) {
+            console.error('[Collections] Failed to count the images that would leave', error);
+        }
+        if (countRunRef.current !== run) return;
+        setIsCounting(false);
+        if (leaving === 0) save(nextRules);
+        else setPendingSwitch({ nextRules, leaving });
     };
 
-    const handleClearAll = () => {
-        onSave(collection.id, undefined);
-        onClose();
-    };
+    // A draft without rules would match the whole library, so it is saved as a normal collection.
+    const handleSaveDraft = () => requestSave(draftFilters && hasCollectionRules(draftFilters) ? draftFilters : undefined);
 
     const removeFilter = (key: keyof FilterState, value: unknown) => {
         setDraftFilters((prev) => {
@@ -336,6 +382,15 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
                 isLoading={isResettingInvoke}
                 zIndex={110}
             />
+            <ConfirmDialog
+                isOpen={isOpen && !!pendingSwitch}
+                title={pendingSwitch?.nextRules ? 'Make this a smart collection?' : 'Remove all rules?'}
+                message={pendingSwitch ? describeSwitch(pendingSwitch) : ''}
+                confirmLabel={pendingSwitch?.nextRules ? 'Make Smart' : 'Remove Rules'}
+                onConfirm={() => save(pendingSwitch?.nextRules)}
+                onCancel={() => setPendingSwitch(null)}
+                zIndex={110}
+            />
             <AnimatePresence>
                 {isOpen && (
                     <motion.div
@@ -470,8 +525,9 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
                                             {/* Save Changes Button (Only if we have a draft that differs? For simplicity always show if hasFilters or creating one) */}
                                             <div className="mt-4 pt-3 border-t border-gray-200 dark:border-white/5 flex justify-end">
                                                 <button
-                                                    onClick={handleSaveDraft}
-                                                    className="px-3 py-1.5 bg-white dark:bg-zinc-700 border border-gray-200 dark:border-white/10 rounded-lg text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-zinc-600 transition-colors shadow-sm"
+                                                    onClick={() => void handleSaveDraft()}
+                                                    disabled={isCounting}
+                                                    className="px-3 py-1.5 bg-white dark:bg-zinc-700 border border-gray-200 dark:border-white/10 rounded-lg text-xs font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-zinc-600 transition-colors shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
                                                 >
                                                     Save Changes
                                                 </button>
@@ -507,14 +563,21 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
                                             </button>
                                         ) : (
                                             <button
-                                                onClick={handleUpdateFromGlobal}
-                                                className="flex items-center justify-center gap-2 p-3 rounded-xl border border-sage-200 dark:border-sage-500/30 bg-sage-50 dark:bg-sage-900/20 text-sage-600 dark:text-sage-300 hover:bg-sage-100 dark:hover:bg-sage-900/40 transition-colors text-sm font-medium group"
+                                                onClick={() => void requestSave(filters)}
+                                                disabled={!canUseCurrentView || isCounting}
+                                                className="flex items-center justify-center gap-2 p-3 rounded-xl border border-sage-200 dark:border-sage-500/30 bg-sage-50 dark:bg-sage-900/20 text-sage-600 dark:text-sage-300 hover:bg-sage-100 dark:hover:bg-sage-900/40 transition-colors text-sm font-medium group disabled:cursor-not-allowed disabled:opacity-50"
                                             >
-                                                <Save className="w-4 h-4" />
+                                                {isSmart ? <Save className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
                                                 <div className="flex flex-col items-start text-xs">
-                                                    <span className="font-bold text-sm">Update with Current View</span>
+                                                    <span className="font-bold text-sm">
+                                                        {isSmart ? 'Update with Current View' : 'Make Smart Collection'}
+                                                    </span>
                                                     <span className="text-sage-600/70 dark:text-sage-300/70 group-hover:text-sage-600 dark:group-hover:text-sage-300">
-                                                        Overwrites rules with your active filters
+                                                        {!canUseCurrentView
+                                                            ? 'Set a search or filter first'
+                                                            : isSmart
+                                                              ? 'Overwrites rules with your active filters'
+                                                              : 'Uses your active filters as rules'}
                                                     </span>
                                                 </div>
                                             </button>
@@ -522,8 +585,9 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
 
                                         {collection.source !== 'invoke' && hasFilters && (
                                             <button
-                                                onClick={handleClearAll}
-                                                className="flex items-center justify-center gap-2 p-3 rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors text-sm font-medium"
+                                                onClick={() => void requestSave(undefined)}
+                                                disabled={isCounting}
+                                                className="flex items-center justify-center gap-2 p-3 rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
                                             >
                                                 <Trash2 className="w-4 h-4" />
                                                 Remove All Rules (Make Static)

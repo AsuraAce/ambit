@@ -18,6 +18,7 @@ import {
     setCollectionCustomThumbnail,
     resetInvokeCollection as resetInvokeCollectionInDb,
     updateAmbitCollectionScope,
+    countImagesLeavingCollection,
     type AmbitCollectionScopeTarget,
 } from '../services/db/collectionRepo';
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
@@ -174,6 +175,16 @@ export const useCollectionOperations = ({
             }
         },
         [collections, smartCollections, setAllCollections, refreshCollections, addToast]
+    );
+
+    const countImagesLeaving = useCallback(
+        async (id: string, nextRules: FilterState | undefined): Promise<number> => {
+            const collection = [...collections, ...smartCollections].find((item) => item.id === id);
+            if (!collection) throw new Error(`Collection ${id} not found`);
+            const { privacyEnabled, settings } = useSettingsStore.getState();
+            return countImagesLeavingCollection(collection, nextRules, { privacyEnabled, maskingMode: settings.maskingMode });
+        },
+        [collections, smartCollections]
     );
 
     const updateCollectionScope = useCallback(
@@ -573,6 +584,7 @@ export const useCollectionOperations = ({
     return {
         createCollection,
         updateCollectionFilters,
+        countImagesLeaving,
         updateCollectionScope,
         resetInvokeCollection,
         deleteCollection,

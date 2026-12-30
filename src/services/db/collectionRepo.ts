@@ -29,6 +29,7 @@ import { unwrap } from '../../utils/spectaUtils';
 import { assertMutationMatched } from './mutationGuard';
 import {
     addBrowserMockImagesToCollection,
+    countBrowserMockImagesLeavingCollection,
     deleteBrowserMockCollection,
     getBrowserMockCollections,
     getBrowserMockImages,
@@ -1578,6 +1579,42 @@ export const getSmartCollectionSummaries = async (
 export const getSmartCollectionCounts = async (smartCollections: Collection[]): Promise<Record<string, number>> => {
     const summaries = await getSmartCollectionSummaries(smartCollections);
     return Object.fromEntries(Object.entries(summaries).map(([id, summary]) => [id, summary.count]));
+};
+
+/**
+ * Counts the images a collection shows now but would no longer show with these rules (undefined: only the images
+ * added by hand). A smart collection shows only what its rules match, so either change can take images out.
+ */
+export const countImagesLeavingCollection = async (
+    collection: Collection,
+    nextRules: FilterState | undefined,
+    privacy: CollectionCountPrivacy
+): Promise<number> => {
+    if (isBrowserMockMode()) return countBrowserMockImagesLeavingCollection(collection.id, nextRules);
+
+    // Counted like the number beside the collection: only a normal collection's number includes these kinds.
+    const isNormal = !collection.filters;
+    const view = createDefaultFilters({
+        collectionId: collection.id,
+        showGrids: isNormal,
+        showIntermediates: isNormal,
+        showInvokeImageAssets: isNormal,
+    });
+    const shownWith = (filters: FilterState | undefined) => {
+        const { where, params } = buildSqlWhereClause(view, privacy.privacyEnabled, privacy.maskingMode, [], [{ ...collection, filters }]);
+        if (filters) return { where, params };
+        return {
+            where: `${where} AND id IN (SELECT image_id FROM collection_images WHERE collection_id = ?)`,
+            params: [...params, collection.id],
+        };
+    };
+    const now = shownWith(collection.filters);
+    const next = shownWith(nextRules);
+    const rows = await selectReadonly<{ count: number }[]>(
+        `SELECT COUNT(*) AS count FROM scoped_images ${now.where} AND id NOT IN (SELECT id FROM scoped_images ${next.where})`,
+        [...now.params, ...next.params]
+    );
+    return rows[0].count;
 };
 
 export const getCollectionThumbnail = async (imageIds: string[]): Promise<string | undefined> => {

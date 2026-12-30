@@ -86,6 +86,13 @@ export const hasNonCollectionResultFilters = (filters: FilterState): boolean =>
     hasRangeFilter(filters.minCfg) ||
     hasRangeFilter(filters.maxCfg);
 
+/**
+ * Whether these filters narrow anything as saved collection rules. Saved rules ignore the view options (grids,
+ * intermediates, InvokeAI assets) and the open collection: with only those they would match the whole library.
+ */
+export const hasCollectionRules = (filters: FilterState): boolean =>
+    hasNonCollectionResultFilters({ ...filters, showIntermediates: false, showGrids: false, showInvokeImageAssets: false });
+
 export const hasActiveResultFilters = (filters: FilterState): boolean => hasNonCollectionResultFilters(filters) || !!filters.collectionId;
 
 export const shouldPrefetchResultPages = (
