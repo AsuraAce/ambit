@@ -332,8 +332,12 @@ pub(super) fn sweep_stale_partials(backup_dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        // `VACUUM INTO` also writes `<partial>-journal` while it copies.
-        let stem = name.strip_suffix("-journal").unwrap_or(&name);
+        // `VACUUM INTO` also writes `<partial>-journal` while it copies, and checking the copy
+        // made before an upgrade writes the other two.
+        let stem = ["-journal", "-wal", "-shm"]
+            .iter()
+            .find_map(|suffix| name.strip_suffix(suffix))
+            .unwrap_or(&name);
         if !stem.ends_with(&partial_suffix) || stem.ends_with(&own_suffix) || !path.is_file() {
             continue;
         }
@@ -506,6 +510,8 @@ mod tests {
         for name in [
             stale,
             stale_journal,
+            "images_2026-01-01_00-00-00.db.1.partial-wal",
+            "images_2026-01-01_00-00-00.db.1.partial-shm",
             own.as_str(),
             own_journal.as_str(),
             finished,
