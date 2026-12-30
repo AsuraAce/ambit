@@ -380,10 +380,13 @@ const getCachedDynamicThumbnailSummary = (collection: DbCollection): CollectionT
 const writeDynamicThumbnailCache = async (
     db: Awaited<ReturnType<typeof getDb>>,
     updates: DynamicThumbnailCacheUpdate[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    { onlyWhileSmart = false }: { onlyWhileSmart?: boolean } = {}
 ) => {
     if (updates.length === 0) return;
 
+    // A cover found by the rules is wrong once the rules are removed, which can happen while they are still read.
+    const smartGuard = onlyWhileSmart ? 'AND filter_state IS NOT NULL' : '';
     const cachedAt = Date.now();
     for (const update of updates) {
         throwIfInvokeAborted(signal);
@@ -395,7 +398,7 @@ const writeDynamicThumbnailCache = async (
                  dynamic_thumbnail_is_sensitive = ?,
                  dynamic_thumbnail_cached_at = ?
              WHERE id = ?
-               AND (custom_thumbnail IS NULL OR custom_thumbnail = '')`,
+               AND (custom_thumbnail IS NULL OR custom_thumbnail = '') ${smartGuard}`,
             [
                 hasThumbnail ? update.thumbnailPath : null,
                 hasThumbnail ? update.safeThumbnailPath || null : null,
@@ -731,6 +734,18 @@ export const upsertCollection = async (collection: Partial<Collection> & { id: s
         const db = await getDb();
         const now = Date.now();
         const filterState = collection.filters ? JSON.stringify(createDefaultFilters(collection.filters)) : null;
+        // Without its rules the collection no longer holds the images they matched, so the next load picks a new cover.
+        const clearCoverWithRules = [
+            'dynamic_thumbnail_path',
+            'dynamic_safe_thumbnail_path',
+            'dynamic_thumbnail_is_sensitive',
+            'dynamic_thumbnail_cached_at',
+        ]
+            .map(
+                (column) =>
+                    `${column} = CASE WHEN collections.filter_state IS NOT NULL AND excluded.filter_state IS NULL THEN NULL ELSE collections.${column} END,`
+            )
+            .join('\n                ');
 
         try {
             const result = await db.execute(
@@ -748,6 +763,7 @@ export const upsertCollection = async (collection: Partial<Collection> & { id: s
                     THEN collections.dynamic_count
                     ELSE NULL
                 END,
+                ${clearCoverWithRules}
                 filter_state = excluded.filter_state,
                 manual_exclusions = excluded.manual_exclusions,
                 custom_thumbnail = excluded.custom_thumbnail,
@@ -1566,7 +1582,8 @@ export const getSmartCollectionSummaries = async (
         await writeDynamicThumbnailCache(
             db,
             options.isCurrent ? cacheUpdates.filter((update) => options.isCurrent?.(update.collectionId)) : cacheUpdates,
-            options.signal
+            options.signal,
+            { onlyWhileSmart: true }
         );
     } catch (e) {
         if (options.signal?.aborted) throw e;
