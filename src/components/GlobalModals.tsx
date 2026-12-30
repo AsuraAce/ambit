@@ -77,6 +77,7 @@ interface GlobalModalsProps {
     filters?: FilterState;
     collectionToEditId?: string | null;
     onSaveCollectionFilters?: (id: string, filters: FilterState | undefined) => void | Promise<void>;
+    onCountImagesLeavingCollection: (id: string, nextRules: FilterState | undefined) => Promise<number>;
     onUpdateCollectionScope?: (id: string, target: AmbitCollectionScopeTarget) => Promise<boolean>;
     onResetInvokeCollection?: (id: string) => Promise<boolean>;
     onScanFolder?: (folders: { path: string; variant?: string }[]) => Promise<ImportResult | void>;
@@ -126,6 +127,7 @@ export const GlobalModals: React.FC<GlobalModalsProps> = ({
     filters,
     collectionToEditId,
     onSaveCollectionFilters,
+    onCountImagesLeavingCollection,
     onUpdateCollectionScope,
     onResetInvokeCollection,
     onScanFolder, // Added
@@ -299,6 +301,7 @@ export const GlobalModals: React.FC<GlobalModalsProps> = ({
                         collection={[...collections, ...smartCollections].find((c) => c.id === collectionToEditId) || null}
                         filters={filters ?? createDefaultFilters()}
                         onSave={onSaveCollectionFilters || (() => {})}
+                        onCountLeaving={onCountImagesLeavingCollection}
                         onUpdateScope={onUpdateCollectionScope || (async () => false)}
                         onResetInvokeCollection={onResetInvokeCollection || (async () => false)}
                     />

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BrowserMockRepository,
     addBrowserMockImagesToCollection,
+    countBrowserMockImagesLeavingCollection,
     deleteBrowserMockCollection,
     getBrowserMockCollections,
     getBrowserMockKeywordStats,
@@ -31,6 +32,18 @@ describe('browserMockData filtering', () => {
         expect(page.images).toHaveLength(10);
         expect(page).not.toHaveProperty('scopeCounts');
         expect(page).not.toHaveProperty('sourceKindCounts');
+    });
+    it('counts the images that leave a collection when it becomes smart or normal', () => {
+        const [match, other] = [GeneratorTool.COMFYUI, GeneratorTool.INVOKEAI].map(
+            (tool) => searchBrowserMockImages(createDefaultFilters({ tools: [tool] }), 'date_desc', 1).images[0].id
+        );
+        const rules = createDefaultFilters({ tools: [GeneratorTool.COMFYUI] });
+        const matches = searchBrowserMockImages(rules, 'date_desc', 1).totalCount;
+        upsertBrowserMockCollection({ id: 'switch', name: 'Switch', imageIds: [match, other] });
+        expect(countBrowserMockImagesLeavingCollection('switch', rules)).toBe(1);
+
+        upsertBrowserMockCollection({ id: 'switch', name: 'Switch', filters: rules });
+        expect(countBrowserMockImagesLeavingCollection('switch', undefined)).toBe(matches - 1);
     });
     beforeEach(() => {
         localStorage.clear();

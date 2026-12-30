@@ -652,7 +652,7 @@ describe('FilterPanel interactions', () => {
         expect(update.getAttribute('aria-disabled')).toBe('true');
         fireEvent.focus(update);
         expect(screen.getByRole('tooltip').textContent).toBe(
-            'This scope conflicts with the collection rules. Use Edit Filters to change them.'
+            'This scope conflicts with the collection rules. Use Edit Collection to change them.'
         );
         fireEvent.click(update);
         expect(onUpdateCollectionFilters).not.toHaveBeenCalled();

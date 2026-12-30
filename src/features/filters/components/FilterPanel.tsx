@@ -316,7 +316,7 @@ export const FilterPanel: React.FC<FilterPanelProps> = ({
                             label="Update"
                             content={
                                 scopeConflicts
-                                    ? 'This scope conflicts with the collection rules. Use Edit Filters to change them.'
+                                    ? 'This scope conflicts with the collection rules. Use Edit Collection to change them.'
                                     : `Update ${activeSmartCol.name} with new filters`
                             }
                             aria-disabled={scopeConflicts}

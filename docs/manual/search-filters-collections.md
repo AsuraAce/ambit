@@ -172,7 +172,9 @@ Deleting a collection removes the collection, not the source image files.
 
 An export never replaces an existing ZIP. When the archive name is already taken in the chosen folder, Ambit adds a number (`-2`, `-3`) and shows the saved name. Items in one export that share a file name are numbered the same way, so every item is kept.
 
-Smart collection editing is available from Edit Filters in the collection context menu. In the editor you can remove individual rule chips, Save Changes, Update with Current View to overwrite the saved rules with your active filters, or Remove All Rules (Make Static) to turn the collection into a manual collection.
+Smart collection editing is available from Edit Collection in the collection context menu. In the editor you can remove individual rule chips, Save Changes, Update with Current View to overwrite the saved rules with your active filters, or Remove All Rules (Make Static) to turn the collection into a manual collection.
+
+A smart collection shows only images that match its rules. Images you added by hand that do not match are hidden from the collection while it has rules, and return when you remove the rules. Ambit asks before a switch in either direction takes images out of the collection. Your library does not change.
 
 ## Common Workflows
 
@@ -183,13 +185,21 @@ To find images and save the result:
 3. Open Organize.
 4. Use Save Filters as Collection and name the smart collection.
 
+To turn a manual collection into a smart collection:
+
+1. Set the search or filters you want as rules.
+2. Right-click the collection and choose Edit Collection.
+3. Choose Make Smart Collection. It is unavailable while no search or filter is set.
+
+InvokeAI collections cannot become smart collections.
+
 To refine a smart collection:
 
 1. Select the smart collection.
 2. Add manual search or filter refinements.
 3. Use Update when it appears in the Library panel header.
 
-Media and image-kind refinements must be compatible with the saved rules. For example, Generated Images cannot replace a saved Photos rule through the header Update action; that action is unavailable and explains why on hover or keyboard focus. Use **Edit Filters** to change the saved rules explicitly. A compatible Update clears manual refinements and resets the header scope to All Media. An empty result alone does not disable Update.
+Media and image-kind refinements must be compatible with the saved rules. For example, Generated Images cannot replace a saved Photos rule through the header Update action; that action is unavailable and explains why on hover or keyboard focus. Use **Edit Collection** to change the saved rules explicitly. A compatible Update clears manual refinements and resets the header scope to All Media. An empty result alone does not disable Update.
 
 To filter by assets:
 
