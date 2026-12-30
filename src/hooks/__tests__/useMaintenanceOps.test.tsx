@@ -383,6 +383,38 @@ describe('useMaintenanceOps metadata recovery', () => {
         expect(mockIncrementFacetCacheVersion).not.toHaveBeenCalled();
     });
 
+    // #526: the question stayed on "Processing..." for seconds while everything else was read again.
+    it('is done as soon as the images are removed, and refreshes the rest after that', async () => {
+        let finishCollections = () => {};
+        const refreshCollections = vi.fn(() => new Promise<void>((resolve) => (finishCollections = resolve)));
+        let finishFacets = () => {};
+        imageRepoMocks.refreshFacetCacheForResourcesStrict.mockImplementationOnce(
+            () => new Promise<number>((resolve) => (finishFacets = () => resolve(1)))
+        );
+        const queryClient = new QueryClient();
+        const reloadGallery = vi.spyOn(queryClient, 'invalidateQueries');
+        const { result } = renderHook(() => useMaintenanceOps({ refreshCollections, settings }), {
+            wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+        });
+
+        let removed: boolean | undefined;
+        await act(async () => {
+            void result.current.deleteImages([image.id]).then((value) => (removed = value));
+        });
+
+        expect(removed).toBe(true);
+        expect(mockAddToast).toHaveBeenCalledWith('Removed 1 item from the library', 'success');
+        expect(refreshCollections).toHaveBeenCalledTimes(1);
+
+        await act(async () => finishCollections());
+        expect(reloadGallery).toHaveBeenCalledWith({ queryKey: ['images'] });
+        expect(imageRepoMocks.refreshFacetCacheForResourcesStrict).toHaveBeenCalledTimes(1);
+        expect(mockIncrementFacetCacheVersion).not.toHaveBeenCalled();
+
+        await act(async () => finishFacets());
+        expect(mockIncrementFacetCacheVersion).toHaveBeenCalledTimes(1);
+    });
+
     it('evicts a committed removal from the gallery query cache before refresh', async () => {
         const queryClient = new QueryClient();
         const queryKey = ['images', { scope: 'library' }] as const;
