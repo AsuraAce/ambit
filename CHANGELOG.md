@@ -5,7 +5,23 @@
 
 ### Before you update
 
-**No going back without the saved copy:** Once Ambit 0.19.0 has opened your library, Ambit 0.18.0 and older can no longer open it. Before it changes the library, Ambit saves a copy of it automatically. This can take a minute or more for a large library and needs free disk space of about 1.2 times the size of your library file. Your image files are not changed. If you ever need the older version, follow "I Want To Go Back To An Earlier Version" in the [troubleshooting guide](https://github.com/AsuraAce/ambit/blob/main/docs/manual/troubleshooting.md#i-want-to-go-back-to-an-earlier-version).
+* **Older versions cannot open your library after this update.** Ambit saves a copy first, so you can still go back.
+* **The first start takes longer,** up to a few minutes with a very large library. Please keep Ambit open.
+* **You need free disk space:** about 1.2 times your library file.
+* **Your image files are not changed.**
+
+To go back to an older version, follow the [troubleshooting guide](https://github.com/AsuraAce/ambit/blob/main/docs/manual/troubleshooting.md#i-want-to-go-back-to-an-earlier-version) on GitHub.
+
+
+### Highlights
+
+* **Faster search:** word searches, the filter panel and smart collections with words load faster in large libraries.
+* **Safer removal:** Maintenance now asks before it removes images from your library, and "Current Filter" stays inside the LoRA or collection you chose.
+* **A reliable gallery:** scrolling no longer repeats or skips images, and pinning keeps your sort order.
+* **Correct smart collections:** a collection with a single LoRA now shows only images made with that LoRA.
+* **Works offline:** the gallery and filters keep loading when your computer loses its internet connection.
+
+The full list of changes follows.
 
 
 ### Features
