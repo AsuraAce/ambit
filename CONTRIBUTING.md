@@ -22,6 +22,19 @@ pnpm install
 pnpm run app:dev
 ```
 
+To record clean feature videos, start the app in capture mode from PowerShell. It hides the React Query control and the title-bar `DEV` badge and keeps the developer features:
+
+```powershell
+$env:VITE_CAPTURE_MODE='true'
+pnpm run app:dev
+```
+
+Clear the flag before you return to normal development:
+
+```powershell
+$env:VITE_CAPTURE_MODE=$null
+```
+
 ## Branches And Commits
 
 - Use a focused feature or fix branch.

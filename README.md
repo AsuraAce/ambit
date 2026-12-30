@@ -1,74 +1,110 @@
 <div align="center">
-<img width="120" height="120" alt="Ambit app icon" src="public/branding/ambit-mark.svg" />
+
+<img width="112" height="112" alt="Ambit logo" src="public/branding/ambit-mark.svg" />
 
 # Ambit
-### High-Performance Local AI Image Manager
+
+**Find any AI image you made, and see how you made it.**
+
+Ambit is a free desktop app for people with thousands of AI-generated images.<br />
+It reads the prompts, models and workflows inside your files and makes them searchable, on your own computer.
+
+[![Latest release](https://img.shields.io/github/v/release/AsuraAce/ambit?label=release&color=6f8f4e)](https://github.com/AsuraAce/ambit/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/AsuraAce/ambit/total?color=6f8f4e)](https://github.com/AsuraAce/ambit/releases)
+[![License: GPL-3.0](https://img.shields.io/github/license/AsuraAce/ambit?color=6f8f4e)](LICENSE)
+
+**[Download for Windows](https://github.com/AsuraAce/ambit/releases/latest)** &nbsp;·&nbsp; [User manual](docs/manual/index.md) &nbsp;·&nbsp; [What's new](CHANGELOG.md) &nbsp;·&nbsp; [Report a bug](https://github.com/AsuraAce/ambit/issues/new/choose)
+
 </div>
 
-Ambit is a local-first desktop app for organizing large AI-generated image libraries. It helps you import folders, browse fast, search by generation metadata, resolve model references, and keep library maintenance work on your own machine.
-
 <p align="center">
-  <img alt="Ambit dark gallery with filters, collections, and pinned images" src="docs/assets/showcase/ambit-gallery-dark.webp" />
+  <img alt="The Ambit gallery with pinned images on top and collections at the side" src="docs/assets/showcase/ambit-gallery-dark.webp" />
 </p>
 
-## Screenshots
+- **Your files stay where they are.** Ambit catalogs your folders. It does not move, rename or change your images.
+- **Your library stays private.** No account and no telemetry. Search and browsing work offline.
+- **Made for big libraries.** Ambit is tested with libraries of 100,000 images and more.
 
-| Light theme and advanced search | Timeline browsing |
-| --- | --- |
-| ![Ambit light theme gallery with advanced search filters](docs/assets/showcase/ambit-gallery-light.webp) | ![Ambit timeline view grouped by month](docs/assets/showcase/ambit-timeline-dark.webp) |
+## Works with
 
-| AI prompt recovery | Creative prompt variations |
-| --- | --- |
-| ![Ambit AI prompt recovery style selection](docs/assets/showcase/ambit-ai-prompt-recovery.webp) | ![Ambit AI creative prompt variations modal](docs/assets/showcase/ambit-ai-prompt-variations.webp) |
+| Tool                               | What Ambit does                                                                                                  |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **ComfyUI**                        | Watches your output folder, reads prompts, models and LoRAs from the workflow, and draws the workflow as a graph |
+| **InvokeAI**                       | Imports from the InvokeAI database, with boards, starred images and separate owners                              |
+| **A1111, Forge, SD.Next, Anapnoe** | Finds the output folders of your installation and reads the generation parameters                                |
+| **Any other folder**               | Imports PNG, JPEG and WebP images, camera photos, and MP4, WebM, MOV, M4V and MKV videos                         |
 
-## Key Features
+## What you can do
 
-*   **Local library management**: Catalog image folders without moving your source files, then review, remove, recover, and maintain records from one desktop workspace.
-*   **Video library support**: Import supported local videos individually or through monitored folders, browse static posters, inspect ComfyUI metadata, and play or export originals. Playback depends on the Windows media runtime.
-*   **Generation-aware metadata**: Parse prompts, workflows, resources, dimensions, hashes, and model references from common AI image outputs.
-*   **Fast search and filtering**: Use SQLite-backed queries, facets, collections, and saved search state to stay responsive across large libraries.
-*   **Performance-focused browsing**: Virtualized grids, thumbnail handling, and minimized IPC keep day-to-day browsing usable as collections grow.
-*   **Optional intelligence tools**: Gemini-backed actions are available only when you configure your own key and explicitly run an AI feature.
-*   **Privacy-conscious by default**: Core browsing, search, metadata parsing, thumbnails, and settings work locally without telemetry.
+### Find an image by what made it
 
-## Technology Stack
+Search the prompt, or be precise about the model, LoRA, sampler, seed, size or date:
 
-*   **Frontend**: React 19, TypeScript, Tailwind CSS, Zustand, React Query
-*   **Backend**: Rust with Tauri v2 and SQLite (`rusqlite`)
-*   **Desktop distribution**: GitHub Releases with Tauri updater artifacts
+```text
+"dark forest" OR ocean
+model:sdxl lora:detail -blurry
+steps:>30 cfg:<7 w:>1024
+after:2026-03 tool:comfy
+```
+
+Save a search as a **smart collection**, and new images that match appear in it by themselves. Filters for models, LoRAs, embeddings, ControlNet and IP-Adapter show what you really used. [Search guide](docs/manual/search-filters-collections.md)
+
+![Ambit in the light theme, searching by model, date and prompt](docs/assets/showcase/ambit-gallery-light.webp)
+
+### See how an image was made
+
+Open an image to read its prompt, settings, models and LoRAs. For ComfyUI files, Ambit also draws the full workflow as a graph, without starting ComfyUI. Search the nodes, follow the wires, open subgraphs, and copy or download the workflow. [Viewer guide](docs/manual/viewer-and-metadata.md)
+
+![A ComfyUI workflow drawn as a graph in Ambit](docs/assets/showcase/ambit-workflow-graph.webp)
+
+### Browse and organize
+
+Browse a fast grid or a timeline. Pin and favorite images, add notes, drag images into collections, and export a collection as a ZIP file. With **Live Watch**, new images appear while your generator is running. [Browsing guide](docs/manual/browsing-library.md)
+
+![The Ambit timeline, grouped by day](docs/assets/showcase/ambit-timeline-dark.webp)
+
+### Clean up safely
+
+Find exact duplicates, missing files, and images without a prompt. Removing an image takes it out of the Ambit library and keeps the file. Deleting the file is a separate step that uses the recycle bin. [Maintenance guide](docs/manual/maintenance.md)
+
+### Hide what others should not see
+
+Blur or hide images by prompt keyword, or mask single images by hand. [Privacy settings](docs/manual/settings-and-privacy.md#privacy-controls)
+
+## Install
+
+Ambit is in **public beta** and runs on **Windows**. macOS and Linux are being tested and have no official builds yet.
+
+1. Open the [latest release](https://github.com/AsuraAce/ambit/releases/latest) and download the file that ends in `-setup.exe`.
+2. Run it and start Ambit.
+3. Connect your generator or add a folder. The setup guide helps you on the first start.
+
+The installer has no Windows code-signing certificate yet, so Windows may show "Windows protected your PC". If you downloaded it from the release page above, choose **More info**, then **Run anyway**.
+
+New to Ambit? Start with [Getting Started](docs/manual/getting-started.md). If something does not work, see [Troubleshooting](docs/manual/troubleshooting.md).
 
 ## Privacy and Network Behavior
 
-Ambit is local-first. Core library management, browsing, search, metadata parsing, thumbnails, maintenance, and settings work on local files without telemetry.
+Browsing, search, metadata, thumbnails and maintenance all work on your own computer. Ambit has no telemetry. It uses the internet only for these things:
 
-The public beta has a small set of disclosed network paths:
+| When                                                     | What is sent                                                                |
+| -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Update check, if it is turned on                         | A request to GitHub Releases. An update installs only after you confirm it. |
+| You run a Gemini AI action or verify your key (optional) | The prompt or image for that action, to Google, with your own API key       |
+| You confirm **Resolve Online** (optional)                | Hashes of unknown models, to CivitAI. Never your images.                    |
+| You click a link                                         | The page opens in your browser                                              |
 
-*   Automatic update checks contact GitHub Releases when enabled. Updates are downloaded and installed only after you confirm the prompt.
-*   Gemini features are optional. Requests are sent only when you configure a key and run an AI action or key verification.
-*   CivitAI model-hash resolution is optional. It runs only after you confirm Resolve Online and sends unresolved model hash strings, not image files.
-*   GitHub Sponsors, Ko-fi, and project links open only when clicked.
+The optional Gemini tools can suggest a prompt for an image, analyze a prompt, write variations, and turn a plain sentence into a search. They are off until you add a key.
 
-## Getting Started
+## Help and feedback
 
-### Public Beta Builds
+Bug reports, ideas and corrections to the documentation are very welcome in [GitHub Issues](https://github.com/AsuraAce/ambit/issues/new/choose). Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
-Ambit is currently in public beta. Current builds are published on [GitHub Releases](https://github.com/AsuraAce/ambit/releases).
+Ambit is free and open source. Support is optional and helps fund development time. Donations do not unlock features or priority support. You can support Ambit through [GitHub Sponsors](https://github.com/sponsors/AsuraAce) or [Ko-fi](https://ko-fi.com/astraoriondev).
 
-Official public beta builds are currently available for **Windows only** while macOS and Linux support is being validated.
+## Build from source
 
-Maintainer-triggered Linux and macOS artifacts may appear separately as experimental community test builds.
-
-1.  Download the Windows setup installer (`-setup.exe`) from the release assets.
-2.  Install and launch the app.
-3.  Report bugs or feedback through [GitHub Issues](https://github.com/AsuraAce/ambit/issues).
-
-The Windows installer includes the packaged app. You do not need Node.js, pnpm, Rust, or VS Code unless you want to build Ambit from source.
-
-For a step-by-step product guide, see the [Ambit User Manual](docs/manual/index.md).
-
-### Development
-
-For local development, Ambit requires Node.js 24 or newer, pnpm 11.5.3, and Rust 1.96.0 as pinned by `rust-toolchain.toml`.
+Ambit is built with Tauri 2, Rust, SQLite, React and TypeScript. You need Node.js 24 or newer, pnpm 11.5.3, Rust 1.96.0, and the [Tauri requirements for Windows](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
 git clone https://github.com/AsuraAce/ambit.git
@@ -77,38 +113,8 @@ pnpm install
 pnpm run app:dev
 ```
 
-For clean feature-video capture while retaining the development profile and tools, start the app in capture mode from PowerShell:
-
-```powershell
-$env:VITE_CAPTURE_MODE='true'
-pnpm run app:dev
-```
-
-Capture mode hides the React Query control and title-bar `DEV` badge without disabling developer features. Clear the flag before returning to the normal development UI:
-
-```powershell
-$env:VITE_CAPTURE_MODE=$null
-```
-
-For checks, branch expectations, and maintainer workflow notes, see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Contributing
-
-Ambit is currently maintainer-led. Bug reports, documentation corrections, and feature requests are welcome, but code contributions and pull requests are not being accepted during the public beta.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the current contribution policy.
-
-For security-sensitive reports, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
-
-## Support
-
-Ambit is free and open source. Support is optional and there are currently no paid-only features or priority-support tiers.
-
-*   Report bugs and feature requests through [GitHub Issues](https://github.com/AsuraAce/ambit/issues).
-*   Follow packaged builds and release notes on [GitHub Releases](https://github.com/AsuraAce/ambit/releases).
-*   Support development through [GitHub Sponsors](https://github.com/sponsors/AsuraAce).
-*   Leave a one-time tip on [Ko-fi](https://ko-fi.com/astraoriondev).
+The project does not accept code contributions during the public beta. [CONTRIBUTING.md](CONTRIBUTING.md) explains the policy, the checks and the development setup. [docs/architecture.md](docs/architecture.md) explains how the app is built.
 
 ## License
 
-Ambit is licensed under the GNU General Public License v3.0 only. See [LICENSE](LICENSE) for details.
+[GNU General Public License v3.0 only](LICENSE)
