@@ -386,6 +386,34 @@ describe('ImageViewer details while stepping', () => {
             expect(vi.mocked(props.onToggleFavorite!).mock.calls).toEqual([['b']]);
         });
 
+        it('never blocks the keys after a click outside the sidebar that left the focus in the text', async () => {
+            const { props, step } = await openFirst();
+            fireEvent.click(screen.getByRole('button', { name: 'Edit Positive prompt' }));
+
+            fireEvent.pointerDown(screen.getByTestId('canvas'));
+            step('b');
+            press('ArrowRight');
+            await answer('b');
+            press('ArrowRight');
+
+            expect(props.onNext).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([
+            ['clicked in the text', (notes: HTMLElement) => fireEvent.pointerDown(notes)],
+            ['typed again', (notes: HTMLElement) => fireEvent.keyDown(notes, { key: 'x' })],
+            ['got the focus back in the text', (notes: HTMLElement) => fireEvent.focusIn(notes)],
+        ])('blocks typed keys again once the user %s after a click elsewhere', async (_, comeBack) => {
+            const { props, step, notes } = await openNotes();
+
+            fireEvent.pointerDown(screen.getByTestId('canvas'));
+            comeBack(notes);
+            step('b');
+            press('f');
+
+            expect(props.onToggleFavorite).not.toHaveBeenCalled();
+        });
+
         it('leaves the focus where the user moved it meanwhile', async () => {
             const { step } = await openNotes();
 

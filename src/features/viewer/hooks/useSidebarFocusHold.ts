@@ -27,6 +27,9 @@ const swallowTyping = (viewer: HTMLElement): void => {
 /**
  * The sidebar is inert while it holds the previous image's details, so it cannot keep the focus: the viewer takes it.
  * Only a text field gets it back. A button would show its tooltip again on every step.
+ *
+ * A user who just clicked outside the sidebar is not typing, even if the focus stayed in the text field. The keys then
+ * belong to the viewer at once.
  */
 export const useSidebarFocusHold = (
     isHolding: boolean,
@@ -34,14 +37,33 @@ export const useSidebarFocusHold = (
     viewerRef: React.RefObject<HTMLElement | null>
 ): void => {
     const textFieldRef = React.useRef<HTMLElement | null>(null);
+    const hasPointerLeftRef = React.useRef(false);
+
+    React.useEffect(() => {
+        const handlePointerDown = (event: PointerEvent) => {
+            hasPointerLeftRef.current = event.target instanceof Node && !sidebarRef.current?.contains(event.target);
+        };
+        const handleReturn = () => {
+            hasPointerLeftRef.current = false;
+        };
+        window.addEventListener('pointerdown', handlePointerDown, true);
+        window.addEventListener('keydown', handleReturn, true);
+        window.addEventListener('focusin', handleReturn, true);
+        return () => {
+            window.removeEventListener('pointerdown', handlePointerDown, true);
+            window.removeEventListener('keydown', handleReturn, true);
+            window.removeEventListener('focusin', handleReturn, true);
+        };
+    }, [sidebarRef]);
 
     React.useLayoutEffect(() => {
         const viewer = viewerRef.current;
         const focused = document.activeElement;
         if (isHolding) {
             if (!viewer || !(focused instanceof HTMLElement) || !sidebarRef.current?.contains(focused)) return;
+            const hasPointerLeft = hasPointerLeftRef.current;
             viewer.focus({ preventScroll: true });
-            if (!focused.matches('input, textarea, select')) return;
+            if (hasPointerLeft || !focused.matches('input, textarea, select')) return;
             textFieldRef.current = focused;
             swallowTyping(viewer);
             return;
