@@ -587,14 +587,18 @@ fn save_images_batch_with_decoded_replacements(
                 user_edits::{edited_model_sql, UserEdits},
                 CURRENT_PARSER_VERSION,
             },
+            thumb::{source_was_overwritten, SourceFacts},
         };
 
         let valid_replacement_ids =
             valid_active_replacement_ids(&tx, images, decoded_replacements)?;
         let invoke_source_path_matches_scope =
             literal_invoke_images_prefix_sql("?2", "scope.images_root");
+        // A cached canonical file must not push out a repaired replacement. A thumbnail this scan
+        // just made (version above 0) shows the file as it is now, so it does (#627).
         let preserve_active_replacement_sql = "images.thumbnail_source = 'ambit'
             AND excluded.thumbnail_source = 'ambit'
+            AND excluded.thumbnail_version = 0
             AND ?34 = 1
             AND LOWER(excluded.thumbnail_path) LIKE '%.webp'
             AND LOWER(excluded.thumbnail_path) NOT LIKE '%.replacement.webp'
@@ -663,22 +667,26 @@ fn save_images_batch_with_decoded_replacements(
                              AND (images.detected_source_kind IS NOT excluded.detected_source_kind
                                   OR images.photo_metadata_json IS NOT excluded.photo_metadata_json
                                   OR images.width != excluded.width
-                                  OR images.height != excluded.height) THEN 0
+                                  OR images.height != excluded.height
+                                  OR ?37) THEN 0
                         ELSE images.thumbnail_version
                     END,
                     thumbnail_failure_count=CASE
+                        WHEN ?37 THEN 0
                         WHEN NULLIF(excluded.thumbnail_path, '') IS NOT NULL
                              AND images.thumbnail_path IS NOT excluded.thumbnail_path
                              AND NOT (__PRESERVE_ACTIVE_REPLACEMENT__) THEN 0
                         ELSE images.thumbnail_failure_count
                     END,
                     thumbnail_last_error=CASE
+                        WHEN ?37 THEN NULL
                         WHEN NULLIF(excluded.thumbnail_path, '') IS NOT NULL
                              AND images.thumbnail_path IS NOT excluded.thumbnail_path
                              AND NOT (__PRESERVE_ACTIVE_REPLACEMENT__) THEN NULL
                         ELSE images.thumbnail_last_error
                     END,
                     thumbnail_last_attempt_at=CASE
+                        WHEN ?37 THEN NULL
                         WHEN NULLIF(excluded.thumbnail_path, '') IS NOT NULL
                              AND images.thumbnail_path IS NOT excluded.thumbnail_path
                              AND NOT (__PRESERVE_ACTIVE_REPLACEMENT__) THEN NULL
@@ -776,7 +784,11 @@ fn save_images_batch_with_decoded_replacements(
         .replace("__EDITED_MODEL__", &edited_model_sql("?8"));
         let mut stmt = tx.prepare_cached(&save_sql).map_err(|e| e.to_string())?;
         let mut stored_stmt = tx
-            .prepare_cached("SELECT metadata_json FROM images WHERE id = ?1")
+            .prepare_cached(
+                "SELECT metadata_json, COALESCE(timestamp, 0), COALESCE(file_size, 0),
+                        invoke_image_name IS NOT NULL
+                 FROM images WHERE id = ?1",
+            )
             .map_err(|e| e.to_string())?;
 
         let mut delete_loras = tx
@@ -892,11 +904,30 @@ fn save_images_batch_with_decoded_replacements(
                 .map(serde_json::to_string)
                 .transpose()
                 .map_err(|error| error.to_string())?;
-            let stored_metadata: Option<String> = stored_stmt
-                .query_row([&img.id], |row| row.get(0))
+            let stored: Option<(Option<String>, SourceFacts)> = stored_stmt
+                .query_row([&img.id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        SourceFacts {
+                            modified_ms: row.get(1)?,
+                            size: row.get(2)?,
+                            is_invokeai: row.get(3)?,
+                        },
+                    ))
+                })
                 .optional()
-                .map_err(|e| e.to_string())?
-                .flatten();
+                .map_err(|e| e.to_string())?;
+            let was_overwritten = stored.as_ref().is_some_and(|(_, stored_source)| {
+                source_was_overwritten(
+                    *stored_source,
+                    SourceFacts {
+                        modified_ms: img.timestamp as i64,
+                        size: img.file_size as i64,
+                        is_invokeai: img.invoke_image_name.is_some(),
+                    },
+                )
+            });
+            let stored_metadata = stored.and_then(|(metadata, _)| metadata);
             let merged_metadata = stored_metadata
                 .as_deref()
                 .and_then(UserEdits::stored_in)
@@ -952,7 +983,8 @@ fn save_images_batch_with_decoded_replacements(
                     },
                     i64::from(valid_replacement_ids.contains(&img.id)),
                     merged_metadata.as_ref().map(|_| &img.metadata_json),
-                    metadata_source
+                    metadata_source,
+                    was_overwritten
                 ])
                 .map_err(|e| e.to_string())?;
 
@@ -6778,7 +6810,7 @@ mod tests {
         let unchanged_path = initial.thumbnail_path.clone();
         super::save_images_batch_inner(&conn, &[initial]).expect("initial save");
 
-        let mut update = create_image_record("img-same", 101, 201, "{}");
+        let mut update = create_image_record("img-same", 101, 200, "{}");
         update.thumbnail_path = unchanged_path;
         update.thumbnail_source = None;
 
@@ -6815,8 +6847,9 @@ mod tests {
         super::save_images_batch_inner(&conn, &[repaired]).expect("save repaired row");
 
         let mut rescanned =
-            create_image_record("img-rescan", 101, 201, r#"{"positivePrompt":"rescanned"}"#);
+            create_image_record("img-rescan", 101, 200, r#"{"positivePrompt":"rescanned"}"#);
         rescanned.thumbnail_path = canonical_path.to_string_lossy().to_string();
+        rescanned.thumbnail_version = 0; // what a scan reports for a cached thumbnail
         super::save_images_batch_inner(&conn, &[rescanned]).expect("rescan row");
 
         let row = fetch_thumbnail_state(&conn, "img-rescan");
@@ -6948,6 +6981,182 @@ mod tests {
         assert_eq!(row.3, 0);
         assert_eq!(row.4, None);
         assert_eq!(row.5, None);
+    }
+
+    /// What a folder scan saves: it reads the file but makes no thumbnail.
+    fn scanned_without_thumbnail(id: &str, timestamp: u64, file_size: u64) -> ImageRecord {
+        let mut record = create_image_record(id, timestamp, file_size, "{}");
+        record.thumbnail_path = String::new();
+        record.thumbnail_source = None;
+        record.thumbnail_version = 0;
+        record
+    }
+
+    #[test]
+    fn overwritten_image_is_queued_for_a_new_thumbnail_and_keeps_the_old_one_until_then() {
+        // #627: the thumbnail still shows the old picture, so the healer has to see the row at
+        // once, also when an earlier failure put it in backoff. The old path stays usable.
+        for (case, timestamp, file_size) in [
+            ("newer file", 9_000, 200),
+            ("older file", 2_000, 200),
+            ("same time, other size", 5_000, 201),
+        ] {
+            let conn = Connection::open_in_memory().expect("in-memory db");
+            apply_all_migrations(&conn);
+            let initial = create_image_record("img-over", 5_000, 200, "{}");
+            let old_path = initial.thumbnail_path.clone();
+            super::save_images_batch_inner(&conn, &[initial]).expect("initial save");
+            conn.execute(
+                "UPDATE images
+                 SET thumbnail_failure_count = 2,
+                     thumbnail_last_error = 'decode failed',
+                     thumbnail_last_attempt_at = 42
+                 WHERE id = 'img-over'",
+                [],
+            )
+            .expect("earlier failure");
+
+            super::save_images_batch_inner(
+                &conn,
+                &[scanned_without_thumbnail("img-over", timestamp, file_size)],
+            )
+            .expect("rescan overwritten file");
+
+            assert_eq!(
+                fetch_thumbnail_state(&conn, "img-over"),
+                (old_path, Some("ambit".to_string()), 0, 0, None, None),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn unchanged_or_unknown_source_facts_never_queue_a_thumbnail() {
+        // A wrong "changed" here would re-encode a whole library after an update. Old rows can hold
+        // whole seconds or no size, and FAT and network drives round the time.
+        for (case, stored, scanned) in [
+            ("same file", (5_000, 200), (5_000, 200)),
+            ("time within the tolerance", (5_000, 200), (7_000, 200)),
+            ("stored size unknown", (5_000, 0), (5_000, 200)),
+            ("scanned size unknown", (5_000, 200), (5_000, 0)),
+            ("stored time unknown", (0, 200), (5_000, 200)),
+            ("scanned time unknown", (5_000, 200), (0, 200)),
+        ] {
+            let conn = Connection::open_in_memory().expect("in-memory db");
+            apply_all_migrations(&conn);
+            let initial = create_image_record("img-kept", stored.0, stored.1, "{}");
+            super::save_images_batch_inner(&conn, &[initial]).expect("initial save");
+
+            super::save_images_batch_inner(
+                &conn,
+                &[scanned_without_thumbnail("img-kept", scanned.0, scanned.1)],
+            )
+            .expect("rescan");
+
+            assert_eq!(
+                fetch_thumbnail_state(&conn, "img-kept").2,
+                i64::from(crate::thumb::CURRENT_THUMBNAIL_VERSION),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn null_stored_source_facts_never_queue_a_thumbnail() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_all_migrations(&conn);
+        let initial = create_image_record("img-null", 5_000, 200, "{}");
+        super::save_images_batch_inner(&conn, &[initial]).expect("initial save");
+        conn.execute(
+            "UPDATE images SET file_size = NULL WHERE id = 'img-null'",
+            [],
+        )
+        .expect("row without a size");
+
+        // The prompt change makes the upsert write the row.
+        let mut rescanned = scanned_without_thumbnail("img-null", 5_000, 999);
+        rescanned.metadata_json = r#"{"positivePrompt":"rescan"}"#.to_string();
+        super::save_images_batch_inner(&conn, &[rescanned]).expect("rescan");
+
+        assert_eq!(
+            fetch_thumbnail_state(&conn, "img-null").2,
+            i64::from(crate::thumb::CURRENT_THUMBNAIL_VERSION)
+        );
+    }
+
+    #[test]
+    fn invokeai_time_is_never_read_as_an_overwritten_file() {
+        // InvokeAI rows store InvokeAI's created_at, a file scan stores the file's own time. The two
+        // writers take turns on the same row, so only the size can show an overwrite there.
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_all_migrations(&conn);
+        let current = i64::from(crate::thumb::CURRENT_THUMBNAIL_VERSION);
+        let scanned = create_image_record("img-invoke", 900_000, 200, "{}");
+        super::save_images_batch_inner(&conn, &[scanned]).expect("file scan");
+
+        let mut synced = scanned_without_thumbnail("img-invoke", 100_000, 200);
+        synced.invoke_image_name = Some("img-invoke.png".to_string());
+        super::save_images_batch_inner(&conn, &[synced]).expect("InvokeAI sync");
+        assert_eq!(fetch_thumbnail_state(&conn, "img-invoke").2, current);
+
+        super::save_images_batch_inner(
+            &conn,
+            &[scanned_without_thumbnail("img-invoke", 900_000, 200)],
+        )
+        .expect("file rescan");
+        assert_eq!(fetch_thumbnail_state(&conn, "img-invoke").2, current);
+
+        super::save_images_batch_inner(
+            &conn,
+            &[scanned_without_thumbnail("img-invoke", 900_000, 300)],
+        )
+        .expect("overwritten file");
+        assert_eq!(fetch_thumbnail_state(&conn, "img-invoke").2, 0);
+    }
+
+    #[test]
+    fn overwritten_image_keeps_a_thumbnail_ambit_did_not_make() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_all_migrations(&conn);
+        let mut initial = create_image_record("img-external", 5_000, 200, "{}");
+        initial.thumbnail_path = "C:/invoke/img-external.webp".to_string();
+        initial.thumbnail_source = Some("invokeai".to_string());
+        super::save_images_batch_inner(&conn, &[initial]).expect("initial save");
+
+        super::save_images_batch_inner(
+            &conn,
+            &[scanned_without_thumbnail("img-external", 90_000, 300)],
+        )
+        .expect("rescan");
+
+        let row = fetch_thumbnail_state(&conn, "img-external");
+        assert_eq!(row.0, "C:/invoke/img-external.webp");
+        assert_eq!(row.1.as_deref(), Some("invokeai"));
+    }
+
+    #[test]
+    fn fresh_canonical_thumbnail_replaces_a_valid_but_outdated_replacement() {
+        // The replacement slot decodes fine but shows the overwritten picture. A thumbnail made by
+        // this scan is newer, so keeping the replacement would keep the old picture.
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_all_migrations(&conn);
+        let dir = replacement_fixture_dir("fresh-canonical");
+        let canonical_path = dir.join("img-fresh.webp");
+        let replacement_path = dir.join("img-fresh.replacement.webp");
+        fs::write(&canonical_path, b"canonical").unwrap();
+        image::RgbaImage::from_pixel(512, 512, image::Rgba([0, 128, 255, 255]))
+            .save(&replacement_path)
+            .unwrap();
+        save_replacement_row(&conn, "img-fresh", &replacement_path);
+
+        let mut fresh = create_image_record("img-fresh", 90_000, 300, "{}");
+        fresh.thumbnail_path = canonical_path.to_string_lossy().to_string();
+        super::save_images_batch_inner(&conn, &[fresh]).expect("save fresh scan");
+
+        let row = fetch_thumbnail_state(&conn, "img-fresh");
+        assert_eq!(row.0, canonical_path.to_string_lossy());
+        assert_eq!(row.2, i64::from(crate::thumb::CURRENT_THUMBNAIL_VERSION));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -9088,8 +9297,9 @@ mod tests {
     }
 
     fn rescanned_record(id: &str, canonical_path: &Path) -> ImageRecord {
-        let mut rescanned = create_image_record(id, 101, 201, r#"{"positivePrompt":"rescan"}"#);
+        let mut rescanned = create_image_record(id, 101, 200, r#"{"positivePrompt":"rescan"}"#);
         rescanned.thumbnail_path = canonical_path.to_string_lossy().to_string();
+        rescanned.thumbnail_version = 0; // what a scan reports for a cached thumbnail
         rescanned
     }
 

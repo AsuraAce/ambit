@@ -199,6 +199,27 @@ describe('ImageCard', () => {
         expect(screen.getByText('1024x768 · 0:12')).toBeTruthy();
     });
 
+    // #627: the file name of a thumbnail is reused, and the webview never reads a known URL again.
+    it('loads the thumbnail from a new URL once the image was overwritten', () => {
+        const thumbnailUrl = 'http://asset.localhost/C%3A/thumbs/a.webp';
+        setup({ image: image({ thumbnailUrl, timestamp: 1000, fileSize: 10 }) });
+        setup({ image: image({ thumbnailUrl, timestamp: 9000, fileSize: 12 }) });
+
+        const [before, after] = smartImageMocks.props.map((props) => String(props.src));
+        expect(before).toContain(thumbnailUrl);
+        expect(after).toContain(thumbnailUrl);
+        expect(after).not.toBe(before);
+    });
+
+    it('does not fall back to the file the tile already shows', () => {
+        // Without a thumbnail the tile shows the original. Trying it again under another URL would
+        // only delay the missing-file check.
+        const url = 'http://asset.localhost/C%3A/library/a.png';
+        setup({ image: image({ url, thumbnailUrl: url }) });
+
+        expect(smartImageMocks.props[0].fallbackSrc).toBeUndefined();
+    });
+
     it('uses only an Ambit poster for video cards and has no source-video fallback', () => {
         setup({
             image: video({

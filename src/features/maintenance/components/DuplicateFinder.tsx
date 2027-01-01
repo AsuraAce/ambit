@@ -4,6 +4,7 @@ import { AIImage, isVideoAsset } from '../../../types';
 import { AlertTriangle, Check, EyeOff, Eye, Clock, Zap, Fingerprint, GitCompare, X, RefreshCw, Video } from 'lucide-react';
 import { useDuplicateFinder, DuplicateGroup } from '../../../hooks/useDuplicateFinder';
 import { isImageMasked } from '../../../utils/maskingUtils';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { VirtualGrid } from '../../library/components/VirtualGrid';
 import { type SyncProgress } from '../../../stores/libraryStore';
@@ -42,7 +43,7 @@ const DuplicateItem: React.FC<{
                     </div>
                 ) : (
                     <img
-                        src={img.thumbnailUrl}
+                        src={getThumbnailSrc(img)}
                         alt=""
                         className={`w-full h-full object-cover transition-all ${isMasked ? 'blur-xl scale-110' : ''}`}
                     />

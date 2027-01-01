@@ -75,6 +75,8 @@ export interface ImportResult {
     completedSourcePaths: string[];
     cancelledSourcePaths: string[];
     videoSummary?: VideoImportSummary;
+    /** An overwritten image still shows its old thumbnail, so the healer has to make a new one. */
+    needsThumbnailRepair?: boolean;
     /** Why the first path in `failedPaths` failed, as a fixed kind (never the error text). */
     failureKind?: LiveImportFailureKind;
     /** Folders skipped because they are a filesystem root such as `D:\`. */
@@ -246,9 +248,11 @@ async function processImageFileEntries(
     touchedFacetTypes: FacetType[];
     touchedFacetResources: TouchedFacetResources;
     wasCancelled: boolean;
+    needsThumbnailRepair?: boolean;
 }> {
     const { onProgress, abortSignal, forceRescan, skipThumbnail = true, thumbnailDir, waitForStableFiles, perfContext } = options;
     const makeThumbnails = !skipThumbnail && !!thumbnailDir;
+    let needsThumbnailRepair = false;
     const newImages: AIImage[] = [];
     const handledPaths: string[] = [];
     const failedPaths: string[] = [];
@@ -473,10 +477,15 @@ async function processImageFileEntries(
                     const existing = existingMeta.get(img.id);
                     if (!existing) return true; // New
 
+                    // The scan reports version 0 for a cached thumbnail, so this one was made just now.
+                    const hasNewThumbnail = img.thumbnailSource === 'ambit' && !!img.thumbnailVersion;
+                    const isOverwritten = existing.timestamp !== img.timestamp || existing.fileSize !== img.fileSize;
+                    if (isOverwritten && !hasNewThumbnail) needsThumbnailRepair = true;
+
                     // Simple logic: if timestamp or size changed, update.
                     // For deeper metadata diff, we can enable it, but for speed we trust timestamp/size often.
                     if (img.photoMetadataError) return true;
-                    if (existing.timestamp !== img.timestamp || existing.fileSize !== img.fileSize) return true;
+                    if (isOverwritten || hasNewThumbnail) return true;
                     if (existing.detectedSourceKind !== img.detectedSourceKind) return true;
                     if (JSON.stringify(existing.photoMetadata) !== JSON.stringify(img.photoMetadata)) return true;
 
@@ -595,6 +604,7 @@ async function processImageFileEntries(
         touchedFacetTypes: orderFacetTypes(touchedFacetTypes),
         touchedFacetResources,
         wasCancelled: wasCancelled || !!abortSignal?.aborted,
+        needsThumbnailRepair,
     };
 }
 
@@ -775,6 +785,7 @@ async function processMediaFileEntries(
     touchedFacetResources: TouchedFacetResources;
     wasCancelled: boolean;
     videoSummary?: VideoImportSummary;
+    needsThumbnailRepair?: boolean;
 }> {
     const imageEntries = entries.filter((entry) => candidateMediaType(entry) === 'image');
     const videoEntries = entries.filter((entry) => candidateMediaType(entry) === 'video');
@@ -808,6 +819,7 @@ async function processMediaFileEntries(
         touchedFacetResources: mergeTouchedFacetResources(images.touchedFacetResources, videos.touchedFacetResources),
         wasCancelled: videos.wasCancelled,
         videoSummary: videos.videoSummary,
+        needsThumbnailRepair: images.needsThumbnailRepair,
     };
 }
 
@@ -1248,6 +1260,7 @@ export const processTargetedFiles = async (
     result.touchedFacetResources = imported.touchedFacetResources;
     result.wasCancelled = imported.wasCancelled;
     result.videoSummary = imported.videoSummary;
+    result.needsThumbnailRepair = imported.needsThumbnailRepair;
     if (imported.wasCancelled) {
         pushUniquePaths(result.cancelledSourcePaths, resolvedPaths);
     } else if (imported.failedPaths.length === 0) {

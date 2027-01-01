@@ -1,5 +1,6 @@
 use super::models::ScanResult;
 use crate::metadata;
+use crate::thumb::{source_was_overwritten, SourceFacts};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
@@ -44,12 +45,41 @@ fn scan_metadata_chunks_for_path(
     Ok(chunks)
 }
 
+/// What an image's row holds about its file and thumbnail before the scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredSource {
+    pub facts: SourceFacts,
+    pub thumbnail_path: Option<String>,
+    /// An Ambit thumbnail that is queued for the healer.
+    pub is_thumbnail_outdated: bool,
+}
+
 pub fn scan_image_internal(
     path: String,
     thumbnail_dir: Option<String>,
     skip_thumbnail: bool,
     extract_workflow: bool,
     default_tool: Option<String>,
+) -> Result<ScanResult, String> {
+    scan_image_with_stored_source(
+        path,
+        thumbnail_dir,
+        skip_thumbnail,
+        extract_workflow,
+        default_tool,
+        None,
+    )
+}
+
+/// `stored` is the image's row, if it has one. Without it a cached thumbnail is only reused when
+/// it is newer than the file.
+pub(crate) fn scan_image_with_stored_source(
+    path: String,
+    thumbnail_dir: Option<String>,
+    skip_thumbnail: bool,
+    extract_workflow: bool,
+    default_tool: Option<String>,
+    stored: Option<&StoredSource>,
 ) -> Result<ScanResult, String> {
     // println!("[Scan] Starting: {}", path);
     // println!("[Scan] Starting: {}", path);
@@ -95,30 +125,38 @@ pub fn scan_image_internal(
     // Handle thumbnail generation/lookup
     if let Some(dir) = &thumbnail_dir {
         if !skip_thumbnail {
-            // Check if thumbnail already exists
-            let thumb_path = crate::thumb::get_thumbnail_path(&path, dir);
-
-            if thumb_path.exists() {
-                generated_thumbnail_path = thumb_path.to_string_lossy().to_string();
-                // Thumbnail cached - will need to read dimensions separately below
-            } else {
-                // Need to generate - dimensions will come from the decode
-                match crate::thumb::generate_thumbnail(&path, dir) {
-                    Ok(result) => {
-                        generated_thumbnail_path = result.thumbnail_path;
-                        generated_micro_thumbnail = result.micro_thumbnail;
+            let current = SourceFacts {
+                modified_ms: modified as i64,
+                size: size as i64,
+                is_invokeai: false,
+            };
+            let needs_new_thumbnail = stored.is_some_and(|stored| {
+                stored.is_thumbnail_outdated || source_was_overwritten(stored.facts, current)
+            });
+            match crate::thumb::generate_thumbnail_for_repair(
+                &path,
+                dir,
+                needs_new_thumbnail,
+                stored.and_then(|stored| stored.thumbnail_path.as_deref()),
+                &metadata,
+            ) {
+                Ok(result) => {
+                    generated_thumbnail_path = result.thumbnail_path;
+                    generated_micro_thumbnail = result.micro_thumbnail;
+                    if !result.was_cached {
                         generated_thumbnail_version = crate::thumb::CURRENT_THUMBNAIL_VERSION;
+                    }
 
-                        // Use dimensions from thumbnail generation (avoids second file open)
-                        if let Some(dims) = result.original_dimensions {
-                            dimensions = dims;
-                        }
+                    // Use dimensions from thumbnail generation (avoids second file open).
+                    // A cached thumbnail has none; they are read separately below.
+                    if let Some(dims) = result.original_dimensions {
+                        dimensions = dims;
                     }
-                    Err(e) => {
-                        // Log failure but don't fail the scan
-                        println!("[Thumb] Failed to generate thumbnail: {}", e);
-                        thumbnail_error = Some(e.to_string());
-                    }
+                }
+                Err(e) => {
+                    // Log failure but don't fail the scan
+                    println!("[Thumb] Failed to generate thumbnail: {}", e);
+                    thumbnail_error = Some(e.to_string());
                 }
             }
         }
@@ -355,7 +393,7 @@ mod tests {
     use image::ImageEncoder;
     use std::io::{Cursor, Write};
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     fn crc32(data: &[u8]) -> u32 {
         let mut crc = 0xFFFFFFFFu32;
@@ -743,6 +781,7 @@ mod tests {
             thumbnail_dir.to_string_lossy().as_ref(),
         );
         std::fs::write(&cached_path, b"legacy cached thumbnail").expect("write cached thumbnail");
+        set_modified(&cached_path, SystemTime::now() + Duration::from_secs(3600));
 
         let result = scan_image_internal(
             path.to_string_lossy().to_string(),
@@ -760,6 +799,232 @@ mod tests {
         );
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(thumbnail_dir);
+    }
+
+    fn set_modified(path: &Path, time: SystemTime) {
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(time))
+            .expect("set file time");
+    }
+
+    /// An image with a thumbnail from its last import, and what its row holds about it.
+    struct ScannedImage {
+        root: PathBuf,
+        source: PathBuf,
+        thumbnail_dir: PathBuf,
+        stored: StoredSource,
+    }
+
+    impl ScannedImage {
+        fn new(name: &str) -> Self {
+            let root = unique_test_path(name);
+            std::fs::create_dir_all(&root).expect("create test folder");
+            let source = root.join("image.png");
+            image::RgbImage::from_pixel(4, 4, image::Rgb([255, 0, 0]))
+                .save(&source)
+                .expect("write source");
+            let mut image = Self {
+                thumbnail_dir: root.join("thumbs"),
+                root,
+                source,
+                stored: StoredSource {
+                    facts: SourceFacts {
+                        modified_ms: 0,
+                        size: 0,
+                        is_invokeai: false,
+                    },
+                    thumbnail_path: None,
+                    is_thumbnail_outdated: false,
+                },
+            };
+            let first = image.scan(None);
+            image.store(&first);
+            image
+        }
+
+        fn scan(&self, stored: Option<&StoredSource>) -> ScanResult {
+            scan_image_with_stored_source(
+                self.source.to_string_lossy().to_string(),
+                Some(self.thumbnail_dir.to_string_lossy().to_string()),
+                false,
+                true,
+                None,
+                stored,
+            )
+            .expect("scan image")
+        }
+
+        fn store(&mut self, result: &ScanResult) {
+            self.stored.facts.modified_ms = result.modified as i64;
+            self.stored.facts.size = result.size as i64;
+            self.stored.thumbnail_path = Some(result.thumbnail.clone());
+        }
+
+        /// Replaces the file with an 8 x 8 blue picture last written at `modified`.
+        fn overwrite(&self, modified: SystemTime) {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255]))
+                .save(&self.source)
+                .expect("overwrite source");
+            set_modified(&self.source, modified);
+        }
+    }
+
+    impl Drop for ScannedImage {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn shows_blue(thumbnail: &str) -> bool {
+        let pixel = image::open(thumbnail)
+            .expect("open thumbnail")
+            .to_rgb8()
+            .get_pixel(10, 10)
+            .0;
+        pixel[2] > 200 && pixel[0] < 50
+    }
+
+    #[test]
+    fn overwritten_image_gets_a_new_thumbnail_and_keeps_the_old_file() {
+        // #627. The older time is a restored backup: the cached thumbnail is newer than the file
+        // then, so only the stored time shows the change.
+        for (name, modified) in [
+            (
+                "overwrite_newer",
+                SystemTime::now() + Duration::from_secs(60),
+            ),
+            (
+                "overwrite_older",
+                SystemTime::now() - Duration::from_secs(86_400),
+            ),
+        ] {
+            let mut image = ScannedImage::new(name);
+            let mut used = Vec::new();
+            // The second round starts from the replacement slot.
+            for round in 0..2_u64 {
+                let old_path = image.stored.thumbnail_path.clone().expect("old thumbnail");
+                let old_bytes = std::fs::read(&old_path).expect("old thumbnail bytes");
+                image.overwrite(modified + Duration::from_secs(round * 10));
+
+                let result = image.scan(Some(&image.stored));
+
+                assert_ne!(result.thumbnail, old_path, "{name} round {round}");
+                assert!(shows_blue(&result.thumbnail), "{name} round {round}");
+                assert_eq!(
+                    result.thumbnail_version,
+                    crate::thumb::CURRENT_THUMBNAIL_VERSION
+                );
+                assert_eq!(
+                    std::fs::read(&old_path).expect("row still points here"),
+                    old_bytes,
+                    "{name} round {round}"
+                );
+                used.push(old_path);
+                image.store(&result);
+            }
+            assert_eq!(
+                image.stored.thumbnail_path.as_ref(),
+                used.first(),
+                "old thumbnails must not pile up: the two slots alternate"
+            );
+        }
+    }
+
+    #[test]
+    fn unchanged_image_reuses_its_thumbnail() {
+        // The thumbnail is made within the file-time tolerance here, as in every Live Watch import,
+        // so it must be the row that vouches for it.
+        let image = ScannedImage::new("unchanged");
+        let old_path = image.stored.thumbnail_path.clone().expect("old thumbnail");
+        std::fs::write(&old_path, b"kept").expect("mark the thumbnail");
+
+        let result = image.scan(Some(&image.stored));
+
+        assert_eq!(result.thumbnail, old_path);
+        assert_eq!(std::fs::read(&old_path).expect("thumbnail"), b"kept");
+        assert_eq!(result.thumbnail_version, 0);
+    }
+
+    #[test]
+    fn queued_thumbnail_is_replaced_even_when_the_row_already_has_the_new_time() {
+        // A folder scan stores the overwritten file's time but makes no thumbnail.
+        let mut image = ScannedImage::new("queued");
+        image.overwrite(SystemTime::now() + Duration::from_secs(60));
+        let skipped = scan_image_internal(
+            image.source.to_string_lossy().to_string(),
+            None,
+            true,
+            true,
+            None,
+        )
+        .expect("folder scan");
+        image.stored.facts.modified_ms = skipped.modified as i64;
+        image.stored.facts.size = skipped.size as i64;
+        image.stored.is_thumbnail_outdated = true;
+
+        let result = image.scan(Some(&image.stored));
+
+        assert!(shows_blue(&result.thumbnail));
+    }
+
+    #[test]
+    fn image_without_a_row_only_reuses_a_thumbnail_newer_than_its_file() {
+        let image = ScannedImage::new("no_row");
+        let cached = image.stored.thumbnail_path.clone().expect("thumbnail");
+        set_modified(
+            Path::new(&cached),
+            SystemTime::now() + Duration::from_secs(3600),
+        );
+        assert_eq!(image.scan(None).thumbnail_version, 0);
+
+        image.overwrite(SystemTime::now() + Duration::from_secs(7200));
+        let result = image.scan(None);
+
+        assert!(shows_blue(&result.thumbnail));
+        assert_eq!(
+            result.thumbnail_version,
+            crate::thumb::CURRENT_THUMBNAIL_VERSION
+        );
+    }
+
+    // Not every file system records when a file was created; Windows always does.
+    #[cfg(windows)]
+    #[test]
+    fn image_without_a_row_copied_in_with_an_old_time_gets_a_new_thumbnail() {
+        // A copy keeps the original's modified time, so only the created time shows it is new here.
+        let image = ScannedImage::new("no_row_old_copy");
+        let cached = image.stored.thumbnail_path.clone().expect("thumbnail");
+        let hours_ago = |hours: u64| SystemTime::now() - Duration::from_secs(hours * 3600);
+        set_modified(Path::new(&cached), hours_ago(1));
+        image.overwrite(hours_ago(24));
+
+        assert!(shows_blue(&image.scan(None).thumbnail));
+    }
+
+    #[test]
+    fn failed_regeneration_leaves_the_current_thumbnail_untouched() {
+        // Half a file, as a generator writes it: the size is readable but the picture is not.
+        let image = ScannedImage::new("failed_regeneration");
+        let old_path = image.stored.thumbnail_path.clone().expect("old thumbnail");
+        let old_bytes = std::fs::read(&old_path).expect("old thumbnail bytes");
+        let mut noise = image::RgbImage::new(64, 64);
+        for (x, y, pixel) in noise.enumerate_pixels_mut() {
+            *pixel = image::Rgb([(x * 37 + y * 91) as u8, (x * y) as u8, (x ^ y) as u8]);
+        }
+        noise.save(&image.source).expect("new picture");
+        let bytes = std::fs::read(&image.source).expect("new bytes");
+        std::fs::write(&image.source, &bytes[..bytes.len() / 2]).expect("truncate");
+
+        let result = image.scan(Some(&image.stored));
+
+        assert!(result.thumbnail_error.is_some());
+        assert!(result.thumbnail.is_empty());
+        assert_eq!(
+            std::fs::read(&old_path).expect("current thumbnail"),
+            old_bytes
+        );
     }
 
     #[test]

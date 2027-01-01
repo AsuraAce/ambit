@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { AIImage } from '../../../types';
 import { SmartImage } from '../../library/components/SmartImage';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 
 interface ImageCanvasProps {
     image: AIImage;
@@ -132,7 +133,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
                     >
                         <SmartImage
                             src={image.url}
-                            fallbackSrc={image.thumbnailUrl}
+                            fallbackSrc={image.thumbnailUrl === image.url ? undefined : getThumbnailSrc(image)}
                             alt={image.metadata.positivePrompt}
                             draggable={false}
                             objectFit="contain"

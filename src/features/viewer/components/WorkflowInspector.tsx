@@ -21,6 +21,7 @@ import { scanImageWorkflow } from '../../../services/metadataParser';
 import { updateImageWorkflow, updateImageWorkflowHint } from '../../../services/db/imageRepo';
 import { commands, type ComfyParserDiagnosticsReport, type ComfyWorkflowGraphReport, type WorkflowCanvasReport } from '../../../bindings';
 import { readModelName } from '../../../utils/formatUtils';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
@@ -1025,7 +1026,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
         const video = isVideoAsset(image);
         const src = video ? image.thumbnailUrl : image.url;
         if (!src) return null;
-        return { src, fallbackSrc: video ? undefined : image.thumbnailUrl || undefined, width: image.width, height: image.height };
+        const fallbackSrc = video || image.thumbnailUrl === image.url ? undefined : getThumbnailSrc(image) || undefined;
+        return { src, fallbackSrc, width: image.width, height: image.height };
     }, [image]);
     const graphButtonRef = React.useRef<HTMLButtonElement>(null);
     const undrawableRef = React.useRef<HTMLParagraphElement>(null);

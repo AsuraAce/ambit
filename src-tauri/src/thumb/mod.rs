@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub mod optimizer;
 
@@ -20,6 +21,49 @@ pub struct ThumbnailResult {
     pub was_cached: bool,
     /// Time spent generating the thumbnail file. Cached hits report 0.
     pub processing_ms: u128,
+}
+
+/// How far two times of one file can differ without the file having changed: FAT stores whole
+/// two-second steps and some network drives round.
+const SOURCE_TIME_TOLERANCE: Duration = Duration::from_secs(2);
+
+/// A source file's time and size, as read from the disk or as stored in its row. 0 is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceFacts {
+    pub modified_ms: i64,
+    pub size: i64,
+    /// InvokeAI rows store InvokeAI's `created_at` as the time, not the file's own.
+    pub is_invokeai: bool,
+}
+
+/// Whether the source file was overwritten since its facts were stored, so that a thumbnail made
+/// then shows an old picture. Unknown facts never count as a change: a wrong "changed" would
+/// regenerate every thumbnail in the library.
+pub(crate) fn source_was_overwritten(stored: SourceFacts, current: SourceFacts) -> bool {
+    let are_known = |left: i64, right: i64| left > 0 && right > 0;
+    let size_changed = are_known(stored.size, current.size) && stored.size != current.size;
+    let time_changed = !stored.is_invokeai
+        && !current.is_invokeai
+        && are_known(stored.modified_ms, current.modified_ms)
+        && u128::from(stored.modified_ms.abs_diff(current.modified_ms))
+            > SOURCE_TIME_TOLERANCE.as_millis();
+    size_changed || time_changed
+}
+
+/// Whether a cached thumbnail no row vouches for was made after its source was last written.
+/// The created time covers a file copied here with an older modified time.
+fn cached_after_source(cached_path: &Path, source: &fs::Metadata) -> bool {
+    let Ok(cached_at) = fs::metadata(cached_path).and_then(|cached| cached.modified()) else {
+        return false;
+    };
+    [source.modified(), source.created()]
+        .into_iter()
+        .flatten()
+        .all(|written_at| {
+            cached_at
+                .duration_since(written_at)
+                .is_ok_and(|age| age >= SOURCE_TIME_TOLERANCE)
+        })
 }
 
 pub fn get_thumbnail_path(path: &str, thumbnail_dir: &str) -> PathBuf {
@@ -76,15 +120,16 @@ fn thumbnail_write_path(
         canonical_path.to_path_buf()
     }
 }
-pub fn generate_thumbnail(path: &str, thumbnail_dir: &str) -> Result<ThumbnailResult, String> {
-    generate_thumbnail_for_repair(path, thumbnail_dir, false, None)
-}
 
+/// Reuses the thumbnail in the slot the row points to (`current_thumbnail_path`), or without one a
+/// cached file made after `source` was last written. `force` always makes a new one, in the slot
+/// the row does not point to, so the current one stays usable if that fails.
 pub(crate) fn generate_thumbnail_for_repair(
     path: &str,
     thumbnail_dir: &str,
     force: bool,
     current_thumbnail_path: Option<&str>,
+    source: &fs::Metadata,
 ) -> Result<ThumbnailResult, String> {
     let canonical_thumb_path = get_thumbnail_path(path, thumbnail_dir);
     let current_managed_path =
@@ -107,11 +152,16 @@ pub(crate) fn generate_thumbnail_for_repair(
     let mut was_cached = false;
     let mut processing_ms = 0;
 
-    let cached_thumbnail_path = current_managed_path
-        .as_ref()
-        .filter(|path| path.exists())
-        .unwrap_or(&canonical_thumb_path);
-    let generated_thumbnail_path = if cached_thumbnail_path.exists() && !force {
+    let reusable_path = if force {
+        None
+    } else {
+        current_managed_path
+            .filter(|path| path.exists())
+            .or_else(|| {
+                cached_after_source(&canonical_thumb_path, source).then_some(canonical_thumb_path)
+            })
+    };
+    let generated_thumbnail_path = if let Some(cached_thumbnail_path) = reusable_path {
         // Thumbnail cached - dimensions not available without reading original file
         // Scanner will handle this case with a separate dimension read
         was_cached = true;
@@ -182,6 +232,58 @@ mod tests {
     use super::*;
     use image::{GenericImageView, ImageBuffer, Rgba};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn generate_thumbnail(path: &str, thumbnail_dir: &str) -> Result<ThumbnailResult, String> {
+        let source = fs::metadata(path).expect("source metadata");
+        generate_thumbnail_for_repair(path, thumbnail_dir, false, None, &source)
+    }
+
+    fn set_modified(path: impl AsRef<Path>, time: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(time))
+            .expect("set file time");
+    }
+
+    #[test]
+    fn only_known_facts_past_the_tolerance_count_as_an_overwrite() {
+        // Every caller shares this rule. A false "overwritten" re-encodes whole libraries; the
+        // file's own time and InvokeAI's created_at are different clocks.
+        let stored = SourceFacts {
+            modified_ms: 10_000,
+            size: 200,
+            is_invokeai: false,
+        };
+        let with = |modified_ms, size, is_invokeai| SourceFacts {
+            modified_ms,
+            size,
+            is_invokeai,
+        };
+        for (current, overwritten) in [
+            (with(10_000, 200, false), false),
+            (with(12_000, 200, false), false),
+            (with(8_000, 200, false), false),
+            (with(12_001, 200, false), true),
+            (with(7_999, 200, false), true),
+            (with(10_000, 201, false), true),
+            (with(0, 200, false), false),
+            (with(10_000, 0, false), false),
+            (with(99_000, 200, true), false),
+            (with(99_000, 201, true), true),
+        ] {
+            assert_eq!(
+                source_was_overwritten(stored, current),
+                overwritten,
+                "{current:?}"
+            );
+            assert_eq!(
+                source_was_overwritten(current, stored),
+                overwritten,
+                "swapped {current:?}"
+            );
+        }
+    }
 
     fn orientation_exif_payload(orientation: u16) -> Vec<u8> {
         let mut payload = Vec::new();
@@ -259,6 +361,11 @@ mod tests {
         )
         .expect("initial thumbnail");
         fs::write(&first.thumbnail_path, b"stale").expect("replace thumbnail with stale bytes");
+        set_modified(
+            &first.thumbnail_path,
+            SystemTime::now() + Duration::from_secs(3600),
+        );
+        let source = fs::metadata(&source_path).expect("source metadata");
 
         let cached = generate_thumbnail(
             source_path.to_str().expect("source path"),
@@ -276,6 +383,7 @@ mod tests {
             thumbnail_dir.to_str().expect("thumbnail path"),
             true,
             Some(&first.thumbnail_path),
+            &source,
         )
         .expect("forced thumbnail");
         assert!(!regenerated.was_cached);
@@ -295,6 +403,7 @@ mod tests {
             thumbnail_dir.to_str().expect("thumbnail path"),
             false,
             Some(&regenerated.thumbnail_path),
+            &source,
         )
         .expect("reuse active replacement slot");
         assert!(cached_replacement.was_cached);
@@ -308,6 +417,7 @@ mod tests {
             thumbnail_dir.to_str().expect("thumbnail path"),
             true,
             Some(&regenerated.thumbnail_path),
+            &source,
         )
         .expect("second forced thumbnail");
         assert_eq!(regenerated_again.thumbnail_path, first.thumbnail_path);
@@ -359,6 +469,7 @@ mod tests {
             thumbnail_dir.to_str().expect("thumbnail path"),
             true,
             Some(&existing.thumbnail_path),
+            &fs::metadata(&source_path).expect("source metadata"),
         )
         .expect_err("locked inactive slot must reject generation");
         assert!(

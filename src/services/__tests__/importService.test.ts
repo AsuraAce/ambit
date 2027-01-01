@@ -1768,6 +1768,43 @@ describe('processTargetedFiles', () => {
             warn.mockRestore();
         });
 
+        const existingRow = (path: string, timestamp: number) =>
+            new Map([[path, { timestamp, fileSize: 4_000_000, metadataJson: '{}', isFavorite: false, isPinned: false }]]);
+        const noThumbnail = { thumbnail: undefined, thumbnailSource: undefined, thumbnailVersion: 0, microThumbnail: undefined };
+
+        // #627: the scan can replace a thumbnail the healer had queued although the row already has
+        // the file's time and size. Without a write the row keeps pointing at the old picture.
+        it('saves a thumbnail the scan just made even when the stored time and size match', async () => {
+            mocks.getExistingMetadata.mockResolvedValueOnce(existingRow('C:/library/live.png', 9000));
+            mocks.scanImagesBulk.mockResolvedValueOnce([scannedWithThumbnail('C:/library/live.png')]);
+
+            const result = await processTargetedFiles(['C:/library/live.png'], { forceRescan: true });
+
+            expect(mocks.insertImagesBatch).toHaveBeenCalledTimes(1);
+            expect(result.needsThumbnailRepair).toBe(false);
+        });
+
+        // #627: nothing else starts the healer after a Live Watch import, so the old thumbnail
+        // would stay on screen until the next app start.
+        it('asks for the healer when an overwritten image got no new thumbnail', async () => {
+            mocks.getExistingMetadata.mockResolvedValueOnce(existingRow('C:/library/live.png', 1000));
+            mocks.scanImagesBulk.mockResolvedValueOnce([{ ...scannedWithThumbnail('C:/library/live.png'), ...noThumbnail }]);
+
+            const result = await processTargetedFiles(['C:/library/live.png'], { forceRescan: true });
+
+            expect(result.needsThumbnailRepair).toBe(true);
+        });
+
+        it('does not ask for the healer when the image is unchanged', async () => {
+            mocks.getExistingMetadata.mockResolvedValueOnce(existingRow('C:/library/live.png', 9000));
+            mocks.scanImagesBulk.mockResolvedValueOnce([{ ...scannedWithThumbnail('C:/library/live.png'), thumbnailVersion: 0 }]);
+
+            const result = await processTargetedFiles(['C:/library/live.png'], { forceRescan: true });
+
+            expect(mocks.insertImagesBatch).not.toHaveBeenCalled();
+            expect(result.needsThumbnailRepair).toBe(false);
+        });
+
         it('leaves a Live Watch burst over the cap to the healer, so a large drop imports as fast as before', async () => {
             const paths = Array.from({ length: LIVE_WATCH_IMPORT_THUMBNAIL_CAP + 1 }, (_, index) => `C:/library/burst-${index}.png`);
             mocks.getExistingMetadata.mockResolvedValueOnce(new Map());
