@@ -112,7 +112,9 @@ export const TooltipButton: React.FC<TooltipButtonProps> = ({
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
-                event.stopPropagation();
+                // Escape closes only the tooltip, unless the dialog it is in opts in to taking its own Escape step too.
+                const dialog = triggerRef.current?.closest('[role="dialog"]');
+                if (!dialog?.hasAttribute('data-escape-passes-tooltips')) event.stopPropagation();
                 setIsClickOpen(false);
                 setIsDismissed(true);
             }

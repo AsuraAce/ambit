@@ -217,6 +217,37 @@ describe('InfoTooltip', () => {
         }
     });
 
+    // A viewer lets Escape through its tooltips (#665); a dialog inside or beside it must not inherit that.
+    it('passes Escape on only when its nearest dialog opts in', () => {
+        const onWindowKeyDown = vi.fn();
+        window.addEventListener('keydown', onWindowKeyDown);
+
+        try {
+            render(
+                <div role="dialog" data-escape-passes-tooltips>
+                    <InfoTooltip label="In the viewer" content="Viewer help." />
+                    <div role="dialog">
+                        <InfoTooltip label="In a dialog" content="Dialog help." />
+                    </div>
+                </div>
+            );
+
+            const inDialog = screen.getByRole('button', { name: 'In a dialog' });
+            fireEvent.focus(inDialog);
+            fireEvent.keyDown(inDialog, { key: 'Escape' });
+            expect(screen.queryByRole('tooltip')).toBeNull();
+            expect(onWindowKeyDown).not.toHaveBeenCalled();
+
+            const inViewer = screen.getByRole('button', { name: 'In the viewer' });
+            fireEvent.focus(inViewer);
+            fireEvent.keyDown(inViewer, { key: 'Escape' });
+            expect(screen.queryByRole('tooltip')).toBeNull();
+            expect(onWindowKeyDown).toHaveBeenCalledOnce();
+        } finally {
+            window.removeEventListener('keydown', onWindowKeyDown);
+        }
+    });
+
     it('forwards button props while preserving a safe default type and tooltip association', () => {
         const onMouseEnter = vi.fn();
         render(

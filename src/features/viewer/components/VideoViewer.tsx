@@ -337,6 +337,7 @@ export const VideoViewer: React.FC<VideoViewerProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label={`Video viewer: ${video.filename}`}
+            data-escape-passes-tooltips
             tabIndex={-1}
             className="fixed inset-0 z-[100] flex bg-black text-white outline-none"
         >
