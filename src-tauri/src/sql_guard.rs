@@ -279,13 +279,14 @@ impl StatementGuard {
 
     /// Locks down an open connection. The limit, `query_only` and the
     /// authorizer also stop anything that is ever stepped on this connection.
-    pub(crate) fn from_connection(conn: Connection) -> Result<Self, String> {
+    pub(crate) fn from_connection(mut conn: Connection) -> Result<Self, String> {
         conn.busy_timeout(GUARD_BUSY_TIMEOUT)
             .map_err(|error| error.to_string())?;
         // Set before the authorizer, which makes later pragmas no-ops here.
         conn.pragma_update(None, "query_only", true)
             .map_err(|error| error.to_string())?;
-        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+            .map_err(|error| error.to_string())?;
         let denied = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&denied);
         conn.authorizer(Some(move |context: AuthContext<'_>| {
@@ -294,7 +295,8 @@ impl StatementGuard {
                 flag.store(true, Ordering::Relaxed);
             }
             decision
-        }));
+        }))
+        .map_err(|error| error.to_string())?;
         Ok(Self { conn, denied })
     }
 
@@ -319,6 +321,11 @@ impl StatementGuard {
     /// authorizer stay in force while the statement runs.
     pub(crate) fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    /// The same connection, for adding a stop handler. Never replace its authorizer.
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     /// The checks behind [`check`](Self::check); returns how many statements
@@ -648,7 +655,7 @@ mod tests {
 
     #[test]
     fn pragmas_compiled_on_the_guard_leave_its_own_settings_alone() {
-        let guard = guard();
+        let mut guard = guard();
         for sql in [
             "PRAGMA busy_timeout=60000",
             "PRAGMA query_only=0",
@@ -659,7 +666,8 @@ mod tests {
         // Read the settings back without the authorizer, which ignores pragmas.
         guard
             .conn
-            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
         let read = |name: &str| -> i64 {
             guard
                 .conn

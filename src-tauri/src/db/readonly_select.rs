@@ -81,9 +81,9 @@ fn select(path: &Path, sql: &str, params: &[SqlValue], epoch: u64) -> Result<Vec
 }
 
 fn run(path: &Path, sql: &str, params: &[SqlValue], epoch: u64) -> Result<Vec<SqlRow>, String> {
-    let guard = StatementGuard::open(path)?;
+    let mut guard = StatementGuard::open(path)?;
+    background_work::stop_when_epoch_changes(guard.connection_mut(), epoch).map_err(read_error)?;
     let conn = guard.connection();
-    background_work::stop_when_epoch_changes(conn, epoch);
     guard
         .check_single(sql)
         .map_err(|refusal| refusal.into_message())?;
@@ -101,11 +101,7 @@ fn run(path: &Path, sql: &str, params: &[SqlValue], epoch: u64) -> Result<Vec<Sq
             .raw_bind_parameter(index + 1, value)
             .map_err(read_error)?;
     }
-    let names: Vec<String> = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let names: Vec<String> = statement.column_names().map(str::to_string).collect();
     let mut rows = statement.raw_query();
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(read_error)? {

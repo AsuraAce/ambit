@@ -9,6 +9,7 @@
 //! `PRAGMA table_info`) over the InvokeAI database itself.
 
 use crate::fs_commands::resolve_invoke_db_path;
+use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value, ValueRef};
@@ -222,7 +223,7 @@ fn authorize(context: AuthContext<'_>) -> Authorization {
 
 fn open_read_only(db_path: &Path) -> Result<Connection, String> {
     let mode = choose_open_mode(db_path)?;
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         sqlite_file_uri(db_path, mode.uri_query()),
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
@@ -232,8 +233,10 @@ fn open_read_only(db_path: &Path) -> Result<Connection, String> {
     // Belt and braces over the read-only open; set before the authorizer denies PRAGMA.
     conn.pragma_update(None, "query_only", true)
         .map_err(|error| error.to_string())?;
-    conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
-    conn.authorizer(Some(authorize));
+    conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+        .map_err(|error| error.to_string())?;
+    conn.authorizer(Some(authorize))
+        .map_err(|error| error.to_string())?;
     Ok(conn)
 }
 
@@ -276,11 +279,7 @@ fn run_select(
         return Err("InvokeAI query must only read.".to_string());
     }
 
-    let columns: Vec<String> = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
     let mut query = statement
         .query(rusqlite::params_from_iter(params.iter().map(to_sql_value)))
         .map_err(|error| error.to_string())?;

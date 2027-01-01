@@ -121,7 +121,7 @@ async fn settings(conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>) -> [i64; 
     assert_eq!(journal, "wal");
     let mut values = [0; 5];
     for (slot, key) in KEYS.iter().enumerate() {
-        values[slot] = sqlx::query_scalar(&format!("PRAGMA {key}"))
+        values[slot] = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("PRAGMA {key}")))
             .fetch_one(&mut **conn)
             .await
             .unwrap();
@@ -131,7 +131,7 @@ async fn settings(conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>) -> [i64; 
 
 async fn apply(conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>, values: [i64; 5]) {
     for (key, value) in KEYS.iter().zip(values) {
-        sqlx::query(&format!("PRAGMA {key}={value}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA {key}={value}")))
             .execute(&mut **conn)
             .await
             .unwrap();
