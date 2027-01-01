@@ -7356,6 +7356,33 @@ describe('Library Integration (Provider Stack)', () => {
         expect(useSettingsStore.getState().settings.monitoredFolders[0].lastScanned).toBeUndefined();
     });
 
+    it.each([
+        { needsThumbnailRepair: true, runs: 1 },
+        { needsThumbnailRepair: false, runs: 0 },
+    ])(
+        'starts $runs healer runs after a live import with needsThumbnailRepair=$needsThumbnailRepair (#627)',
+        async ({ needsThumbnailRepair, runs }) => {
+            let libraryHook: ReturnType<typeof useLibraryContext> | undefined;
+            let syncHook: SyncHook | undefined;
+            renderSyncStack(
+                (h) => (libraryHook = h),
+                (h) => (syncHook = h)
+            );
+            await waitFor(() => expect(libraryHook?.isLoaded).toBe(true));
+            mocks.processTargetedFiles.mockResolvedValueOnce({
+                ...createTargetedResult({ handledPaths: ['C:/watch/overwritten.png'], imported: 1 }),
+                needsThumbnailRepair,
+            });
+            const signal = useLibraryStore.getState().thumbnailOptimizationRetrySignal;
+
+            await act(async () => {
+                await syncHook!.startTargetedLiveSync(['C:/watch/overwritten.png']);
+            });
+
+            expect(useLibraryStore.getState().thumbnailOptimizationRetrySignal).toBe(signal + runs);
+        }
+    );
+
     it('returns failed normalized paths when targeted import throws', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         let libraryHook: ReturnType<typeof useLibraryContext> | undefined;

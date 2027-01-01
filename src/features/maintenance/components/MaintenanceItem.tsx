@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { EyeOff, Eye, CheckSquare, Video } from 'lucide-react';
 import { AIImage, isVideoAsset } from '../../../types';
 import { isImageMasked } from '../../../utils/maskingUtils';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 
 interface MaintenanceItemProps {
@@ -54,7 +55,7 @@ export const MaintenanceItem: React.FC<MaintenanceItemProps> = ({
                         </div>
                     ) : (
                         <img
-                            src={img.thumbnailUrl}
+                            src={getThumbnailSrc(img)}
                             loading="lazy"
                             className={`w-full h-full object-cover transition-all ${imageClassName} ${isMasked ? 'blur-xl scale-110' : ''} ${isMissing ? 'opacity-50 grayscale' : ''}`}
                             alt=""

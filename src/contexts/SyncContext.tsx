@@ -3012,6 +3012,9 @@ export const SyncProvider: React.FC<{
                         });
                         importedCount += result.stats.imported;
                         if (result.failedPaths.length > 0) failureKind ??= result.failureKind;
+                        // Nothing else starts the healer after a live import, so an overwritten image
+                        // would show its old thumbnail until the next start (#627).
+                        if (result.needsThumbnailRepair) useLibraryStore.getState().requestThumbnailOptimizationRun();
 
                         if (result.stats.imported > 0) {
                             reportLiveImagesReceived(result.stats.imported, { source: 'generic' });

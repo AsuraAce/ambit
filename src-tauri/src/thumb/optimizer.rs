@@ -399,11 +399,31 @@ struct ThumbnailCandidate {
     id: String,
     path: String,
     timestamp: i64,
+    file_size: i64,
     thumbnail_path: Option<String>,
     invoke_images_root: Option<String>,
     source_root: Option<String>,
     source_root_available: Option<bool>,
     requires_reencode: bool,
+}
+
+impl ThumbnailCandidate {
+    fn row(&self) -> CandidateRow {
+        CandidateRow {
+            id: self.id.clone(),
+            timestamp: self.timestamp,
+            file_size: self.file_size,
+        }
+    }
+}
+
+/// The row a result belongs to, as it was when the candidate was read. A result for a row that
+/// was imported again in between shows the old file and must not be saved (#627).
+#[derive(Clone, Debug)]
+struct CandidateRow {
+    id: String,
+    timestamp: i64,
+    file_size: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -415,18 +435,18 @@ struct ThumbnailCursor {
 #[derive(Clone, Debug)]
 enum ThumbnailItemResult {
     Success {
-        id: String,
+        row: CandidateRow,
         thumbnail_path: String,
         micro_thumbnail: Option<String>,
         reused: bool,
         processing_ms: u128,
     },
     Failed {
-        id: String,
+        row: CandidateRow,
         error: String,
     },
     MissingSource {
-        id: String,
+        row: CandidateRow,
         source_root: Option<String>,
     },
     Skipped,
@@ -1306,43 +1326,54 @@ fn optimize_thumbnail_candidate(
         return ThumbnailItemResult::Skipped;
     }
 
-    match fs::metadata(&candidate.path) {
+    let source = match fs::metadata(&candidate.path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return ThumbnailItemResult::MissingSource {
-                id: candidate.id.clone(),
+                row: candidate.row(),
                 source_root: candidate.source_root.clone(),
             };
         }
         Err(error) => {
             return ThumbnailItemResult::Failed {
-                id: candidate.id.clone(),
+                row: candidate.row(),
                 error: format!("failed_to_inspect_source: {error}"),
             };
         }
         Ok(metadata) if !metadata.is_file() => {
             return ThumbnailItemResult::Failed {
-                id: candidate.id.clone(),
+                row: candidate.row(),
                 error: "source_is_not_a_regular_file".to_string(),
             };
         }
-        Ok(_) => {}
-    }
+        Ok(metadata) => metadata,
+    };
 
-    match super::generate_thumbnail_for_repair(
+    let generated = super::generate_thumbnail_for_repair(
         &candidate.path,
         thumbnail_dir,
         force || candidate.requires_reencode,
         candidate.thumbnail_path.as_deref(),
-    ) {
+        &source,
+    );
+    thumbnail_item_result(candidate, generated)
+}
+
+fn thumbnail_item_result(
+    candidate: &ThumbnailCandidate,
+    generated: Result<super::ThumbnailResult, String>,
+) -> ThumbnailItemResult {
+    match generated {
         Ok(thumbnail) => ThumbnailItemResult::Success {
-            id: candidate.id.clone(),
+            row: candidate.row(),
             thumbnail_path: thumbnail.thumbnail_path,
             micro_thumbnail: thumbnail.micro_thumbnail,
             reused: thumbnail.was_cached,
             processing_ms: thumbnail.processing_ms,
         },
+        // Nothing is saved for a skipped row, so it stays queued without a failure or a backoff.
+        Err(error) if error == super::SOURCE_CHANGED_ERROR => ThumbnailItemResult::Skipped,
         Err(error) => ThumbnailItemResult::Failed {
-            id: candidate.id.clone(),
+            row: candidate.row(),
             error,
         },
     }
@@ -1578,6 +1609,8 @@ fn persist_thumbnail_results(
     tx.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS thumbnail_optimizer_results (
              id TEXT PRIMARY KEY,
+             timestamp INTEGER NOT NULL,
+             file_size INTEGER NOT NULL,
              outcome TEXT NOT NULL,
              thumbnail_path TEXT,
              micro_thumbnail TEXT,
@@ -1601,20 +1634,23 @@ fn persist_thumbnail_results(
         let mut insert = tx
             .prepare_cached(
                 "INSERT OR REPLACE INTO thumbnail_optimizer_results (
-                     id, outcome, thumbnail_path, micro_thumbnail, error, reused, processing_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     id, timestamp, file_size,
+                     outcome, thumbnail_path, micro_thumbnail, error, reused, processing_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )
             .map_err(|e| e.to_string())?;
         for item in results {
             match item {
                 ThumbnailItemResult::Success {
-                    id,
+                    row,
                     thumbnail_path,
                     micro_thumbnail,
                     reused,
                     processing_ms,
                 } => insert.execute(params![
-                    id,
+                    row.id,
+                    row.timestamp,
+                    row.file_size,
                     "success",
                     thumbnail_path,
                     micro_thumbnail,
@@ -1622,8 +1658,10 @@ fn persist_thumbnail_results(
                     i64::from(*reused),
                     (*processing_ms).min(i64::MAX as u128) as i64,
                 ]),
-                ThumbnailItemResult::Failed { id, error } => insert.execute(params![
-                    id,
+                ThumbnailItemResult::Failed { row, error } => insert.execute(params![
+                    row.id,
+                    row.timestamp,
+                    row.file_size,
                     "failure",
                     Option::<String>::None,
                     Option::<String>::None,
@@ -1631,8 +1669,10 @@ fn persist_thumbnail_results(
                     0,
                     0,
                 ]),
-                ThumbnailItemResult::MissingSource { id, .. } => insert.execute(params![
-                    id,
+                ThumbnailItemResult::MissingSource { row, .. } => insert.execute(params![
+                    row.id,
+                    row.timestamp,
+                    row.file_size,
                     "missing",
                     Option::<String>::None,
                     Option::<String>::None,
@@ -1646,6 +1686,8 @@ fn persist_thumbnail_results(
         }
     }
 
+    // A row whose time or size changed was imported again while its thumbnail was made, so the
+    // result belongs to the old file. Dropping it leaves the row queued, without a failure.
     tx.execute(
         "DELETE FROM thumbnail_optimizer_results
          WHERE NOT EXISTS (
@@ -1653,6 +1695,8 @@ fn persist_thumbnail_results(
              FROM scoped_images scoped
              WHERE scoped.invoke_scope_hidden = 0
                AND scoped.id = thumbnail_optimizer_results.id
+               AND COALESCE(scoped.timestamp, 0) = thumbnail_optimizer_results.timestamp
+               AND COALESCE(scoped.file_size, 0) = thumbnail_optimizer_results.file_size
          )",
         [],
     )
@@ -1911,7 +1955,8 @@ fn fetch_thumbnail_candidates(
                           LOWER(RTRIM(REPLACE(i.invoke_source_id, '\\', '/'), '/'))
                     LIMIT 1
                 ) AS invoke_images_root,
-                i.thumbnail_repair_reason IN ('outdated', 'upgradeable') AS requires_reencode
+                i.thumbnail_repair_reason IN ('outdated', 'upgradeable') AS requires_reencode,
+                COALESCE(i.file_size, 0)
          FROM {candidate_source} i
          WHERE (
              COALESCE(i.thumbnail_failure_count, 0) = 0
@@ -1942,6 +1987,7 @@ fn fetch_thumbnail_candidates(
                     source_root: None,
                     source_root_available: None,
                     requires_reencode: row.get(5)?,
+                    file_size: row.get(6)?,
                 })
             },
         )
@@ -1959,6 +2005,7 @@ fn fetch_thumbnail_candidates(
                 source_root: None,
                 source_root_available: None,
                 requires_reencode: row.get(5)?,
+                file_size: row.get(6)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -2034,7 +2081,8 @@ fn load_thumbnail_candidates_for_ids(
                           LOWER(RTRIM(REPLACE(i.invoke_source_id, '\\', '/'), '/'))
                     LIMIT 1
                 ) AS invoke_images_root,
-                {requires_reencode_expression} AS requires_reencode
+                {requires_reencode_expression} AS requires_reencode,
+                COALESCE(i.file_size, 0)
          FROM {candidate_source} i
          JOIN thumbnail_repair_requested_ids requested ON requested.id = i.id
          WHERE EXISTS (
@@ -2057,6 +2105,7 @@ fn load_thumbnail_candidates_for_ids(
             source_root: None,
             source_root_available: None,
             requires_reencode: row.get(5)?,
+            file_size: row.get(6)?,
         })
     };
     let candidates = if respect_backoff {
@@ -2146,6 +2195,7 @@ mod tests {
                 is_intermediate_gen INTEGER NOT NULL DEFAULT 0,
                 is_corrupt INTEGER DEFAULT 0,
                 timestamp INTEGER NOT NULL,
+                file_size INTEGER,
                 invoke_source_id TEXT,
                 model_name TEXT,
                 tool TEXT,
@@ -2234,6 +2284,14 @@ mod tests {
             ],
         )
         .expect("insert image");
+    }
+
+    fn candidate_row(id: &str, timestamp: i64) -> CandidateRow {
+        CandidateRow {
+            id: id.to_string(),
+            timestamp,
+            file_size: 0,
+        }
     }
 
     fn temp_thumbnail_dir(name: &str) -> std::path::PathBuf {
@@ -2743,11 +2801,63 @@ mod tests {
     }
 
     #[test]
+    fn row_without_a_thumbnail_does_not_reuse_a_cached_file_older_than_its_image() {
+        // A row without a thumbnail has no record of what its cached file shows, so a file made
+        // before the image was last written can show a picture that is gone (#627).
+        use std::time::SystemTime;
+        let conn = setup_queue_db();
+        let temp_dir = temp_thumbnail_dir("stale-cache");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("thumbnail fixture directory");
+        let source_path = temp_dir.join("source.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([12, 34, 56, 255]))
+            .save(&source_path)
+            .expect("source image");
+        let cached_path = super::super::get_thumbnail_path(
+            source_path.to_str().expect("source path"),
+            temp_dir.to_str().expect("thumbnail directory"),
+        );
+        fs::write(&cached_path, b"cached").expect("cached thumbnail");
+        insert_image(&conn, "no-thumb", None, None, 0, 10);
+        conn.execute(
+            "UPDATE images SET path = ?1 WHERE id = 'no-thumb'",
+            [source_path.to_string_lossy().as_ref()],
+        )
+        .expect("source path");
+        let candidate = fetch_thumbnail_candidates(&conn, false, None, 1, 0)
+            .expect("missing candidate")
+            .pop()
+            .expect("candidate");
+
+        for (cached_at, expect_reused) in [
+            (SystemTime::now() + Duration::from_secs(3600), true),
+            (SystemTime::now() - Duration::from_secs(3600), false),
+        ] {
+            fs::File::options()
+                .write(true)
+                .open(&cached_path)
+                .and_then(|file| file.set_modified(cached_at))
+                .expect("set cached file time");
+            let outcome = optimize_thumbnail_candidate(
+                &candidate,
+                temp_dir.to_str().expect("thumbnail directory"),
+                false,
+                &AtomicBool::new(false),
+            );
+            match outcome {
+                ThumbnailItemResult::Success { reused, .. } => assert_eq!(reused, expect_reused),
+                other => panic!("expected a thumbnail, got {other:?}"),
+            }
+        }
+        fs::remove_dir_all(&temp_dir).expect("remove thumbnail fixture");
+    }
+
+    #[test]
     fn progress_payload_is_unknown_total_and_can_update_before_db_flush() {
         let started_at = Instant::now();
         let mut result = ThumbnailOptimizationResult::default();
         let item = ThumbnailItemResult::Success {
-            id: "early".to_string(),
+            row: candidate_row("early", 1),
             thumbnail_path: "C:/thumbs/early.webp".to_string(),
             micro_thumbnail: None,
             reused: false,
@@ -2968,7 +3078,7 @@ mod tests {
         let mut conn = setup_queue_db();
         insert_image(&conn, "pending", None, None, 0, 20);
         let mut pending = vec![ThumbnailItemResult::Success {
-            id: "pending".to_string(),
+            row: candidate_row("pending", 20),
             thumbnail_path: "C:/thumbs/pending.webp".to_string(),
             micro_thumbnail: Some("micro".to_string()),
             reused: true,
@@ -3182,7 +3292,7 @@ mod tests {
         persist_thumbnail_results(
             &mut conn,
             &[ThumbnailItemResult::Success {
-                id: "first".to_string(),
+                row: candidate_row("first", 30),
                 thumbnail_path: "C:/thumbs/first.webp".to_string(),
                 micro_thumbnail: None,
                 reused: false,
@@ -3343,7 +3453,7 @@ mod tests {
                 .map(|candidate| {
                     visited.push(candidate.id.clone());
                     ThumbnailItemResult::Success {
-                        id: candidate.id.clone(),
+                        row: candidate.row(),
                         thumbnail_path: format!("C:/thumbs/{}.webp", candidate.id),
                         micro_thumbnail: None,
                         reused: false,
@@ -3376,7 +3486,7 @@ mod tests {
         let stats = persist_thumbnail_results(
             &mut conn,
             &[ThumbnailItemResult::Success {
-                id: "fixed".to_string(),
+                row: candidate_row("fixed", 20),
                 thumbnail_path: "C:/thumbs/fixed.webp".to_string(),
                 micro_thumbnail: None,
                 reused: false,
@@ -3733,18 +3843,18 @@ mod tests {
             &mut conn,
             &[
                 ThumbnailItemResult::MissingSource {
-                    id: "gone-a".to_string(),
+                    row: candidate_row("gone-a", 20),
                     source_root: None,
                 },
                 ThumbnailItemResult::Success {
-                    id: "gone-b".to_string(),
+                    row: candidate_row("gone-b", 10),
                     thumbnail_path: "C:/thumbs/gone-b.webp".to_string(),
                     micro_thumbnail: Some("micro".to_string()),
                     reused: false,
                     processing_ms: 9,
                 },
                 ThumbnailItemResult::Failed {
-                    id: "broken-c".to_string(),
+                    row: candidate_row("broken-c", 5),
                     error: "decode failed".to_string(),
                 },
             ],
@@ -3856,7 +3966,7 @@ mod tests {
         let rollback_error = match persist_thumbnail_results(
             &mut conn,
             &[ThumbnailItemResult::Success {
-                id: "success".to_string(),
+                row: candidate_row("success", 3),
                 thumbnail_path: "C:/thumbs/rollback.webp".to_string(),
                 micro_thumbnail: None,
                 reused: false,
@@ -3908,18 +4018,18 @@ mod tests {
             &mut conn,
             &[
                 ThumbnailItemResult::Success {
-                    id: "success".to_string(),
+                    row: candidate_row("success", 3),
                     thumbnail_path: "C:/thumbs/success.webp".to_string(),
                     micro_thumbnail: None,
                     reused: false,
                     processing_ms: 2,
                 },
                 ThumbnailItemResult::MissingSource {
-                    id: "missing".to_string(),
+                    row: candidate_row("missing", 2),
                     source_root: None,
                 },
                 ThumbnailItemResult::Failed {
-                    id: "failure".to_string(),
+                    row: candidate_row("failure", 1),
                     error: "decode failed".to_string(),
                 },
                 ThumbnailItemResult::Skipped,
@@ -4065,7 +4175,7 @@ mod tests {
             persist_thumbnail_results(
                 conn,
                 &[ThumbnailItemResult::Success {
-                    id: "upgraded".to_string(),
+                    row: candidate_row("upgraded", 3),
                     thumbnail_path: thumbnail_path.to_string(),
                     micro_thumbnail: Some("micro".to_string()),
                     reused: false,
@@ -4210,7 +4320,7 @@ mod tests {
 
         let results = (0..IMAGE_COUNT)
             .map(|index| ThumbnailItemResult::MissingSource {
-                id: format!("missing-{index:04}"),
+                row: candidate_row(&format!("missing-{index:04}"), index as i64),
                 source_root: None,
             })
             .collect::<Vec<_>>();
@@ -4461,7 +4571,7 @@ mod tests {
             .iter()
             .take(100)
             .map(|candidate| ThumbnailItemResult::Success {
-                id: candidate.id.clone(),
+                row: candidate.row(),
                 thumbnail_path: format!("D:/codex-thumbnail-benchmark/{}.webp", candidate.id),
                 micro_thumbnail: None,
                 reused: false,
@@ -4520,6 +4630,7 @@ mod tests {
                     id: row.get(0)?,
                     path: row.get(1)?,
                     timestamp: row.get(2)?,
+                    file_size: 0,
                     thumbnail_path: None,
                     invoke_images_root: None,
                     source_root: None,
@@ -4597,6 +4708,7 @@ mod tests {
                 .to_string_lossy()
                 .to_string(),
             timestamp: 1,
+            file_size: 0,
             thumbnail_path: None,
             invoke_images_root: Some(invoke_root.to_string_lossy().to_string()),
             source_root: None,
@@ -4622,6 +4734,7 @@ mod tests {
                 id: "offline-a".to_string(),
                 path: "D:/Offline Library/a.png".to_string(),
                 timestamp: 2,
+                file_size: 0,
                 thumbnail_path: None,
                 invoke_images_root: None,
                 source_root: None,
@@ -4632,6 +4745,7 @@ mod tests {
                 id: "offline-b".to_string(),
                 path: "D:/Offline Library/nested/b.png".to_string(),
                 timestamp: 1,
+                file_size: 0,
                 thumbnail_path: None,
                 invoke_images_root: None,
                 source_root: None,
@@ -4676,6 +4790,7 @@ mod tests {
                 id: "stalled".to_string(),
                 path: "Z:/Stalled/a.png".to_string(),
                 timestamp: 2,
+                file_size: 0,
                 thumbnail_path: None,
                 invoke_images_root: None,
                 source_root: None,
@@ -4686,6 +4801,7 @@ mod tests {
                 id: "healthy".to_string(),
                 path: "D:/Healthy/b.png".to_string(),
                 timestamp: 1,
+                file_size: 0,
                 thumbnail_path: None,
                 invoke_images_root: None,
                 source_root: None,
@@ -4816,11 +4932,11 @@ mod tests {
         let root = "D:/Library".to_string();
         let mut results = vec![
             ThumbnailItemResult::MissingSource {
-                id: "missing-a".to_string(),
+                row: candidate_row("missing-a", 2),
                 source_root: Some(root.clone()),
             },
             ThumbnailItemResult::MissingSource {
-                id: "missing-b".to_string(),
+                row: candidate_row("missing-b", 1),
                 source_root: Some(root.clone()),
             },
         ];
@@ -4855,6 +4971,7 @@ mod tests {
                 .to_string_lossy()
                 .to_string(),
             timestamp: 1,
+            file_size: 0,
             thumbnail_path: None,
             invoke_images_root: None,
             source_root: None,
@@ -4870,6 +4987,108 @@ mod tests {
         );
 
         assert!(matches!(item, ThumbnailItemResult::MissingSource { .. }));
+    }
+
+    #[test]
+    fn result_for_a_file_overwritten_meanwhile_is_dropped_and_its_row_stays_queued() {
+        // A Live Watch import can store the new file while the healer still encodes the old one.
+        // Saving that result would mark the old picture as current for good (#627).
+        for change in ["timestamp = 11", "file_size = 201"] {
+            let mut conn = setup_queue_db();
+            for id in ["a", "b", "c", "kept"] {
+                insert_image(&conn, id, Some("C:/thumbs/old.webp"), Some("ambit"), 0, 10);
+            }
+            conn.execute("UPDATE images SET file_size = 200", [])
+                .expect("file size");
+            let rows = fetch_thumbnail_candidates(&conn, false, None, 10, 10_000)
+                .expect("fetch candidates")
+                .into_iter()
+                .map(|candidate| (candidate.id.clone(), candidate.row()))
+                .collect::<HashMap<_, _>>();
+            conn.execute(
+                &format!("UPDATE images SET {change} WHERE id != 'kept'"),
+                [],
+            )
+            .expect("import the overwritten files");
+
+            let success = |id: &str| ThumbnailItemResult::Success {
+                row: rows[id].clone(),
+                thumbnail_path: format!("C:/thumbs/{id}.webp"),
+                micro_thumbnail: None,
+                reused: false,
+                processing_ms: 1,
+            };
+            let stats = persist_thumbnail_results(
+                &mut conn,
+                &[
+                    success("a"),
+                    ThumbnailItemResult::Failed {
+                        row: rows["b"].clone(),
+                        error: "decode failed".to_string(),
+                    },
+                    ThumbnailItemResult::MissingSource {
+                        row: rows["c"].clone(),
+                        source_root: None,
+                    },
+                    success("kept"),
+                ],
+                9_999,
+            )
+            .expect("persist results");
+
+            assert_eq!(
+                stats
+                    .updates
+                    .iter()
+                    .map(|update| update.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["kept"],
+                "{change}"
+            );
+            // At the time of the attempt a backoff would still hold the failed row back.
+            let mut queued = fetch_thumbnail_candidates(&conn, false, None, 10, 10_000)
+                .expect("fetch again")
+                .into_iter()
+                .map(|candidate| (candidate.id, candidate.thumbnail_path))
+                .collect::<Vec<_>>();
+            queued.sort();
+            let old = Some("C:/thumbs/old.webp".to_string());
+            assert_eq!(
+                queued,
+                ["a", "b", "c"].map(|id| (id.to_string(), old.clone())),
+                "{change}"
+            );
+            let failures: i64 = conn
+                .query_row(
+                    "SELECT SUM(thumbnail_failure_count) FROM images",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("failure counts");
+            assert_eq!(failures, 0, "{change}");
+        }
+    }
+
+    #[test]
+    fn source_written_during_the_encode_is_not_recorded_as_a_broken_image() {
+        // A failure would put the image in backoff and report it as needing attention, although the
+        // next run can read it (#627). Any other error still counts.
+        let conn = setup_queue_db();
+        insert_image(&conn, "busy", None, None, 0, 10);
+        let candidate = fetch_thumbnail_candidates(&conn, false, None, 1, 10_000)
+            .expect("fetch candidate")
+            .pop()
+            .expect("candidate");
+        let result_for = |error: &str| thumbnail_item_result(&candidate, Err(error.to_string()));
+
+        assert!(matches!(
+            result_for(super::super::SOURCE_CHANGED_ERROR),
+            ThumbnailItemResult::Skipped
+        ));
+        assert!(matches!(
+            result_for("Failed to save thumbnail: disk full"),
+            ThumbnailItemResult::Failed { .. }
+        ));
     }
 
     #[test]
@@ -4891,14 +5110,14 @@ mod tests {
             &mut conn,
             &[
                 ThumbnailItemResult::Success {
-                    id: "success".to_string(),
+                    row: candidate_row("success", 20),
                     thumbnail_path: "C:/thumbs/success.webp".to_string(),
                     micro_thumbnail: Some("micro".to_string()),
                     reused: false,
                     processing_ms: 10,
                 },
                 ThumbnailItemResult::Failed {
-                    id: "failure".to_string(),
+                    row: candidate_row("failure", 10),
                     error: "decode failed".to_string(),
                 },
             ],

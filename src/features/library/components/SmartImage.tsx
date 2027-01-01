@@ -133,9 +133,8 @@ export const SmartImage: React.FC<SmartImageProps> = ({
     // Extract filename for display in error state
     const displayFilename = React.useMemo(() => {
         try {
-            const path = currentSrc.startsWith('http')
-                ? decodeURIComponent(currentSrc.split('/').pop() || '')
-                : currentSrc.split(/[\\/]/).pop();
+            const source = currentSrc.replace(/\?v=[\d.-]+$/, ''); // the token getThumbnailSrc adds
+            const path = source.startsWith('http') ? decodeURIComponent(source.split('/').pop() || '') : source.split(/[\\/]/).pop();
             return path || 'Unknown Image';
         } catch {
             return 'Unknown Image';
