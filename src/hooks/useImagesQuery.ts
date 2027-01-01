@@ -61,6 +61,8 @@ interface LoadFailure {
 
 interface LoadState {
     data: unknown;
+    dataUpdatedAt: number;
+    errorUpdatedAt: number;
     isPlaceholderData: boolean;
     isFetching: boolean;
     isError: boolean;
@@ -75,8 +77,9 @@ const nextLoadFailure = (previous: LoadFailure | null, queryKey: ImagesQueryKey,
         const showsSameImages = !hasOwnPages && canKeepPreviousResult(previous.queryKey, queryKey);
         kept = showsSameImages && previous.firstPage ? { ...previous, queryKey, more: false } : null;
     }
-    // Loaded pages keep their error until a load works, also while the next one runs.
-    if (hasOwnPages && !load.isError) return null;
+    // A change to the cached pages (patchQueryData) clears the error too, but sets no newer load time: only
+    // pages loaded after the failure answer it.
+    if (hasOwnPages && !load.isError && load.dataUpdatedAt >= load.errorUpdatedAt) return null;
     // A cancelled load is no error: it ends in the state from before it.
     if (load.isFetching || !load.isError) return kept;
 

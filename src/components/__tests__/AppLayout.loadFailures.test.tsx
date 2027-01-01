@@ -9,6 +9,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useInvokeOwnerScopeStore } from '../../stores/invokeOwnerScopeStore';
 import { endOwnerSwitchForTest, startOwnerSwitchForTest } from '../../test/ownerSwitch';
 import { createDefaultFilters } from '../../utils/filterState';
+import { removeImagesFromQueryCaches, updateImagesQueryCaches } from '../../utils/imageQueryCache';
 import { AppLayout } from '../AppLayout';
 
 // The real search context, images query, grid and timeline over a made-up database read.
@@ -271,7 +272,7 @@ describe('loading errors beside images already shown (#487)', () => {
             // Select all takes `images`, so it must be what is on screen.
             expect(search.images.map(({ id }) => id)).toEqual(['first0', 'first1', 'first2']);
             // The new search's count would describe images that are not on screen.
-            expect(mocks.header.current.displayedCount).toBeNull();
+            expect(mocks.header.current).toMatchObject({ displayedCount: null, isCountUnavailable: true });
 
             fireEvent.click(retry());
             await reads.started(3);
@@ -307,6 +308,86 @@ describe('loading errors beside images already shown (#487)', () => {
         await settle(250);
         scrollAll();
         await reads.started(5);
+    });
+
+    // Favorites, pins, edits, removals and new thumbnails change the loaded pages in the cache. That clears the
+    // query's own error, but nothing was loaded.
+    describe('a change to the loaded images after a failure', () => {
+        const setFavorite = (isFavorite: boolean) =>
+            act(async () =>
+                updateImagesQueryCaches(queryClient, (current) => (current.id === 'first0' ? { ...current, isFavorite } : current))
+            );
+        const remove = (ids: string[]) => act(async () => removeImagesFromQueryCaches(queryClient, ids));
+        const failMore = async () => {
+            const reads = await openWithImages(PAGE_SIZE);
+            await reads.fail(1);
+            await messageOf(MORE_FAILED);
+            return reads;
+        };
+        const expectNoLoad = async (reads: Awaited<ReturnType<typeof failMore>>, count: number) => {
+            await settle(250);
+            scrollAll();
+            await settle(600);
+            expect(reads.reads).toHaveLength(count);
+        };
+
+        it('keeps the line and loads no more images until Retry, also when the change is rolled back', async () => {
+            const reads = await failMore();
+            await setFavorite(true);
+            await waitFor(() => expect(search.images[0].isFavorite).toBe(true));
+            await setFavorite(false);
+            await waitFor(() => expect(search.images[0].isFavorite).toBe(false));
+
+            await expectNoLoad(reads, 2);
+            expect(screen.getByText(MORE_FAILED)).toBeTruthy();
+
+            fireEvent.click(retry());
+            await reads.end(2, page('second', 10));
+            await waitFor(() => expect(screen.queryByText(MORE_FAILED)).toBeNull());
+        });
+
+        it('keeps the bar, so an outdated view does not look current', async () => {
+            const reads = await openWithImages(3);
+            await refresh();
+            await reads.fail(1);
+            await messageOf(REFRESH_FAILED);
+
+            await setFavorite(true);
+            await waitFor(() => expect(search.images[0].isFavorite).toBe(true));
+            await settle();
+            expect(screen.getByText(REFRESH_FAILED)).toBeTruthy();
+
+            // A change during a retry that is then cancelled is no load either.
+            fireEvent.click(retry());
+            await reads.started(3);
+            await setFavorite(false);
+            await act(() => queryClient.cancelQueries({ queryKey: ['images'] }));
+            await settle();
+            expect(screen.getByText(REFRESH_FAILED)).toBeTruthy();
+
+            fireEvent.click(retry());
+            await reads.end(3, page('new', 4));
+            await waitFor(() => expect(screen.queryByText(REFRESH_FAILED)).toBeNull());
+        });
+
+        it('keeps the message when images are removed, with Retry in reach when none are left', async () => {
+            const reads = await failMore();
+            await remove(['first0']);
+            await waitFor(() => expect(search.images).toHaveLength(PAGE_SIZE - 1));
+            await expectNoLoad(reads, 2);
+            expect(screen.getByText(MORE_FAILED)).toBeTruthy();
+
+            // The library holds more images than were loaded, so an empty list here is not an empty result.
+            await remove(search.images.map(({ id }) => id));
+            await waitFor(() => expect(search.images).toHaveLength(0));
+            expect(screen.getByText(MORE_FAILED)).toBeTruthy();
+            expect(screen.queryByRole('heading', { name: 'No Matches Found' })).toBeNull();
+
+            fireEvent.click(retry());
+            await reads.end(2, page('second', 10));
+            await waitFor(() => expect(search.images).toHaveLength(10));
+            expect(screen.queryByText(MORE_FAILED)).toBeNull();
+        });
     });
 
     it('lets the running retry of the app finish before it reports an error', async () => {

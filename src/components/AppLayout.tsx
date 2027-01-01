@@ -511,6 +511,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     sortOption={sortOption}
                     setSortOption={setSortOption}
                     displayedCount={displayedCount}
+                    isCountUnavailable={staleImagesReason === 'search' || imageCountsFailed}
                     totalCount={scopeTotal}
                     scopeName={scopeName}
                     sourceKindCounts={sourceKindCounts ?? { all: 0, generated: 0, photograph: 0, other: 0 }}
@@ -714,6 +715,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                     </>
                                 ) : imagesFailed ? (
                                     <LibraryLoadError onRetry={retryImages} />
+                                ) : loadMoreFailed ? (
+                                    // Every loaded image was removed, and the next ones did not load: the view is not empty.
+                                    loadMoreNotice
                                 ) : globalTotal === 0 ? (
                                     <LibraryEmptyStateContainer onImport={onOpenImportModal} />
                                 ) : globalTotal === null && !imageCountsFailed ? null : ( // Until the library total arrives, an empty page cannot tell an empty library from no matches; if it cannot be read, no matches is the useful answer.
