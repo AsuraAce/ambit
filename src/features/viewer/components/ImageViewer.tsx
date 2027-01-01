@@ -8,7 +8,6 @@ import { ImageCanvas } from './ImageCanvas';
 import { MetadataSidebar } from './MetadataSidebar';
 import { usePalette } from '../../../hooks/usePalette';
 import { useImageAI } from '../../../hooks/useImageAI';
-import { useDelayedBusyPresentation } from '../../../hooks/useDelayedBusyPresentation';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useCollectionStore } from '../../../stores/collectionStore';
 import { getImageWithFullMetadata } from '../../../services/db/imageRepo';
@@ -21,6 +20,7 @@ import { getEffectiveMaskedKeywords, isImageMasked } from '../../../utils/maskin
 import { MaskedViewerGate } from './MaskedViewerGate';
 import { useViewerFocus } from '../hooks/useViewerFocus';
 import { useSidebarFocusHold } from '../hooks/useSidebarFocusHold';
+import { useSlowLoading } from '../hooks/useSlowLoading';
 import { useViewerKeyboard } from '../hooks/useViewerKeyboard';
 import { useMetadataDisclosureState } from '../hooks/useMetadataDisclosureState';
 import { getImageViewerTabs } from '../hooks/viewerTabAvailability';
@@ -64,9 +64,6 @@ import { AIResultModal } from './AIResultModal';
 import { ViewerToolbar } from './ViewerToolbar';
 import { VersionSelector } from './VersionSelector';
 import { isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../../../stores/invokeOwnerScopeStore';
-
-/** How long the sidebar keeps the previous image's details while the next ones load, before it shows loading. */
-const DETAILS_LOADING_REVEAL_DELAY_MS = 150;
 
 interface ViewerStatusHudProps {
     isFavorite: boolean;
@@ -311,13 +308,10 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     if (nextSettledDetails !== settledDetails) setSettledDetails(nextSettledDetails);
 
     const privacyEnabled = useSettingsStore((s) => s.privacyEnabled);
-    const isLoadingRevealed = useDelayedBusyPresentation(isReallyLoading, {
-        revealDelayMs: DETAILS_LOADING_REVEAL_DELAY_MS,
-        minimumVisibleMs: 0,
-    });
+    const isSlowLoading = useSlowLoading(isReallyLoading);
     const heldDetails =
         isReallyLoading &&
-        !isLoadingRevealed &&
+        !isSlowLoading &&
         nextSettledDetails &&
         !isImageMasked(nextSettledDetails, privacyEnabled, getEffectiveMaskedKeywords(settings))
             ? nextSettledDetails

@@ -8,6 +8,7 @@ import {
     type InvokeReferenceGroup,
 } from '../../../../services/db/invokeReferenceRepo';
 import { MetadataSectionHeader } from './MetadataSectionHeader';
+import { useSlowLoading } from '../../hooks/useSlowLoading';
 import { isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../../../../stores/invokeOwnerScopeStore';
 
 interface InvokeReferenceLinksProps {
@@ -94,6 +95,7 @@ export const InvokeReferenceLinks = ({ imageId, onOpenImage }: InvokeReferenceLi
         // The reference graph reads the owner-scoped views, which follow the target owner during a switch (#527).
         enabled: !ownerSwitchPending,
     });
+    const isSlowLoading = useSlowLoading(query.isLoading);
 
     const [handledImageId, setHandledImageId] = useState(imageId);
     if (imageId !== handledImageId) {
@@ -113,6 +115,7 @@ export const InvokeReferenceLinks = ({ imageId, onOpenImage }: InvokeReferenceLi
     };
 
     if (query.isLoading) {
+        if (!isSlowLoading) return null;
         return (
             <section
                 aria-label="InvokeAI references"

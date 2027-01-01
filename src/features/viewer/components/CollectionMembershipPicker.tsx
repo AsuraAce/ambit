@@ -7,6 +7,7 @@ import { PrivacyAwareThumbnail } from '../../../components/ui/PrivacyAwareThumbn
 import { CollectionThumbnailSkeleton } from '../../../components/ui/CollectionThumbnailSkeleton';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
 import { MetadataSectionHeader } from './metadata/MetadataSectionHeader';
+import { useSlowLoading } from '../hooks/useSlowLoading';
 
 interface CollectionMembershipPickerProps {
     assetId: string;
@@ -17,6 +18,8 @@ interface CollectionMembershipPickerProps {
 type MembershipLoadState = {
     assetId: string;
     status: 'loading' | 'ready' | 'error';
+    /** The user asked for this load, so it shows at once. */
+    isRetry?: boolean;
 };
 
 const membershipKeySeparator = '\u0000';
@@ -69,6 +72,8 @@ export const CollectionMembershipPicker: React.FC<CollectionMembershipPickerProp
 
     const memberships = React.useMemo(() => membershipsByAsset.get(assetId) ?? [], [membershipsByAsset, assetId]);
     const isLoading = loadState.assetId !== assetId || loadState.status === 'loading';
+    const isSlowLoading = useSlowLoading(isLoading);
+    const showsLoading = isSlowLoading || (isLoading && loadState.isRetry === true);
     const hasError = loadState.assetId === assetId && loadState.status === 'error';
     const isReady = loadState.assetId === assetId && loadState.status === 'ready';
     const manualCollections = React.useMemo(() => collections.filter((collection) => !collection.filters), [collections]);
@@ -293,7 +298,7 @@ export const CollectionMembershipPicker: React.FC<CollectionMembershipPickerProp
                 data-testid="collection-membership-list"
                 className="custom-scrollbar relative max-h-60 min-h-12 space-y-3 overflow-y-auto pr-1"
             >
-                {isLoading && (
+                {showsLoading && (
                     <div
                         role="status"
                         aria-label="Loading collection membership"
@@ -311,7 +316,7 @@ export const CollectionMembershipPicker: React.FC<CollectionMembershipPickerProp
                         <button
                             type="button"
                             onClick={() => {
-                                setLoadState({ assetId, status: 'loading' });
+                                setLoadState({ assetId, status: 'loading', isRetry: true });
                                 setRetryToken((token) => token + 1);
                             }}
                             className="text-xs font-medium text-sage-700 hover:underline dark:text-sage-300"
@@ -320,7 +325,7 @@ export const CollectionMembershipPicker: React.FC<CollectionMembershipPickerProp
                         </button>
                     </div>
                 )}
-                {!isLoading && !hasError && !hasVisibleCollections && (
+                {!showsLoading && !hasError && !hasVisibleCollections && (
                     <p className="px-3 py-4 text-center text-xs text-gray-500">
                         {manualCollections.length === 0 ? 'No collections available.' : 'No collections found.'}
                     </p>

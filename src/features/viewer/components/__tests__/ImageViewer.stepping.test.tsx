@@ -16,7 +16,22 @@ vi.mock('../../../../services/db/imageRepo', () => ({
             reads.byId.set(id, { resolve, reject });
         }),
 }));
-vi.mock('../../../../services/db/collectionRepo', () => ({ getCollectionsForImage: () => Promise.resolve([]) }));
+/** The reads the sidebar's own sections make after the details arrive. Each takes `ms`. */
+const sections = vi.hoisted(() => ({ ms: 0 }));
+const sectionRead = vi.hoisted(
+    () =>
+        <T,>(value: T) =>
+            new Promise<T>((resolve) => setTimeout(() => resolve(value), sections.ms))
+);
+vi.mock('../../../../services/db/collectionRepo', () => ({ getCollectionsForImage: () => sectionRead([]) }));
+vi.mock('../../../../services/db/invokeReferenceRepo', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../../services/db/invokeReferenceRepo')>()),
+    getInvokeReferenceGraph: (id: string) =>
+        sectionRead({
+            sourceImages: [{ imageId: 'source', invokeImageName: `${id}-source.png`, availability: 'available', roles: ['init_image'] }],
+            usedBy: [],
+        }),
+}));
 vi.mock('../ImageCanvas', () => ({
     ImageCanvas: ({ image, onNext }: { image: AIImage; onNext: () => void }) => (
         <button data-testid="canvas" onClick={onNext}>
@@ -59,7 +74,7 @@ const full = (id: string): AIImage => ({ ...row(id), metadata: { ...row(id).meta
 const shownVae = (): string | null => screen.queryByText(/-vae$/)?.textContent ?? null;
 const shownPrompt = (): string | null => screen.getByRole('textbox', { name: 'Positive prompt' }).textContent;
 const answer = (id: string, image: AIImage | null = full(id)) => act(async () => reads.byId.get(id)?.resolve(image));
-const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 
 const handlers = () => ({
     onClose: vi.fn(),
@@ -81,11 +96,17 @@ describe('ImageViewer details while stepping', () => {
     const initialSettings = useSettingsStore.getState();
 
     /** Opens image `a` with its full details and logs the VAE on screen after every commit. */
-    const openFirst = async (overrides: Partial<ViewerProps> = {}) => {
+    const openFirst = async (overrides: Partial<ViewerProps> = {}, onCommit?: () => void) => {
         const props: ViewerProps = { ...handlers(), image: row('a'), isOpen: true, ...overrides };
         const commits: (string | null)[] = [];
         const ui = (next: ViewerProps | null) => (
-            <React.Profiler id="viewer" onRender={() => commits.push(shownVae())}>
+            <React.Profiler
+                id="viewer"
+                onRender={() => {
+                    commits.push(shownVae());
+                    onCommit?.();
+                }}
+            >
                 <AnimatePresence>{next ? <ImageViewer key="image-viewer" {...next} /> : null}</AnimatePresence>
             </React.Profiler>
         );
@@ -138,6 +159,7 @@ describe('ImageViewer details while stepping', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         reads.byId.clear();
+        sections.ms = 20;
         useSettingsStore.setState({
             isLoaded: true,
             privacyEnabled: false,
@@ -162,6 +184,54 @@ describe('ImageViewer details while stepping', () => {
         }
 
         expect(commits).not.toContain(null);
+    });
+
+    // These sections read on their own after the details arrive, so the held details alone do not cover them.
+    describe.each([
+        ['references', () => undefined, () => screen.queryByText('Loading references...'), () => screen.queryByText('b-source.png')],
+        [
+            'collections',
+            () => showDetailsTab(),
+            () => screen.queryByRole('status', { name: 'Loading collection membership' }),
+            () => screen.queryByText('No collections available.'),
+        ],
+    ])('own loading state of the %s', (_, openTab, loadingState, content) => {
+        const stepTo = async (ms: number) => {
+            const seen: boolean[] = [];
+            const { step } = await openFirst(
+                {
+                    onOpenReferencedImage: vi.fn().mockResolvedValue(true),
+                    onSetCollectionMembership: vi.fn().mockResolvedValue(true),
+                },
+                () => seen.push(loadingState() !== null)
+            );
+            openTab();
+            await wait(100);
+            sections.ms = ms;
+            seen.length = 0;
+            step('b');
+            await answer('b');
+            return seen;
+        };
+
+        it('does not blink when the read is quick', async () => {
+            const seen = await stepTo(50);
+            await wait(100);
+
+            expect(content()).not.toBeNull();
+            expect(seen.length).toBeGreaterThan(0);
+            expect(seen).not.toContain(true);
+        });
+
+        it('still shows when the read is slow', async () => {
+            await stepTo(1000);
+            await wait(150);
+            expect(loadingState()).not.toBeNull();
+
+            await wait(900);
+            expect(loadingState()).toBeNull();
+            expect(content()).not.toBeNull();
+        });
     });
 
     it('shows the new image loading once its details take longer than a moment', async () => {
