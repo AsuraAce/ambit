@@ -885,6 +885,79 @@ describe('useAppActions', () => {
             expect(mockGetImagesByIds).toHaveBeenCalledExactlyOnceWith(['outside'], { light: true });
         });
 
+        // Masking hides private images, so a skipped image must never be reported as masked (#735).
+        describe('toggling the mask', () => {
+            it('masks the images outside the results too and counts them', async () => {
+                const { result, cached } = renderWithSelection('1', 'outside');
+
+                await act(async () => result.current.handleBulkMask());
+
+                expect(mockSetImageMasks).toHaveBeenCalledExactlyOnceWith([
+                    { id: '1', userMasked: true },
+                    { id: 'outside', userMasked: true },
+                ]);
+                expect(cached()?.userMasked).toBe(true);
+                expect(mockAddToast).toHaveBeenCalledExactlyOnceWith('2 items Mask Toggled', 'info');
+            });
+
+            it('toggles each image by the mask the database has for it', async () => {
+                mockGetImagesByIds.mockImplementation(async (ids: string[]) =>
+                    inDatabase(ids).map((image) => (image.id === 'outside' ? { ...image, userMasked: true } : image))
+                );
+                const { result } = renderWithSelection('1', 'outside');
+
+                await act(async () => result.current.handleBulkMask());
+
+                expect(mockSetImageMasks).toHaveBeenCalledExactlyOnceWith([
+                    { id: '1', userMasked: true },
+                    { id: 'outside', userMasked: false },
+                ]);
+            });
+
+            it('counts only the images that are still in the library', async () => {
+                const { result } = renderWithSelection('1', 'outside', 'gone');
+
+                await act(async () => result.current.handleBulkMask());
+
+                expect(mockSetImageMasks).toHaveBeenCalledExactlyOnceWith([
+                    { id: '1', userMasked: true },
+                    { id: 'outside', userMasked: true },
+                ]);
+                expect(mockAddToast).toHaveBeenCalledExactlyOnceWith('2 items Mask Toggled', 'info');
+            });
+
+            it('changes nothing and reports it when the images cannot be read', async () => {
+                const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+                mockGetImagesByIds.mockRejectedValue(new Error('database is locked'));
+                const { result, cached } = renderWithSelection('1', 'outside');
+
+                await act(async () => result.current.handleBulkMask());
+
+                expect(mockSetImageMasks).not.toHaveBeenCalled();
+                expect(onScreen()).toEqual(mockStoreImages);
+                expect(cached()).toBe(outside);
+                expect(mockAddToast).toHaveBeenCalledExactlyOnceWith('Failed to update content mask', 'error');
+                errorSpy.mockRestore();
+            });
+
+            it('puts the old mask back when the write fails', async () => {
+                const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+                mockSetImageMasks.mockRejectedValueOnce(new Error('database is locked'));
+                const { result, cached } = renderWithSelection('1', 'outside');
+
+                await act(async () => result.current.handleBulkMask());
+
+                expect(mockSetImageMasks).toHaveBeenCalledExactlyOnceWith([
+                    { id: '1', userMasked: true },
+                    { id: 'outside', userMasked: true },
+                ]);
+                expect(onScreen()).toEqual(mockStoreImages);
+                expect(cached()?.userMasked).toBeUndefined();
+                expect(mockAddToast).toHaveBeenCalledExactlyOnceWith('Failed to update content mask', 'error');
+                errorSpy.mockRestore();
+            });
+        });
+
         describe('while the selection is being read', () => {
             let finishRead: () => void;
             beforeEach(() => {
@@ -955,6 +1028,25 @@ describe('useAppActions', () => {
                 expect(cached()).toBe(outside);
                 expect(mockAddToast).toHaveBeenCalledExactlyOnceWith(OWNER_SWITCH_TOAST, 'info');
             });
+
+            it('masks nothing once an owner switch started', async () => {
+                const { result, cached } = renderWithSelection('outside');
+
+                let toggle: Promise<void> | undefined;
+                act(() => {
+                    toggle = result.current.handleBulkMask();
+                });
+                act(startOwnerSwitchForTest);
+                await act(async () => {
+                    finishRead();
+                    await toggle;
+                });
+                act(endOwnerSwitchForTest);
+
+                expect(mockSetImageMasks).not.toHaveBeenCalled();
+                expect(cached()).toBe(outside);
+                expect(mockAddToast).toHaveBeenCalledExactlyOnceWith(OWNER_SWITCH_TOAST, 'info');
+            });
         });
     });
 
@@ -993,11 +1085,13 @@ describe('useAppActions', () => {
         expect(mockSetImageMasks).not.toHaveBeenCalled();
     });
 
-    it('skips persistence when a toggled mask target is no longer in the image store', async () => {
+    it('reports an error when a toggled mask target is no longer in the library', async () => {
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const { result } = renderHook(() => useAppActions(props));
         await act(async () => result.current.handleBulkMask('missing'));
         expect(mockSetImageMasks).not.toHaveBeenCalled();
-        expect(mockAddToast).toHaveBeenCalledWith('1 item Mask Toggled', 'info');
+        expect(mockAddToast).toHaveBeenCalledExactlyOnceWith('Failed to update content mask', 'error');
+        errorSpy.mockRestore();
     });
 
     it('invalidates hidden privacy queries and pluralizes bulk mask feedback', async () => {
