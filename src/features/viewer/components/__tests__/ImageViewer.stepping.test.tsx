@@ -1,0 +1,269 @@
+import * as React from 'react';
+import { AnimatePresence } from 'framer-motion';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '../../../../test/testUtils';
+import { useSettingsStore } from '../../../../stores/settingsStore';
+import { GeneratorTool, type AIImage } from '../../../../types';
+import { ImageViewer } from '../ImageViewer';
+
+// The sidebar and its fields are real here: #525 is about what they show, and what they can change, between two images.
+const reads = vi.hoisted(() => ({ byId: new Map<string, { resolve: (image: unknown) => void; reject: (error: Error) => void }>() }));
+
+vi.mock('../../../../services/db/imageRepo', () => ({
+    getImageWithFullMetadata: (id: string) =>
+        new Promise((resolve, reject) => {
+            reads.byId.set(id, { resolve, reject });
+        }),
+}));
+vi.mock('../../../../services/db/collectionRepo', () => ({ getCollectionsForImage: () => Promise.resolve([]) }));
+vi.mock('../ImageCanvas', () => ({
+    ImageCanvas: ({ image, onNext }: { image: AIImage; onNext: () => void }) => (
+        <button data-testid="canvas" onClick={onNext}>
+            {image.id}
+        </button>
+    ),
+}));
+vi.mock('../../../../hooks/usePalette', () => ({ usePalette: () => ({ palette: [], isLoading: false }) }));
+vi.mock('../../../../hooks/useToast', () => ({ useToast: () => ({ addToast: vi.fn() }) }));
+
+/** The gallery row: what the viewer knows before the full record arrives. */
+const row = (id: string): AIImage => ({
+    id,
+    url: `asset://${id}.png`,
+    thumbnailUrl: `asset://${id}.webp`,
+    filename: `${id}.png`,
+    timestamp: 1,
+    width: 100,
+    height: 100,
+    isFavorite: false,
+    notes: `${id} notes`,
+    sourceKind: 'generated',
+    metadata: {
+        tool: GeneratorTool.UNKNOWN,
+        model: 'Model',
+        seed: 1,
+        steps: 20,
+        cfg: 7,
+        sampler: 'Euler',
+        positivePrompt: `${id} prompt`,
+        negativePrompt: `${id} negative`,
+    },
+});
+/** Only the full record holds the VAE, so a VAE row in the sidebar means full details are on screen. */
+const full = (id: string): AIImage => ({ ...row(id), metadata: { ...row(id).metadata, vae: `${id}-vae` } });
+
+const shownVae = (): string | null => screen.queryByText(/-vae$/)?.textContent ?? null;
+const shownPrompt = (): string | null => screen.getByRole('textbox', { name: 'Positive prompt' }).textContent;
+const answer = (id: string, image: AIImage | null = full(id)) => act(async () => reads.byId.get(id)?.resolve(image));
+const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
+
+const handlers = () => ({
+    onClose: vi.fn(),
+    onNext: vi.fn(),
+    onPrev: vi.fn(),
+    onSearch: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onUpdatePrompt: vi.fn(),
+    onUpdateNegativePrompt: vi.fn(),
+    onUpdateNotes: vi.fn(),
+    onRecoverMetadata: vi.fn(),
+});
+
+type ViewerProps = React.ComponentProps<typeof ImageViewer>;
+
+describe('ImageViewer details while stepping', () => {
+    const initialSettings = useSettingsStore.getState();
+
+    /** Opens image `a` with its full details and logs the VAE on screen after every commit. */
+    const openFirst = async (overrides: Partial<ViewerProps> = {}) => {
+        const props: ViewerProps = { ...handlers(), image: row('a'), isOpen: true, ...overrides };
+        const commits: (string | null)[] = [];
+        const ui = (next: ViewerProps | null) => (
+            <React.Profiler id="viewer" onRender={() => commits.push(shownVae())}>
+                <AnimatePresence>{next ? <ImageViewer key="image-viewer" {...next} /> : null}</AnimatePresence>
+            </React.Profiler>
+        );
+        const view = render(ui(props));
+        await answer('a');
+        expect(shownVae()).toBe('a-vae');
+        commits.length = 0;
+        const step = (id: string, next: Partial<ViewerProps> = {}) => view.rerender(ui({ ...props, image: row(id), ...next }));
+        return { props, commits, step, close: () => view.rerender(ui(null)) };
+    };
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        reads.byId.clear();
+        useSettingsStore.setState({
+            isLoaded: true,
+            privacyEnabled: false,
+            privacyMaskIndexStatus: 'ready',
+            settings: { ...initialSettings.settings, viewerPreferredTab: 'metadata', maskedKeywords: [] },
+        });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        useSettingsStore.setState(initialSettings, true);
+    });
+
+    it('never drops the full details while stepping through images that load quickly', async () => {
+        const { commits, step } = await openFirst();
+
+        for (const id of ['b', 'c', 'd']) {
+            step(id);
+            await wait(20);
+            await answer(id);
+            expect(shownVae()).toBe(`${id}-vae`);
+        }
+
+        expect(commits).not.toContain(null);
+    });
+
+    it('shows the new image loading once its details take longer than a moment', async () => {
+        const { step } = await openFirst();
+
+        step('b');
+        await wait(149);
+        expect(shownVae()).toBe('a-vae');
+        await wait(1);
+
+        expect(shownVae()).toBeNull();
+        expect(shownPrompt()).toBe('b prompt');
+        await answer('b');
+        expect(shownVae()).toBe('b-vae');
+    });
+
+    it('never shows a skipped image when the answers arrive out of order', async () => {
+        const { commits, step } = await openFirst();
+
+        step('b');
+        await wait(50);
+        step('c');
+        await answer('c');
+        await answer('b');
+        await wait(150);
+
+        expect(shownVae()).toBe('c-vae');
+        expect(commits).not.toContain('b-vae');
+    });
+
+    it('does not keep old details longer because the user keeps stepping', async () => {
+        const { step } = await openFirst();
+
+        step('b');
+        await wait(100);
+        step('c');
+        await wait(50);
+
+        expect(shownVae()).toBeNull();
+        expect(shownPrompt()).toBe('c prompt');
+    });
+
+    it.each([
+        ['fails', () => act(async () => reads.byId.get('b')?.reject(new Error('read failed')))],
+        ['finds no record', () => answer('b', null)],
+    ])('falls back to the gallery row when the read %s', async (_, settle) => {
+        const { step } = await openFirst();
+
+        step('b');
+        await settle();
+
+        expect(shownVae()).toBeNull();
+        expect(shownPrompt()).toBe('b prompt');
+        expect(screen.getByRole('tablist').closest('[inert]')).toBeNull();
+    });
+
+    it('takes no action while the details belong to the previous image', async () => {
+        const { props, step } = await openFirst();
+
+        step('b');
+        expect(screen.getByTestId('canvas').textContent).toBe('b');
+        expect(shownVae()).toBe('a-vae');
+        // `inert` is what stops clicks and typing in the app; jsdom does not apply it.
+        expect(screen.getByText('a-vae').closest('[inert]')).not.toBeNull();
+        // Recovery carries no image id, so the app would run it on the image that is open by now.
+        fireEvent.click(screen.getByLabelText('Recover Prompt with AI'));
+        expect(props.onRecoverMetadata).not.toHaveBeenCalled();
+
+        await answer('b');
+        expect(screen.getByText('b-vae').closest('[inert]')).toBeNull();
+        fireEvent.click(screen.getByLabelText('Recover Prompt with AI'));
+        expect(props.onRecoverMetadata).toHaveBeenCalledOnce();
+    });
+
+    it('saves text from an open editor to its own image and never moves it to the next one', async () => {
+        const { props, step } = await openFirst();
+        fireEvent.click(screen.getByRole('button', { name: 'Edit Positive prompt' }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Positive prompt' }), { target: { value: 'typed for a' } });
+
+        step('b');
+        await answer('b');
+
+        expect(vi.mocked(props.onUpdatePrompt!).mock.calls).toEqual([['a', 'typed for a']]);
+        expect(shownPrompt()).toBe('b prompt');
+    });
+
+    it('gives the focus back to the control that had it', async () => {
+        const { step } = await openFirst();
+        const control = screen.getByRole('button', { name: 'Copy generation data' });
+        act(() => control.focus());
+
+        step('b');
+        expect(document.activeElement).toBe(screen.getByRole('dialog'));
+        await answer('b');
+
+        expect(document.activeElement).toBe(control);
+    });
+
+    describe('privacy', () => {
+        it('shows no earlier details for a masked image, also after it is revealed', async () => {
+            const { commits, step } = await openFirst();
+
+            step('b', { isMasked: true });
+            expect(shownVae()).toBeNull();
+            fireEvent.click(screen.getByRole('button', { name: 'Reveal image' }));
+
+            expect(shownPrompt()).toBe('b prompt');
+            expect(commits).not.toContain('a-vae');
+        });
+
+        it('drops the details of a revealed masked image at once', async () => {
+            const { commits, step } = await openFirst({ isMasked: true, initiallyRevealed: true });
+
+            step('b', { isMasked: false, initiallyRevealed: false });
+
+            expect(shownPrompt()).toBe('b prompt');
+            expect(commits).not.toContain('a-vae');
+        });
+
+        it('drops the earlier details at once when a privacy change masks that image', async () => {
+            const { step } = await openFirst();
+            step('b');
+            expect(shownVae()).toBe('a-vae');
+
+            act(() =>
+                useSettingsStore.setState((state) => ({
+                    privacyEnabled: true,
+                    settings: { ...state.settings, maskedKeywords: ['a prompt'] },
+                }))
+            );
+
+            expect(shownVae()).toBeNull();
+            expect(shownPrompt()).toBe('b prompt');
+        });
+
+        // The closing viewer fades out, and an image opened during the fade gets the same viewer.
+        it('shows no earlier details when another image opens while the viewer closes', async () => {
+            const { commits, step, close } = await openFirst();
+
+            close();
+            expect(screen.getByRole('dialog')).toBeTruthy();
+            commits.length = 0;
+            step('b');
+
+            expect(shownPrompt()).toBe('b prompt');
+            expect(commits).not.toContain('a-vae');
+        });
+    });
+});

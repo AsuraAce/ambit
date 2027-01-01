@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
-import { motion } from 'framer-motion';
+import { useEffect, useLayoutEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { motion, useIsPresent } from 'framer-motion';
 import { Heart, Pin } from 'lucide-react';
 import { AIImage, GeneratorTool, type SourceKind } from '../../../types';
 import { useZoomPan } from '../../../hooks/useZoomPan';
@@ -8,6 +8,7 @@ import { ImageCanvas } from './ImageCanvas';
 import { MetadataSidebar } from './MetadataSidebar';
 import { usePalette } from '../../../hooks/usePalette';
 import { useImageAI } from '../../../hooks/useImageAI';
+import { useDelayedBusyPresentation } from '../../../hooks/useDelayedBusyPresentation';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useCollectionStore } from '../../../stores/collectionStore';
 import { getImageWithFullMetadata } from '../../../services/db/imageRepo';
@@ -16,6 +17,7 @@ import type { PromptHighlightSpec } from '../utils/searchHighlights';
 import { isOsOpenUnavailable, openFileInDefaultApp } from '../../../services/osOpen';
 import { copyImageToClipboard } from '../../../services/imageClipboard';
 import { getEffectiveAiModel, getEffectiveAiThinkingMode, getEffectiveSystemPrompts } from '../../../utils/settingsUtils';
+import { getEffectiveMaskedKeywords, isImageMasked } from '../../../utils/maskingUtils';
 import { MaskedViewerGate } from './MaskedViewerGate';
 import { useViewerFocus } from '../hooks/useViewerFocus';
 import { useViewerKeyboard } from '../hooks/useViewerKeyboard';
@@ -61,6 +63,9 @@ import { AIResultModal } from './AIResultModal';
 import { ViewerToolbar } from './ViewerToolbar';
 import { VersionSelector } from './VersionSelector';
 import { isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../../../stores/invokeOwnerScopeStore';
+
+/** How long the sidebar keeps the previous image's details while the next ones load, before it shows loading. */
+const DETAILS_LOADING_REVEAL_DELAY_MS = 150;
 
 interface ViewerStatusHudProps {
     isFavorite: boolean;
@@ -163,6 +168,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     const [fullImage, setFullImage] = useState<AIImage | null>(null);
     // A revert that settles after the user moved on must not read the next image again: that resets its zoom.
     const [lastRevert, setLastRevert] = useState({ imageId: '', count: 0 });
+    /** The details the sidebar showed last, kept for the next step. Null when they must not outlive their image. */
+    const [settledDetails, setSettledDetails] = useState<AIImage | null>(null);
     const shownReverts = lastRevert.imageId === image.id ? lastRevert.count : 0;
     // On mount the metadata state starts where the reset below would put it.
     const [isLoadingFull, setIsLoadingFull] = useState(() => !mediaExposureBlocked && !ownerSwitchPending);
@@ -194,6 +201,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         handledMetadataRequest.ownerSwitchPending !== ownerSwitchPending
     ) {
         setHandledMetadataRequest({ imageId: image.id, activeVersionId, mediaExposureBlocked, ownerSwitchPending });
+        // Only a plain step keeps the previous details on screen, not a privacy or owner change.
+        if (
+            handledMetadataRequest.mediaExposureBlocked !== mediaExposureBlocked ||
+            handledMetadataRequest.ownerSwitchPending !== ownerSwitchPending
+        ) {
+            setSettledDetails(null);
+        }
         if (mediaExposureBlocked) {
             setFullImage(null);
             setSettledMetadataId(null);
@@ -288,9 +302,32 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     // Derive loading state synchronously to avoid flash
     const isReallyLoading = isLoadingFull || settledMetadataId !== (activeVersionId || image.id);
 
+    // --- Sidebar details between two images ---
+    // Until the next details arrive, the sidebar keeps the previous ones, so a step does not flicker (#525). It is
+    // inert meanwhile. A viewer that closes keeps nothing: an image opened during its fade-out gets the same viewer.
+    const isClosing = !useIsPresent() || !isOpen;
+    const nextSettledDetails = isClosing ? null : isReallyLoading ? settledDetails : isMasked ? null : displayImage;
+    if (nextSettledDetails !== settledDetails) setSettledDetails(nextSettledDetails);
+
+    const privacyEnabled = useSettingsStore((s) => s.privacyEnabled);
+    const isLoadingRevealed = useDelayedBusyPresentation(isReallyLoading, {
+        revealDelayMs: DETAILS_LOADING_REVEAL_DELAY_MS,
+        minimumVisibleMs: 0,
+    });
+    const heldDetails =
+        isReallyLoading &&
+        !isLoadingRevealed &&
+        nextSettledDetails &&
+        !isImageMasked(nextSettledDetails, privacyEnabled, getEffectiveMaskedKeywords(settings))
+            ? nextSettledDetails
+            : null;
+    const isHoldingDetails = heldDetails !== null;
+    /** The image the sidebar is about. Everything in the sidebar reads and edits this one, never `displayImage`. */
+    const sidebarImage = heldDetails ?? displayImage;
+
     // --- Hooks ---
     const { scale, position, isDragging, resetZoom, zoomIn, zoomOut, handlers } = useZoomPan();
-    const { palette, isLoading: isPaletteLoading } = usePalette(mediaExposureBlocked ? null : displayImage.url);
+    const { palette, isLoading: isPaletteLoading } = usePalette(mediaExposureBlocked ? null : sidebarImage.url);
     const { addToast } = useToast();
     const ai = useImageAI({
         aiModel: getEffectiveAiModel(settings),
@@ -301,7 +338,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     });
 
     // --- UI State ---
-    const availableViewerTabs = useMemo(() => getImageViewerTabs(displayImage).map((tab) => tab.id), [displayImage]);
+    const availableViewerTabs = useMemo(() => getImageViewerTabs(sidebarImage).map((tab) => tab.id), [sidebarImage]);
     const { activeTab, onExplicitTabChange } = useViewerPreferredTab(availableViewerTabs);
     const [isTheaterMode, setIsTheaterMode] = useState(false);
     const [showControls, setShowControls] = useState(true);
@@ -309,36 +346,36 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const statusHudTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // --- Buffers (Notes/Prompt editing local to displayImage) ---
-    const [notes, setNotes] = useState(displayImage.notes || '');
-    const [promptValue, setPromptValue] = useState(displayImage.metadata.positivePrompt || '');
-    const [negativePromptValue, setNegativePromptValue] = useState(displayImage.metadata.negativePrompt || '');
+    // --- Buffers (Notes/Prompt editing local to sidebarImage) ---
+    const [notes, setNotes] = useState(sidebarImage.notes || '');
+    const [promptValue, setPromptValue] = useState(sidebarImage.metadata.positivePrompt || '');
+    const [negativePromptValue, setNegativePromptValue] = useState(sidebarImage.metadata.negativePrompt || '');
 
-    // Sync the buffers during render when the display image changes (version switch or nav)
+    // Sync the buffers during render when the sidebar image changes (version switch or nav)
     const [handledBuffers, setHandledBuffers] = useState({
-        id: displayImage.id,
-        notes: displayImage.notes,
-        positivePrompt: displayImage.metadata.positivePrompt,
-        negativePrompt: displayImage.metadata.negativePrompt,
+        id: sidebarImage.id,
+        notes: sidebarImage.notes,
+        positivePrompt: sidebarImage.metadata.positivePrompt,
+        negativePrompt: sidebarImage.metadata.negativePrompt,
     });
-    const isOtherImage = handledBuffers.id !== displayImage.id;
+    const isOtherImage = handledBuffers.id !== sidebarImage.id;
     if (
         isOtherImage ||
-        handledBuffers.notes !== displayImage.notes ||
-        handledBuffers.positivePrompt !== displayImage.metadata.positivePrompt ||
-        handledBuffers.negativePrompt !== displayImage.metadata.negativePrompt
+        handledBuffers.notes !== sidebarImage.notes ||
+        handledBuffers.positivePrompt !== sidebarImage.metadata.positivePrompt ||
+        handledBuffers.negativePrompt !== sidebarImage.metadata.negativePrompt
     ) {
         setHandledBuffers({
-            id: displayImage.id,
-            notes: displayImage.notes,
-            positivePrompt: displayImage.metadata.positivePrompt,
-            negativePrompt: displayImage.metadata.negativePrompt,
+            id: sidebarImage.id,
+            notes: sidebarImage.notes,
+            positivePrompt: sidebarImage.metadata.positivePrompt,
+            negativePrompt: sidebarImage.metadata.negativePrompt,
         });
         // Text typed since the last saved value stays: a failed save is put back late (#498).
         const follow = (draft: string, was = '', now = '') => (isOtherImage || draft === was ? now : draft);
-        setNotes(follow(notes, handledBuffers.notes, displayImage.notes));
-        setPromptValue(follow(promptValue, handledBuffers.positivePrompt, displayImage.metadata.positivePrompt));
-        setNegativePromptValue(follow(negativePromptValue, handledBuffers.negativePrompt, displayImage.metadata.negativePrompt));
+        setNotes(follow(notes, handledBuffers.notes, sidebarImage.notes));
+        setPromptValue(follow(promptValue, handledBuffers.positivePrompt, sidebarImage.metadata.positivePrompt));
+        setNegativePromptValue(follow(negativePromptValue, handledBuffers.negativePrompt, sidebarImage.metadata.negativePrompt));
     }
 
     // Reset zoom and the AI result when the display image changes
@@ -420,6 +457,21 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         view: itemExposureBlocked ? 'gate' : 'media',
         isShortcutBlocked,
     });
+
+    // The inert sidebar cannot keep the focus. The viewer holds it until the control can have it back.
+    const sidebarRef = useRef<HTMLDivElement>(null);
+    const focusedControlRef = useRef<HTMLElement | null>(null);
+    useLayoutEffect(() => {
+        const focused = document.activeElement;
+        if (isHoldingDetails) {
+            if (!(focused instanceof HTMLElement) || !sidebarRef.current?.contains(focused)) return;
+            focusedControlRef.current = focused;
+            viewerRef.current?.focus({ preventScroll: true });
+            return;
+        }
+        if (focused === viewerRef.current) focusedControlRef.current?.focus({ preventScroll: true });
+        focusedControlRef.current = null;
+    }, [isHoldingDetails, viewerRef]);
 
     const handleViewerKeyDown = useCallback(
         (e: KeyboardEvent) => {
@@ -616,12 +668,13 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
             {/* Right Area: Sidebar */}
             <div
+                ref={sidebarRef}
                 aria-hidden={!isSidebarVisible}
-                inert={isSidebarVisible ? undefined : true}
+                inert={isSidebarVisible && !isHoldingDetails ? undefined : true}
                 className={`h-full z-30 transition-all duration-500 ease-spring overflow-hidden ${isSidebarVisible ? 'w-[420px] opacity-100 translate-x-0' : 'w-0 opacity-0 translate-x-20'}`}
             >
                 <MetadataSidebar
-                    image={displayImage} // Pass active version
+                    image={sidebarImage} // Pass active version
                     activeTab={activeTab}
                     setActiveTab={onExplicitTabChange}
                     collections={collections}
@@ -643,15 +696,16 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                     onSetCollectionMembership={onSetCollectionMembership}
                     onSearch={onSearch}
                     onClose={onClose}
-                    onRecoverMetadata={onRecoverMetadata}
+                    // Recovery names no image: the app runs it on the open one, which held details do not belong to.
+                    onRecoverMetadata={onRecoverMetadata && (() => !isHoldingDetails && onRecoverMetadata())}
                     onRevertMetadata={handleRevertMetadata}
-                    onAIAnalysis={() => ai.analyzePrompt(displayImage.metadata.positivePrompt, onOpenSettings)}
-                    onGenerateVariations={() => ai.generateVariations(displayImage.metadata.positivePrompt, onOpenSettings)}
+                    onAIAnalysis={() => ai.analyzePrompt(sidebarImage.metadata.positivePrompt, onOpenSettings)}
+                    onGenerateVariations={() => ai.generateVariations(sidebarImage.metadata.positivePrompt, onOpenSettings)}
                     isAnalyzing={ai.isAnalyzing}
                     onOpenAIResult={ai.result ? ai.openModal : undefined}
                     palette={palette}
                     isPaletteLoading={isPaletteLoading}
-                    isLoading={isReallyLoading}
+                    isLoading={isReallyLoading && !isHoldingDetails}
                     detailsNotice={
                         ownerSwitchPending && fullImage?.id !== (activeVersionId || image.id)
                             ? 'Full details return after the switch.'
