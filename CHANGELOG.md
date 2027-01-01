@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.1](https://github.com/AsuraAce/ambit/compare/v0.20.0...v0.20.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update SQLite for a security advisory ([#776](https://github.com/AsuraAce/ambit/issues/776)) ([5c0f46c](https://github.com/AsuraAce/ambit/commit/5c0f46cad42e686787bf7d7241275ebd01cc3291))
+
 ## [0.20.0](https://github.com/AsuraAce/ambit/compare/v0.19.0...v0.20.0) (2027-01-01)
 
 
