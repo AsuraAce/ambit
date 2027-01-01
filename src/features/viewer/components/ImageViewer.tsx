@@ -583,6 +583,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label={`Image viewer: ${displayImage.filename}`}
+            data-escape-passes-tooltips
             tabIndex={-1}
             initial={false}
             animate={{ opacity: 1 }}
