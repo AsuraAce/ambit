@@ -112,7 +112,7 @@ Use **Actions > updater-signing-preflight > Run workflow** before publishing. Th
 2. Wait for all four required checks.
 3. Squash merge so the PR's Conventional Commit title becomes the commit on `main`.
 4. Confirm `release-please` opens or refreshes its release PR and that the PR receives the required checks automatically.
-5. Review the generated version and changelog.
+5. Review the generated version and changelog. On the release PR's branch, add a `### Highlights` section in plain words above the generated list in `CHANGELOG.md`, with one `* ` line for each change users will notice. Until it is there, `frontend-checks` fails on the release PR. Add it last: another merge that appears in the changelog (such as `feat`, `fix` or `perf`) makes Release Please rebuild the branch without it.
 6. Merge the release PR only when a release should be published.
 7. Confirm the generated `vX.Y.Z` tag starts `release.yml`.
 
