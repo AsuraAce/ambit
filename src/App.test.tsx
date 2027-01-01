@@ -2444,8 +2444,15 @@ describe('App orchestration', () => {
         expect(captured.viewer?.image).toBe(listed);
         expect(findLoadedImage('one')).toBe(listed);
 
-        act(() => requireProbe(captured.viewer, 'ImageViewer').onClose());
+        // Privacy preparation closes the viewer; opened from the gallery afterwards, the image shows its row again.
+        mocks.privacyExposureBlocked = true;
+        view.rerender(<App />);
         expect(findLoadedImage('one')).toBeUndefined();
+        mocks.privacyExposureBlocked = false;
+        view.rerender(<App />);
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        expect(captured.viewer?.image).toBe(row);
+        expect(findLoadedImage('one')).toBe(row);
     });
 
     describe('when images leave the library while the viewer is open', () => {
