@@ -3,7 +3,7 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { useCollectionOperations } from '../useCollectionOperations';
 import { AIImage, Collection, FilterState, SmartCollection } from '../../types';
 import { createDefaultFilters } from '../../utils/filterState';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { renderHook as renderHookWithWrapper } from '@testing-library/react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { endOwnerSwitchForTest, OWNER_SWITCH_TOAST, startOwnerSwitchForTest } from '../../test/ownerSwitch';
@@ -836,6 +836,49 @@ describe('useCollectionOperations', () => {
             expect(mockAddToast).toHaveBeenCalledWith('Failed to move images', 'error');
             expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['libraryStats'] });
             invalidateSpy.mockRestore();
+        });
+    });
+
+    // The first load of a view goes on when a reload is asked for, and its read can be older than the removal (#730).
+    describe('while a view of the collection loads for the first time', () => {
+        const target: Collection = { id: 'col2', name: 'Collection 2', createdAt: 200, source: 'ambit', count: 0, imageIds: [] };
+
+        /** Opens a view whose first read ends when the test says so; the later reads no longer hold img1. */
+        const openView = (queryClient: QueryClient, collectionId: string | null) => {
+            const firstRead = deferred<string[]>();
+            const read = vi.fn().mockReturnValueOnce(firstRead.promise).mockResolvedValue(['img2']);
+            const shown: (string[] | undefined)[] = [];
+            const observer = new QueryObserver<string[]>(queryClient, {
+                queryKey: ['images', createDefaultFilters({ collectionId })],
+                queryFn: read,
+            });
+            const close = observer.subscribe(({ data }) => shown.push(data));
+            return { read, shown, close, endFirstRead: () => firstRead.resolve(['img1', 'img2']) };
+        };
+
+        it.each<[string, (ops: Ops) => Promise<boolean>]>([
+            ['removed', (ops) => ops.removeImagesFromCollection(['img1'], 'col1')],
+            ['moved to another collection', (ops) => ops.moveImagesBetweenCollections(['img1'], 'col1', 'col2')],
+        ])('never shows an image that was %s', async (_name, change) => {
+            const queryClient = new QueryClient();
+            const view = openView(queryClient, 'col1');
+            const { result } = renderHookWithWrapper(
+                () => useCollectionOperations({ ...props, collections: [...mockCollections, target] }),
+                { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> }
+            );
+
+            let changing: Promise<boolean> = Promise.resolve(false);
+            await act(async () => {
+                changing = change(result.current);
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                view.endFirstRead();
+                await changing;
+            });
+
+            await vi.waitFor(() => expect(view.shown.at(-1)).toEqual(['img2']));
+            expect(view.shown.flat()).not.toContain('img1');
+            expect(view.read).toHaveBeenCalledTimes(2);
+            view.close();
         });
     });
 

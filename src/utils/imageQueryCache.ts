@@ -155,6 +155,17 @@ export const loadAndKeepOutdated = async <Data>(queryClient: QueryClient, query:
 };
 
 /**
+ * Stops the loads of a collection's views that have nothing loaded yet; call it before asking for a reload.
+ * Such a first load goes on when a reload is asked for, and shows images that left the collection after its
+ * read started (#730). In a view that has loaded before, asking for a reload cancels the running load.
+ */
+export const cancelFirstLoads = (queryClient: QueryClient, collectionId: string): Promise<void> =>
+    queryClient.cancelQueries({
+        queryKey: ['images'],
+        predicate: ({ queryKey, state }) => state.data === undefined && showsCollection(queryKey, collectionId),
+    });
+
+/**
  * Marks the views whose list depends on pins as outdated: collections, which show pinned images first, and
  * the pinned-only filter. `shownQueryKey` is the view that already shows the change, if there is one.
  */
