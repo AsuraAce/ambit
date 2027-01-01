@@ -47,6 +47,8 @@ interface ViewControlsProps {
     thumbnailSize: number;
     setThumbnailSize: (size: number) => void;
     displayedCount: number | null;
+    /** No matching count is coming, so a null `displayedCount` does not mean that it loads. */
+    isCountUnavailable?: boolean;
     totalCount: number | null;
     scopeName: string;
     ownerPresentationKey?: string;
@@ -109,6 +111,7 @@ export const ViewControls: React.FC<ViewControlsProps> = ({
     thumbnailSize,
     setThumbnailSize,
     displayedCount,
+    isCountUnavailable = false,
     totalCount,
     scopeName,
     isFiltering,
@@ -339,7 +342,7 @@ export const ViewControls: React.FC<ViewControlsProps> = ({
                     </span>
                 ) : countPresentation.displayedCount !== countPresentation.totalCount ? (
                     <span
-                        aria-label={`${countPresentation.displayedCount?.toLocaleString() ?? 'Counting'} matches in ${countPresentation.scopeName}; ${countPresentation.totalCount === null ? 'collection total not available' : `${countPresentation.totalCount.toLocaleString()} total`}`}
+                        aria-label={`${countPresentation.displayedCount === null && isCountUnavailable ? 'Matching count not available' : `${countPresentation.displayedCount?.toLocaleString() ?? 'Counting'} matches`} in ${countPresentation.scopeName}; ${countPresentation.totalCount === null ? 'collection total not available' : `${countPresentation.totalCount.toLocaleString()} total`}`}
                     >
                         <span title={countPresentation.displayedCount?.toLocaleString()} className="text-sage-600 dark:text-sage-400">
                             {countPresentation.displayedCount === null ? '—' : formatCountCompact(countPresentation.displayedCount)}

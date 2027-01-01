@@ -25,6 +25,8 @@ interface TimelineViewProps {
     hasMoreImages?: boolean;
     isLoadingMore?: boolean;
     onLoadMore?: () => void | Promise<void>;
+    /** Shown after the last image. */
+    endNotice?: React.ReactNode;
     maskedKeywords: string[];
 }
 
@@ -43,6 +45,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     hasMoreImages = false,
     isLoadingMore = false,
     onLoadMore,
+    endNotice,
     maskedKeywords,
 }) => {
     const privacyEnabled = useSettingsStore((s) => s.privacyEnabled);
@@ -225,6 +228,9 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                         </div>
                     )}
                 </div>
+
+                {/* A press here is no click on the background, which would clear the selection. */}
+                <div onMouseDown={(e) => e.stopPropagation()}>{endNotice}</div>
 
                 {dragBox && (
                     <div

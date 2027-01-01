@@ -56,7 +56,8 @@ export const withPinnedFirst = <Page extends ImagesPage>(pages: Page[]): Page[] 
     return hasSameImageOrder(images, ordered) ? pages : repartitionImages(ordered, pages);
 };
 
-const queryKeysMatch = (left: QueryKey, right: QueryKey): boolean => left === right || JSON.stringify(left) === JSON.stringify(right);
+export const queryKeysMatch = (left: QueryKey, right: QueryKey): boolean =>
+    left === right || JSON.stringify(left) === JSON.stringify(right);
 
 const updateImagesQueryData = (
     data: ImagesQueryData,

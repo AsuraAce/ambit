@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '../../test/testUtils';
+import { act, fireEvent, render, screen, within } from '../../test/testUtils';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { AppLayout } from '../AppLayout';
 import { useLibraryStore } from '../../stores/libraryStore';
@@ -592,7 +592,8 @@ describe('AppLayout', () => {
         render(<AppLayout {...defaultProps} />);
 
         expect(await screen.findByRole('heading', { name: 'Building your library…' })).toBeTruthy();
-        expect(screen.getByRole('status').textContent).toContain('Importing images from folder...');
+        const gridArea = within(screen.getByTestId('error-boundary'));
+        expect(gridArea.getByRole('status').textContent).toContain('Importing images from folder...');
         expect(screen.queryByRole('button', { name: 'Import Images' })).toBeNull();
     });
 
@@ -617,7 +618,8 @@ describe('AppLayout', () => {
 
         render(<AppLayout {...defaultProps} />);
 
-        expect((await screen.findByRole('status')).textContent).toContain('Your first images will appear here as they are imported.');
+        const gridArea = within(screen.getByTestId('error-boundary'));
+        expect((await gridArea.findByRole('status')).textContent).toContain('Your first images will appear here as they are imported.');
         act(() => useLibraryStore.setState({ isImporting: false }));
         expect(await screen.findByRole('button', { name: 'Import Images' })).toBeTruthy();
     });

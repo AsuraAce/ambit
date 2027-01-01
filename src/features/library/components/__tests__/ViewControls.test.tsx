@@ -97,6 +97,13 @@ describe('ViewControls', () => {
         expect(screen.getByText('—')).toBeTruthy();
         expect(screen.getByText('120')).toBeTruthy();
         expect(screen.queryByText('0')).toBeNull();
+        expect(screen.getByLabelText('Counting matches in Big collection; 120 total')).toBeTruthy();
+    });
+    it('says that the matching count is not available, never counting, when no count is coming', () => {
+        // After a failed search nothing is being counted, so "Counting" would leave the listener waiting (#487).
+        setup({ displayedCount: null, totalCount: 120, scopeName: 'Library', isCountUnavailable: true });
+        expect(screen.getByLabelText('Matching count not available in Library; 120 total').textContent).toContain('—');
+        expect(screen.queryByLabelText(/Counting/)).toBeNull();
     });
     beforeEach(() => {
         vi.clearAllMocks();

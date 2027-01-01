@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery, type InfiniteData, type Query, type QueryClient, type QueryPersister } from '@tanstack/react-query';
 import { measureStartupPhase } from '../utils/startupDiagnostics';
 import { AIImage, FilterState, SortOption, AppSettings, Collection, PaginationCursor } from '../types';
@@ -10,7 +10,7 @@ import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
 import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
-import { getImageCountsQueryKey, loadAndKeepOutdated, withPinnedFirst } from '../utils/imageQueryCache';
+import { getImageCountsQueryKey, loadAndKeepOutdated, queryKeysMatch, withPinnedFirst } from '../utils/imageQueryCache';
 import { changesDuring } from '../utils/loadedImages';
 import type { ListChange } from '../utils/runningReads';
 
@@ -51,6 +51,53 @@ const isSameView = (previousKey: readonly unknown[] | undefined, currentKey: Ima
 
 const canKeepPreviousResult = (previousKey: readonly unknown[] | undefined, currentKey: ImagesQueryKey): boolean =>
     isSameView(previousKey, currentKey) && hasMatchingPrivacyScope(previousKey, currentKey, IMAGES_KEY_PRIVACY_AT);
+
+interface LoadFailure {
+    queryKey: ImagesQueryKey;
+    /** A reload of this search's own pages failed, or the first load of a new search, filter or sort order did. */
+    firstPage: 'refresh' | 'search' | null;
+    more: boolean;
+}
+
+interface LoadState {
+    data: unknown;
+    dataUpdatedAt: number;
+    errorUpdatedAt: number;
+    isPlaceholderData: boolean;
+    isFetching: boolean;
+    isError: boolean;
+    isFetchNextPageError: boolean;
+}
+
+const nextLoadFailure = (previous: LoadFailure | null, queryKey: ImagesQueryKey, load: LoadState): LoadFailure | null => {
+    const hasOwnPages = load.data !== undefined && !load.isPlaceholderData;
+    let kept = previous;
+    if (previous && !queryKeysMatch(previous.queryKey, queryKey)) {
+        // While a changed search loads, the images on screen are still the ones the message is about.
+        const showsSameImages = !hasOwnPages && canKeepPreviousResult(previous.queryKey, queryKey);
+        kept = showsSameImages && previous.firstPage ? { ...previous, queryKey, more: false } : null;
+    }
+    // A change to the cached pages (patchQueryData) clears the error too, but sets no newer load time: only
+    // pages loaded after the failure answer it.
+    if (hasOwnPages && !load.isError && load.dataUpdatedAt >= load.errorUpdatedAt) return null;
+    // A cancelled load is no error: it ends in the state from before it.
+    if (load.isFetching || !load.isError) return kept;
+
+    const firstPage = load.isFetchNextPageError ? (kept?.firstPage ?? null) : hasOwnPages ? 'refresh' : 'search';
+    const more = load.isFetchNextPageError || (kept?.more ?? false);
+    return kept?.firstPage === firstPage && kept.more === more ? kept : { queryKey, firstPage, more };
+};
+
+/**
+ * What failed to load in this view (#487), from the query's last failure until a load works. The query itself
+ * forgets a failed first load, and which load failed, as soon as the next one starts.
+ */
+const useLoadFailure = (queryKey: ImagesQueryKey, load: LoadState): LoadFailure | null => {
+    const [failure, setFailure] = useState<LoadFailure | null>(null);
+    const current = nextLoadFailure(failure, queryKey, load);
+    if (current !== failure) setFailure(current);
+    return current;
+};
 
 interface ImagesPage {
     images: AIImage[];
@@ -295,9 +342,12 @@ export const useImagesQuery = ({
         enabled: settingsLoaded,
     });
 
+    const loadFailure = useLoadFailure(imagesQueryKey, query);
+
     return {
         ...query,
         queryKey: imagesQueryKey,
+        loadFailure,
         counts: countsQuery.data,
         /** The counts shown are the previous search's, kept while this one's count loads. */
         countsArePlaceholder: countsQuery.isPlaceholderData,

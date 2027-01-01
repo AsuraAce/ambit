@@ -39,6 +39,7 @@ import type { useModalManager } from '../hooks/useModalManager';
 import { PrivacyProtectionGate } from './ui/PrivacyProtectionGate';
 import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import LibraryLoadError from '../features/library/components/LibraryLoadError';
+import { LibraryLoadNotice } from '../features/library/components/LibraryLoadNotice';
 import { isOwnerSwitchPending, useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { OwnerSwitchPill } from './ui/OwnerSwitchPill';
 
@@ -50,6 +51,10 @@ const MaintenanceView = React.lazy(() =>
 );
 const LibraryEmptyState = React.lazy(() => import('../features/library/components/LibraryEmptyState'));
 const FILTER_PANEL_LAYOUT_TRANSITION_MS = 540;
+const STALE_IMAGES_MESSAGES = {
+    refresh: 'This view could not refresh and may be out of date.',
+    search: 'Images could not load. The images shown are from before your last change.',
+};
 
 const ViewLoadingFallback = () => (
     <div className="h-full w-full flex items-center justify-center">
@@ -276,6 +281,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         imageCountsFailed,
         imagesFailed,
         retryImages,
+        staleImagesReason,
+        loadMoreFailed,
+        retryLoadMore,
+        isFetchingImages,
         sourceKindCounts,
         scopeCounts,
         scopeAvailability,
@@ -291,6 +300,15 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
     } = useSearch();
     const isSearchPending = isFiltering || isSearchDraftPending;
     const shouldShowSearchSkeleton = isSearchPending && images.length === 0;
+    const showsGallery = (viewMode === 'grid' || viewMode === 'timeline') && !privacyExposureBlocked;
+    const loadMoreNotice = (
+        <LibraryLoadNotice
+            placement="end"
+            message={loadMoreFailed ? 'More images could not load.' : null}
+            isRetrying={isFetchingImages}
+            onRetry={retryLoadMore}
+        />
+    );
     // const images = useSearchStore(s => s.images); // Images available in context
     // const totalImages = useSearchStore(s => s.totalImages);
     // const isFiltering = useSearchStore(s => s.isFiltering);
@@ -493,6 +511,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     sortOption={sortOption}
                     setSortOption={setSortOption}
                     displayedCount={displayedCount}
+                    isCountUnavailable={staleImagesReason === 'search' || imageCountsFailed}
                     totalCount={scopeTotal}
                     scopeName={scopeName}
                     sourceKindCounts={sourceKindCounts ?? { all: 0, generated: 0, photograph: 0, other: 0 }}
@@ -511,6 +530,14 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                     }}
                     clearAllFilters={clearAllFilters}
                     browseOnly={ownerSwitchPending}
+                />
+
+                {/* Outside the scroll container, so the grid keeps its scroll position and measurements. */}
+                <LibraryLoadNotice
+                    placement="above"
+                    message={showsGallery && staleImagesReason ? STALE_IMAGES_MESSAGES[staleImagesReason] : null}
+                    isRetrying={isFetchingImages && !isLoadingMore}
+                    onRetry={retryImages}
                 />
 
                 <div className="flex-1 flex overflow-hidden min-h-0 relative">
@@ -619,8 +646,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                                 onRangeSelection={handleRangeSelection}
                                                 onBackgroundClick={clearSelection}
                                                 hasMoreImages={hasMoreImages}
-                                                isLoadingMore={isLoadingMore}
+                                                isLoadingMore={isLoadingMore && !loadMoreFailed}
                                                 onLoadMore={loadMoreImages}
+                                                endNotice={loadMoreNotice}
                                             />
                                         ) : (
                                             <>
@@ -673,7 +701,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                                     transitionKey={galleryTransitionKey}
                                                     suspendResizeLayout={isFilterPanelLayoutTransitioning}
                                                 />
-                                                {isLoadingMore && (
+                                                {loadMoreNotice}
+                                                {isLoadingMore && !loadMoreFailed && (
                                                     <div className="w-full py-8 flex justify-center items-center">
                                                         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-sage-500"></div>
                                                     </div>
@@ -686,6 +715,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
                                     </>
                                 ) : imagesFailed ? (
                                     <LibraryLoadError onRetry={retryImages} />
+                                ) : loadMoreFailed ? (
+                                    // Every loaded image was removed, and the next ones did not load: the view is not empty.
+                                    loadMoreNotice
                                 ) : globalTotal === 0 ? (
                                     <LibraryEmptyStateContainer onImport={onOpenImportModal} />
                                 ) : globalTotal === null && !imageCountsFailed ? null : ( // Until the library total arrives, an empty page cannot tell an empty library from no matches; if it cannot be read, no matches is the useful answer.
