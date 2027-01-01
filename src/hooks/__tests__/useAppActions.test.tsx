@@ -1047,6 +1047,87 @@ describe('useAppActions', () => {
                 expect(cached()).toBe(outside);
                 expect(mockAddToast).toHaveBeenCalledExactlyOnceWith(OWNER_SWITCH_TOAST, 'info');
             });
+
+            // Masking was the last action, so the slower toggle must not show the picture again.
+            it.each([
+                ['a loaded image', '1', 'outside'],
+                ['an image outside the results', 'outside', '1'],
+            ])('keeps a mask set on %s after the toggle began', async (_name, masked, other) => {
+                const { result } = renderWithSelection('1', 'outside');
+
+                let toggle: Promise<void> | undefined;
+                act(() => {
+                    toggle = result.current.handleBulkMask();
+                });
+                await act(async () => result.current.handleBulkMask(masked, true));
+                mockSetImageMasks.mockClear();
+                mockAddToast.mockClear();
+                await act(async () => {
+                    finishRead();
+                    await toggle;
+                });
+
+                expect(mockSetImageMasks).toHaveBeenCalledExactlyOnceWith([{ id: other, userMasked: true }]);
+                expect(mockAddToast).toHaveBeenCalledExactlyOnceWith('1 item Mask Toggled', 'info');
+            });
+
+            it('writes nothing when every image got a mask after the toggle began', async () => {
+                const { result } = renderWithSelection('1', 'outside');
+
+                let toggle: Promise<void> | undefined;
+                act(() => {
+                    toggle = result.current.handleBulkMask();
+                });
+                await act(async () => result.current.handleBulkMask(undefined, true));
+                mockSetImageMasks.mockClear();
+                mockAddToast.mockClear();
+                await act(async () => {
+                    finishRead();
+                    await toggle;
+                });
+
+                expect(mockSetImageMasks).not.toHaveBeenCalled();
+                expect(mockAddToast).not.toHaveBeenCalled();
+            });
+        });
+
+        // No view holds the image, so the toggle can learn the new mask only from the database.
+        it.each([
+            ['saved', true, false],
+            ['not saved', false, true],
+        ])('toggles from the mask in the database when an earlier mask is %s late', async (_name, saved, toggled) => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            let stored: boolean | undefined;
+            let finishWrite = () => {};
+            mockSetImageMasks.mockImplementationOnce(
+                () =>
+                    new Promise<void>((resolve, reject) => {
+                        finishWrite = () => {
+                            if (!saved) return reject(new Error('database is locked'));
+                            stored = true;
+                            resolve();
+                        };
+                    })
+            );
+            mockGetImagesByIds.mockImplementation(async (ids: string[]) =>
+                inDatabase(ids).map((image) => ({ ...image, userMasked: stored }))
+            );
+            const { result } = renderWithSelection('outside');
+
+            let mask: Promise<void> | undefined;
+            let toggle: Promise<void> | undefined;
+            await act(async () => {
+                mask = result.current.handleBulkMask(undefined, true);
+                toggle = result.current.handleBulkMask();
+            });
+            await act(async () => {
+                finishWrite();
+                await Promise.all([mask, toggle]);
+            });
+
+            expect(mockSetImageMasks).toHaveBeenCalledTimes(2);
+            expect(mockSetImageMasks).toHaveBeenLastCalledWith([{ id: 'outside', userMasked: toggled }]);
+            errorSpy.mockRestore();
         });
     });
 
@@ -1083,6 +1164,18 @@ describe('useAppActions', () => {
         const none = renderHook(() => useAppActions({ ...props, selectedIds: new Set(), lastSelectedId: null }));
         await act(async () => none.result.current.handleBulkMask());
         expect(mockSetImageMasks).not.toHaveBeenCalled();
+    });
+
+    // Opening an image in the viewer sets lastSelectedId, and it stays set after a search. Without a
+    // selection, the mask key must not show a masked image that the user neither selected nor sees.
+    it('leaves the last opened image alone when no open view holds it', async () => {
+        mockGetImagesByIds.mockResolvedValue([{ ...mockStoreImages[0], id: 'outside', userMasked: true }]);
+        const { result } = renderHook(() => useAppActions({ ...props, selectedIds: new Set(), lastSelectedId: 'outside' }));
+
+        await act(async () => result.current.handleBulkMask());
+
+        expect(mockSetImageMasks).not.toHaveBeenCalled();
+        expect(mockAddToast).not.toHaveBeenCalled();
     });
 
     it('reports an error when a toggled mask target is no longer in the library', async () => {

@@ -89,6 +89,9 @@ export const useAppActions = ({
     const { addToast } = useToast();
     const queryClient = useQueryClient();
     const pendingRecoveryTargetIdRef = React.useRef<string | null>(null);
+    const pendingMaskWritesRef = React.useRef(new Set<Promise<void>>());
+    /** For each running mask toggle, the images given a fixed mask since it began. */
+    const masksSetDuringTogglesRef = React.useRef(new Set<Set<string>>());
 
     // Store access
     const images = useSearchStore((s) => s.images);
@@ -125,7 +128,12 @@ export const useAppActions = ({
         if (loaded.length === ids.length) return change(loaded, false);
 
         try {
-            const read = await readImagesWithChanges(() => getImagesByIds(ids, { light: true }));
+            // A mask being saved on an image that no view holds shows only in the database, so let it land first.
+            const readSelected = () => getImagesByIds(ids, { light: true });
+            const pendingMasks = pendingMaskWritesRef.current;
+            const read = await readImagesWithChanges(() =>
+                pendingMasks.size > 0 ? Promise.allSettled(pendingMasks).then(readSelected) : readSelected()
+            );
             if (refuseWriteDuringOwnerSwitch(addToast)) return;
             if (read.length === 0) throw new Error('None of the selected images are in the library');
             // Not awaited here: an async change reports its own failures, as it does for loaded images.
@@ -358,26 +366,36 @@ export const useAppActions = ({
 
         if (targetId) ids = [targetId];
         else if (selectedIds.size > 0) ids = Array.from(selectedIds);
-        else if (lastSelectedId) ids = [lastSelectedId];
+        // Opening an image sets it too, and it outlives a search: never change an image that is neither selected nor shown.
+        else if (lastSelectedId && findImages([lastSelectedId]).length > 0) ids = [lastSelectedId];
 
         if (ids.length === 0) return;
 
         if (overrideValue !== undefined) {
+            masksSetDuringTogglesRef.current.forEach((setIds) => ids.forEach((id) => setIds.add(id)));
             const masks = ids.map((id) => ({ id, userMasked: overrideValue }));
             await persistMaskChanges(masks, findImages(ids), overrideValue);
             return;
         }
 
         // Only a toggle needs each image's own mask, so only a toggle reads the images no open view holds (#735).
-        await changeSelectedImages(
-            (selected) =>
-                persistMaskChanges(
-                    selected.map((image) => ({ id: image.id, userMasked: !image.userMasked })),
-                    selected
-                ),
-            MASK_ERROR_MESSAGE,
-            ids
-        );
+        // A fixed mask set during that read is the later action, so it stays.
+        const setMeanwhile = new Set<string>();
+        masksSetDuringTogglesRef.current.add(setMeanwhile);
+        try {
+            await changeSelectedImages(
+                async (selected) => {
+                    const toggled = selected.filter((image) => !setMeanwhile.has(image.id));
+                    if (toggled.length === 0) return;
+                    const masks = toggled.map((image) => ({ id: image.id, userMasked: !image.userMasked }));
+                    await persistMaskChanges(masks, toggled);
+                },
+                MASK_ERROR_MESSAGE,
+                ids
+            );
+        } finally {
+            masksSetDuringTogglesRef.current.delete(setMeanwhile);
+        }
     };
 
     const persistMaskChanges = async (
@@ -403,8 +421,10 @@ export const useAppActions = ({
         );
         // One statement for the whole selection: one write per image, all at once, made most of a
         // bulk mask fail with "database is locked" and the images looked masked until a reload (#463).
+        const writing = setImageMasks(masks);
+        pendingMaskWritesRef.current.add(writing);
         try {
-            await setImageMasks(masks);
+            await writing;
             write.settle();
         } catch (error) {
             console.error('[Mask] Failed to persist content mask', error);
@@ -415,6 +435,8 @@ export const useAppActions = ({
             void queryClient.invalidateQueries({ queryKey: ['images'] });
             addToast(MASK_ERROR_MESSAGE, 'error');
             return;
+        } finally {
+            pendingMaskWritesRef.current.delete(writing);
         }
         await rebuildThumbnailFacetCache();
         useLibraryStore.getState().incrementFacetCacheVersion();
