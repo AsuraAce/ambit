@@ -166,7 +166,8 @@ export const TooltipButton: React.FC<TooltipButtonProps> = ({
                     onMouseLeave?.(event);
                 }}
                 onFocus={(event) => {
-                    const shouldRemainDismissed = suppressNextFocusRef.current;
+                    // `data-quiet-focus`: the focus comes back by code, not by the user (see useSidebarFocusHold).
+                    const shouldRemainDismissed = suppressNextFocusRef.current || 'quietFocus' in event.currentTarget.dataset;
                     suppressNextFocusRef.current = false;
                     const shouldShowForFocus = keyboardFocusRef.current && !shouldRemainDismissed;
                     setIsFocused(shouldShowForFocus);

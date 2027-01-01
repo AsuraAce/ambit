@@ -424,16 +424,58 @@ describe('ImageViewer details while stepping', () => {
             expect(document.activeElement).toBe(screen.getByTestId('canvas'));
         });
 
-        it('does not open a tooltip again on every step', async () => {
-            const { step } = await openFirst();
-            act(() => screen.getByRole('button', { name: 'Copy generation data' }).focus());
-            expect(screen.getByRole('tooltip')).toBeTruthy();
-            press('Escape');
+        /** Steps from `a` to `b` by arrow key with the focus on that sidebar button. The details of `b` are still out. */
+        const stepFromButton = async (name: string) => {
+            const opened = await openFirst();
+            const button = screen.getByRole('button', { name });
+            act(() => button.focus());
+            press('ArrowRight');
+            expect(opened.props.onNext).toHaveBeenCalledTimes(1);
+            opened.step('b');
+            return { ...opened, button };
+        };
 
-            step('b');
+        it('gives a button the focus back after the step, without its tooltip', async () => {
+            const { props, button } = await stepFromButton('Copy generation data');
             await answer('b');
 
+            expect(document.activeElement).toBe(button);
             expect(screen.queryByRole('tooltip')).toBeNull();
+            press(' ');
+            expect(props.onClose).not.toHaveBeenCalled();
+            press('ArrowRight');
+            expect(props.onNext).toHaveBeenCalledTimes(2);
+        });
+
+        it('opens the tooltip as usual when the user focuses that button again', async () => {
+            const { button } = await stepFromButton('Copy generation data');
+            await answer('b');
+
+            act(() => button.blur());
+            act(() => button.focus());
+
+            expect(screen.getByRole('tooltip')).toBeTruthy();
+        });
+
+        it('lets Space and Enter do nothing while the button cannot act, and blocks no other key', async () => {
+            const { props } = await stepFromButton('Copy generation data');
+
+            // `fireEvent` returns false for a cancelled key.
+            expect(press(' ')).toBe(false);
+            expect(press('Enter')).toBe(false);
+            expect(props.onClose).not.toHaveBeenCalled();
+
+            press('f');
+            expect(vi.mocked(props.onToggleFavorite!).mock.calls).toEqual([['b']]);
+        });
+
+        it('leaves the keys with the viewer when the step rebuilt the button', async () => {
+            const { props } = await stepFromButton('Edit Positive prompt');
+            await answer('b');
+
+            expect(document.activeElement).toBe(viewer());
+            press(' ');
+            expect(props.onClose).toHaveBeenCalledTimes(1);
         });
     });
 

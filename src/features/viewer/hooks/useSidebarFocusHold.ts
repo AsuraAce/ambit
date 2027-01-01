@@ -24,9 +24,27 @@ const swallowTyping = (viewer: HTMLElement): void => {
     viewer.addEventListener('pointerdown', stop);
 };
 
+/** Space and Enter were meant for the button that lost the focus: without it, Space would close the viewer. */
+const swallowPresses = (viewer: HTMLElement): (() => void) => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.target !== viewer || (event.key !== ' ' && event.key !== 'Enter')) return;
+        event.preventDefault();
+        event.stopPropagation();
+    };
+    viewer.addEventListener('keydown', handleKeyDown);
+    return () => viewer.removeEventListener('keydown', handleKeyDown);
+};
+
+/** The mark tells a `TooltipButton` not to open its tooltip for this focus. */
+const returnFocus = (element: HTMLElement): void => {
+    element.dataset.quietFocus = '';
+    element.focus({ preventScroll: true });
+    delete element.dataset.quietFocus;
+};
+
 /**
  * The sidebar is inert while it holds the previous image's details, so it cannot keep the focus: the viewer takes it.
- * Only a text field gets it back. A button would show its tooltip again on every step.
+ * The field or button gets it back afterwards, if it is still there and the user has not moved the focus.
  *
  * A user who just clicked outside the sidebar is not typing, even if the focus stayed in the text field. The keys then
  * belong to the viewer at once.
@@ -36,7 +54,7 @@ export const useSidebarFocusHold = (
     sidebarRef: React.RefObject<HTMLElement | null>,
     viewerRef: React.RefObject<HTMLElement | null>
 ): void => {
-    const textFieldRef = React.useRef<HTMLElement | null>(null);
+    const heldFocusRef = React.useRef<HTMLElement | null>(null);
     const hasPointerLeftRef = React.useRef(false);
 
     React.useEffect(() => {
@@ -63,12 +81,14 @@ export const useSidebarFocusHold = (
             if (!viewer || !(focused instanceof HTMLElement) || !sidebarRef.current?.contains(focused)) return;
             const hasPointerLeft = hasPointerLeftRef.current;
             viewer.focus({ preventScroll: true });
-            if (hasPointerLeft || !focused.matches('input, textarea, select')) return;
-            textFieldRef.current = focused;
+            const isTextField = focused.matches('input, textarea, select');
+            if (isTextField && hasPointerLeft) return;
+            heldFocusRef.current = focused;
+            if (!isTextField) return swallowPresses(viewer);
             swallowTyping(viewer);
             return;
         }
-        if (focused === viewer) textFieldRef.current?.focus({ preventScroll: true });
-        textFieldRef.current = null;
+        if (focused === viewer && heldFocusRef.current) returnFocus(heldFocusRef.current);
+        heldFocusRef.current = null;
     }, [isHolding, sidebarRef, viewerRef]);
 };
