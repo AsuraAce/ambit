@@ -1,8 +1,12 @@
 import { afterEach, vi } from 'vitest';
+import { resetCollectionFieldWritesForTests } from '../utils/collectionFieldWrites';
 import { resetImageFieldWritesForTests } from '../utils/imageFieldWrites';
 
-// Optimistic image writes a test leaves pending must not decide another test's rollbacks.
-afterEach(() => resetImageFieldWritesForTests());
+// Optimistic image and collection writes a test leaves pending must not decide another test's rollbacks.
+afterEach(() => {
+    resetImageFieldWritesForTests();
+    resetCollectionFieldWritesForTests();
+});
 
 // Mock Tauri Core
 vi.mock('@tauri-apps/api/core', () => ({
