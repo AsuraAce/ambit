@@ -1129,6 +1129,73 @@ describe('useAppActions', () => {
             expect(mockSetImageMasks).toHaveBeenLastCalledWith([{ id: 'outside', userMasked: toggled }]);
             errorSpy.mockRestore();
         });
+
+        describe('while masks are being saved', () => {
+            let stored: boolean | null;
+            let finishWrites: Array<() => void>;
+            const finishAllWrites = async () => {
+                while (finishWrites.length > 0) await act(async () => finishWrites.shift()?.());
+            };
+            beforeEach(() => {
+                stored = null;
+                finishWrites = [];
+                mockSetImageMasks.mockImplementation(
+                    ([{ userMasked }]: { userMasked: boolean | null }[]) =>
+                        new Promise<void>((resolve) =>
+                            finishWrites.push(() => {
+                                stored = userMasked;
+                                resolve();
+                            })
+                        )
+                );
+                mockGetImagesByIds.mockImplementation(async (ids: string[]) =>
+                    inDatabase(ids).map((image) => ({ ...image, userMasked: stored ?? undefined }))
+                );
+            });
+
+            // The second toggle must start from the fixed mask, not from what the first toggle was saving.
+            it.each([
+                ['masks after an unmask', false, true],
+                ['unmasks after a mask', true, false],
+            ])('a second toggle %s that followed the first toggle', async (_name, fixed, expected) => {
+                stored = fixed;
+                const { result } = renderWithSelection('outside');
+
+                await act(async () => void result.current.handleBulkMask());
+                await act(async () => void result.current.handleBulkMask(undefined, fixed));
+                await act(async () => void result.current.handleBulkMask());
+                await finishAllWrites();
+
+                expect(mockSetImageMasks.mock.calls).toEqual(
+                    [!fixed, fixed, expected].map((userMasked) => [[{ id: 'outside', userMasked }]])
+                );
+                expect(stored).toBe(expected);
+            });
+
+            it('toggles nothing when an owner switch starts while it waits', async () => {
+                const { result } = renderWithSelection('outside');
+
+                await act(async () => void result.current.handleBulkMask(undefined, true));
+                await act(async () => void result.current.handleBulkMask());
+                act(startOwnerSwitchForTest);
+                await finishAllWrites();
+                act(endOwnerSwitchForTest);
+
+                expect(mockSetImageMasks).toHaveBeenCalledExactlyOnceWith([{ id: 'outside', userMasked: true }]);
+                expect(mockAddToast).toHaveBeenCalledWith(OWNER_SWITCH_TOAST, 'info');
+                expect(mockAddToast).not.toHaveBeenCalledWith('1 item Mask Toggled', 'info');
+            });
+
+            it.each(flags)('%s does not wait for them', async (handler, _field, getWrite) => {
+                const { result } = renderWithSelection('outside');
+
+                await act(async () => void result.current.handleBulkMask(undefined, true));
+                await act(async () => result.current[handler]());
+
+                expect(getWrite()).toHaveBeenCalledExactlyOnceWith('outside', true);
+                await finishAllWrites();
+            });
+        });
     });
 
     it('masks explicit, selected, and last-selected targets with every override mode', async () => {

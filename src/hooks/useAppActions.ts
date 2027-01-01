@@ -122,18 +122,16 @@ export const useAppActions = ({
     const changeSelectedImages = async (
         change: (selected: AIImage[], wasRead: boolean) => void | Promise<void>,
         errorMessage: string,
-        ids: string[] = Array.from(selectedIds)
+        ids: string[] = Array.from(selectedIds),
+        writesToAwait?: ReadonlySet<Promise<void>>
     ): Promise<void> => {
         const loaded = findImages(ids);
         if (loaded.length === ids.length) return change(loaded, false);
 
         try {
-            // A mask being saved on an image that no view holds shows only in the database, so let it land first.
-            const readSelected = () => getImagesByIds(ids, { light: true });
-            const pendingMasks = pendingMaskWritesRef.current;
-            const read = await readImagesWithChanges(() =>
-                pendingMasks.size > 0 ? Promise.allSettled(pendingMasks).then(readSelected) : readSelected()
-            );
+            // Before the read starts: it would put the changes still being saved at its start on top of the rows.
+            if (writesToAwait?.size) await Promise.allSettled(writesToAwait);
+            const read = await readImagesWithChanges(() => getImagesByIds(ids, { light: true }));
             if (refuseWriteDuringOwnerSwitch(addToast)) return;
             if (read.length === 0) throw new Error('None of the selected images are in the library');
             // Not awaited here: an async change reports its own failures, as it does for loaded images.
@@ -391,7 +389,9 @@ export const useAppActions = ({
                     await persistMaskChanges(masks, toggled);
                 },
                 MASK_ERROR_MESSAGE,
-                ids
+                ids,
+                // A mask being saved on an image that no view holds shows only in the database, so it lands first.
+                pendingMaskWritesRef.current
             );
         } finally {
             masksSetDuringTogglesRef.current.delete(setMeanwhile);
