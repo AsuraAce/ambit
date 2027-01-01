@@ -270,6 +270,8 @@ export default function App() {
                 nextIndex = nextImages.findIndex((image) => image.id === displayedImageId);
             }
 
+            // A reference that is still loading must not open the closed viewer again (#779).
+            if (nextIndex === null) referenceNavigationRequestRef.current += 1;
             selectedImageIndexRef.current = nextIndex;
             viewingImageIdRef.current = null;
             setSelectedImageIndex(nextIndex);
@@ -820,6 +822,7 @@ export default function App() {
                 return true;
             } catch (error) {
                 console.error('[Viewer] Failed to open referenced image', error);
+                if (referenceNavigationRequestRef.current !== requestId) return false;
                 addToast('Failed to open the referenced image.', 'error');
                 await queryClient.invalidateQueries({ queryKey: INVOKE_REFERENCE_QUERY_KEY });
                 return false;
