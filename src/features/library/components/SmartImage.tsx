@@ -15,7 +15,25 @@ interface SmartImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
     microSrc?: string;
     onImageError?: () => void;
     objectFit?: 'cover' | 'contain' | 'fill' | 'none' | 'scale-down';
+    /** Grid tiles: fade a picture in the first time it is shown, never when its tile is mounted again */
+    fadeInOnce?: boolean;
 }
+
+// Sources shown with `fadeInOnce`, oldest first. VirtualGrid unmounts tiles that scroll away, and the
+// webview usually fetches their picture again on return, so `complete` alone cannot tell they were shown.
+const MAX_SHOWN_SOURCES = 5000;
+const shownSources = new Set<string>();
+
+const rememberShown = (src: string) => {
+    shownSources.delete(src);
+    shownSources.add(src);
+    if (shownSources.size > MAX_SHOWN_SOURCES) {
+        for (const oldest of shownSources) {
+            shownSources.delete(oldest);
+            break;
+        }
+    }
+};
 
 export const SmartImage: React.FC<SmartImageProps> = ({
     src,
@@ -30,11 +48,13 @@ export const SmartImage: React.FC<SmartImageProps> = ({
     fallbackSrc,
     microSrc,
     objectFit = 'cover',
+    fadeInOnce = false,
     ...props
 }) => {
     // Use a ref to track the last source to avoid useEffect delays for loading state
     const lastSrcRef = useRef(src);
-    const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+    // 'ready' is a loaded picture that needs no fade: it was shown before or was complete at mount
+    const [status, setStatus] = useState<'loading' | 'loaded' | 'ready' | 'error'>('loading');
     const [retryCount, setRetryCount] = useState(0);
     const [currentSrc, setCurrentSrc] = useState(src);
     const [showShimmer, setShowShimmer] = useState(false);
@@ -64,14 +84,17 @@ export const SmartImage: React.FC<SmartImageProps> = ({
     }, [status, currentSrc, microSrc]);
 
     const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
-        setStatus('loaded');
+        const next = shownSources.has(currentSrc) ? 'ready' : 'loaded';
+        if (fadeInOnce) rememberShown(currentSrc);
+        // A later load (a changed src) must not touch a fade that is running or done
+        setStatus((current) => (current === 'loading' ? next : current));
         if (onLoad) onLoad(e);
     };
 
-    // Check if image is already loaded (cache)
-    React.useEffect(() => {
+    // Check if image is already loaded (cache), before the first paint so that it shows without a fade
+    React.useLayoutEffect(() => {
         if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
-            setStatus('loaded');
+            setStatus((current) => (current === 'loading' ? 'ready' : current));
         }
     }, [currentSrc]);
 
@@ -127,7 +150,10 @@ export const SmartImage: React.FC<SmartImageProps> = ({
     }, [currentSrc, retryCount]);
 
     const finalWrapperClass = wrapperClassName || className || '';
-    const loadingClasses = `transition-all duration-500 ease-out ${status === 'loaded' ? 'opacity-100 scale-100' : 'opacity-0 scale-95'}`;
+    const isShown = status === 'loaded' || status === 'ready';
+    const loadingClasses = fadeInOnce
+        ? `${isShown ? 'opacity-100' : 'opacity-0'} ${status === 'loaded' ? 'thumbnail-fade-in' : ''}`
+        : `transition-all duration-500 ease-out ${isShown ? 'opacity-100 scale-100' : 'opacity-0 scale-95'}`;
     const finalImgClass = `${imgClassName || 'w-full h-full'} ${loadingClasses}`;
 
     // Extract filename for display in error state
