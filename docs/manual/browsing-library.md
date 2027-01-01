@@ -46,6 +46,15 @@ Typical grid actions:
 
 Revealed InvokeAI image assets carry an `Asset · User`, `Asset · Control`, `Asset · Mask`, or `Asset · Other` badge centered along the top of the card. The badge stays in place when the selection control appears in the upper-left corner. Missing or unrecognized InvokeAI categories are not hidden or marked.
 
+### When images cannot load
+
+If a load fails, the images already on screen stay, and a short message with **Retry** says where it failed. This works the same in Grid and Timeline View.
+
+- After the last image: more images could not load. Scrolling does not try again; choose **Retry**.
+- In a bar above the images: the view could not refresh, or a new search, filter or sort order could not load. In the second case the images shown are from before your change, selection and `Ctrl + A` act on those images, and the matching count shows a dash.
+
+The message goes away when a later load works.
+
 ## Videos In The Library
 
 Use the scope dropdown beside search to choose All Media, All Images, an image category, or Videos. Video cards show a static poster or placeholder with duration; browsing does not start background players. Open a video for playback, metadata, notes, collections, or original-file export. Media type can also be saved in a smart collection's filters.

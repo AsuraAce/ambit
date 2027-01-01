@@ -62,6 +62,16 @@ interface SearchContextType {
     imagesFailed: boolean;
     /** Loads this view's first page and counts again after a failure. */
     retryImages: () => void;
+    /**
+     * A load of this view failed while images stay on screen, until a later load works (#487): a refresh of
+     * them, or a new search, filter or sort order, which leaves the images from before the change.
+     */
+    staleImagesReason: 'refresh' | 'search' | null;
+    /** Loading the next images failed. Scrolling does not load again until a retry or another load works. */
+    loadMoreFailed: boolean;
+    retryLoadMore: () => void;
+    /** Any load of this view's images runs, including loading more. */
+    isFetchingImages: boolean;
     sourceKindCounts?: SourceKindCounts;
     scopeCounts?: LibraryScopeCounts;
     scopeAvailability?: LibraryScopeCounts;
@@ -338,6 +348,7 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         error: imagesQueryError,
         status: imagesQueryStatus,
         queryKey: imagesQueryKey,
+        loadFailure,
         counts: imageCounts,
         countsFailed: imageCountsFailed,
         countsArePlaceholder: imageCountsArePlaceholder,
@@ -439,25 +450,34 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     // the scope reached the store, so privacyExposureBlocked still withholds every image, count and facet.
     const privacyScopeFirstPageFailed = privacyScopeTransitionBlocked && databaseQueriesEnabled && firstPageFailed;
     const imagesFailed = !ownerSwitchPending && (!privacyExposureBlocked || privacyScopeFirstPageFailed) && firstPageFailed;
+    // With images on screen the failure shows beside them instead (#487). Nothing loads during an owner switch.
+    const canShowLoadFailure = !ownerSwitchPending && !privacyExposureBlocked;
+    const firstPageFailure = canShowLoadFailure ? (loadFailure?.firstPage ?? null) : null;
+    const staleImagesReason = firstPageFailure === 'search' && images.length === 0 ? null : firstPageFailure;
+    const loadMoreFailed = canShowLoadFailure && !!loadFailure?.more;
+    const hasLoadError = imagesFailed || staleImagesReason !== null || loadMoreFailed;
     useEffect(() => {
-        if (imagesFailed) console.error('[Library] Failed to load images', imagesQueryError);
-    }, [imagesFailed, imagesQueryError]);
+        if (hasLoadError && imagesQueryError) console.error('[Library] Failed to load images', imagesQueryError);
+    }, [hasLoadError, imagesQueryError]);
     const retryImages = useCallback(() => {
         // The counts key extends the images key, so this reloads both. Errors land in query state.
         void queryClient.invalidateQueries({ queryKey: imagesQueryKey });
     }, [imagesQueryKey, queryClient]);
+    const retryLoadMore = useCallback(() => {
+        void fetchNextPage({ cancelRefetch: false }); // a load already running answers a second press
+    }, [fetchNextPage]);
 
     // Proactive prefetching: Load next page in background after current page loads
     // Only prefetch if we have less than 3 pages and user might scroll soon
     useEffect(() => {
         const currentPageCount = queryData?.pages.length ?? 0;
-        if (shouldPrefetchResultPages(filters, hasNextPage, isFetchingNextPage, currentPageCount)) {
+        if (!loadMoreFailed && shouldPrefetchResultPages(filters, hasNextPage, isFetchingNextPage, currentPageCount)) {
             const timer = setTimeout(() => {
                 void fetchNextPage(); // errors land in query state; this promise does not reject
             }, 500); // Increased delay to reduce load during filter changes
             return () => clearTimeout(timer);
         }
-    }, [filters, hasNextPage, isFetchingNextPage, queryData, fetchNextPage]);
+    }, [filters, hasNextPage, isFetchingNextPage, loadMoreFailed, queryData, fetchNextPage]);
 
     // Beside a failed first page the withheld totals read as unknown ("—"), never as an empty library (#491).
     const withheldCount = privacyScopeFirstPageFailed ? null : 0;
@@ -861,11 +881,16 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                 setSortOption: setSortOptionDispatch,
                 facets: activeFacets,
                 stats: activeStats,
-                totalImages: totalImagesCount,
+                // The count of a search whose images did not load describes none of the images on screen.
+                totalImages: staleImagesReason === 'search' ? null : totalImagesCount,
                 globalTotal: globalTotalCount,
                 imageCountsFailed: !privacyExposureBlocked && !ownerSwitchPending && imageCountsFailed,
                 imagesFailed,
                 retryImages,
+                staleImagesReason,
+                loadMoreFailed,
+                retryLoadMore,
+                isFetchingImages: isFetching,
                 sourceKindCounts,
                 scopeCounts,
                 scopeAvailability,
@@ -876,7 +901,7 @@ export const SearchProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                 // Browsing stops at the pages already loaded while a switch is pending (#527).
                 hasMoreImages: !privacyExposureBlocked && !ownerSwitchPending && !!hasNextPage,
                 loadMoreImages: async () => {
-                    if (!privacyExposureBlocked && !ownerSwitchPending && hasNextPage && !isFetchingNextPage) {
+                    if (!privacyExposureBlocked && !ownerSwitchPending && hasNextPage && !isFetchingNextPage && !loadMoreFailed) {
                         await fetchNextPage();
                     }
                 },
