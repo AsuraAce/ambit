@@ -35,7 +35,12 @@ jobs:
         run: pnpm check:versions
 
       - name: test release automation scripts
-        run: node --test scripts/check-release-tag.node-test.mjs scripts/check-version-consistency.node-test.mjs scripts/extract-release-notes.node-test.mjs scripts/verify-published-updater.node-test.mjs scripts/test-rust.node-test.mjs scripts/audit-rust.node-test.mjs
+        run: node --test scripts/check-release-tag.node-test.mjs scripts/check-release-highlights.node-test.mjs scripts/check-version-consistency.node-test.mjs scripts/extract-release-notes.node-test.mjs scripts/verify-published-updater.node-test.mjs scripts/test-rust.node-test.mjs scripts/audit-rust.node-test.mjs
+
+      # Release Please writes only the raw list of changes; the highlights are added by hand.
+      - name: require highlights in a release pull request
+        if: startsWith(github.head_ref, 'release-please--')
+        run: pnpm check:release-highlights
 
       - name: install frontend dependencies
         run: pnpm install --frozen-lockfile
