@@ -343,7 +343,7 @@ struct ReparseJobOptions {
 /// then waits for the pause to clear and counts again. Returns `None` if the job was cancelled
 /// while it waited.
 fn count_unless_paused(
-    conn: &rusqlite::Connection,
+    conn: &mut rusqlite::Connection,
     sql: &str,
     params: &[Box<dyn rusqlite::ToSql>],
     is_paused: &Arc<AtomicBool>,
@@ -351,13 +351,15 @@ fn count_unless_paused(
 ) -> Option<usize> {
     use crate::db::background_work;
     loop {
-        background_work::stop_when_epoch_changes_or_job_stopped(
+        let result = background_work::stop_when_epoch_changes_or_job_stopped(
             conn,
             background_work::current_epoch(),
             Some(is_paused.clone()),
-        );
-        let result = conn.query_row(sql, rusqlite::params_from_iter(params.iter()), |row| {
-            row.get::<_, i64>(0)
+        )
+        .and_then(|()| {
+            conn.query_row(sql, rusqlite::params_from_iter(params.iter()), |row| {
+                row.get::<_, i64>(0)
+            })
         });
         background_work::clean_up_stopped_connection(conn, &[]);
         match result {

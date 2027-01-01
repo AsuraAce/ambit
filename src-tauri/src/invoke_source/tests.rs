@@ -339,8 +339,9 @@ fn authorizer_tail_check_and_attach_limit_each_refuse_on_their_own() {
     assert!(error.contains("exactly one statement"), "{error}");
 
     let attach_target = fixture.root.join("other.db");
-    let conn = open_read_only(&fixture.db()).unwrap();
-    conn.authorizer(Some(|_: AuthContext<'_>| Authorization::Allow));
+    let mut conn = open_read_only(&fixture.db()).unwrap();
+    conn.authorizer(Some(|_: AuthContext<'_>| Authorization::Allow))
+        .unwrap();
     let attach = format!("ATTACH '{}' AS other", attach_target.to_string_lossy());
     let error = run_select(&conn, &attach, &[]).unwrap_err();
     assert!(error.contains("too many attached databases"), "{error}");

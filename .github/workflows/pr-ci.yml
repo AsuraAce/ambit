@@ -35,7 +35,12 @@ jobs:
         run: pnpm check:versions
 
       - name: test release automation scripts
-        run: node --test scripts/check-release-tag.node-test.mjs scripts/check-version-consistency.node-test.mjs scripts/extract-release-notes.node-test.mjs scripts/verify-published-updater.node-test.mjs scripts/test-rust.node-test.mjs scripts/audit-rust.node-test.mjs
+        run: node --test scripts/check-release-tag.node-test.mjs scripts/check-release-highlights.node-test.mjs scripts/check-version-consistency.node-test.mjs scripts/extract-release-notes.node-test.mjs scripts/verify-published-updater.node-test.mjs scripts/test-rust.node-test.mjs
+
+      # Release Please writes only the raw list of changes; the highlights are added by hand.
+      - name: require highlights in a release pull request
+        if: startsWith(github.head_ref, 'release-please--')
+        run: pnpm check:release-highlights
 
       - name: install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -57,7 +62,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      RUSTUP_TOOLCHAIN: 1.90.0
+      RUSTUP_TOOLCHAIN: 1.94.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -79,14 +84,14 @@ jobs:
       - name: install minimum supported rust
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable action
         with:
-          toolchain: 1.90.0
+          toolchain: 1.94.0
 
       - name: verify minimum supported rust
         shell: pwsh
         run: |
           $version = rustc --version
-          if ($version -notmatch '^rustc 1\.90\.0 ') {
-            throw "Expected Rust 1.90.0, got: $version"
+          if ($version -notmatch '^rustc 1\.94\.0 ') {
+            throw "Expected Rust 1.94.0, got: $version"
           }
           $version
 

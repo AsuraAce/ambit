@@ -1842,21 +1842,24 @@ mod tests {
         {
             let succeeded = succeeded.clone();
             let refused = refused.clone();
-            purge.progress_handler(
-                2_000,
-                Some(move || {
-                    match user.execute("UPDATE user_write_probe SET n = n + 1 WHERE id = 1", []) {
-                        Ok(_) => succeeded.fetch_add(1, Ordering::Relaxed),
-                        Err(_) => refused.fetch_add(1, Ordering::Relaxed),
-                    };
-                    false
-                }),
-            );
+            purge
+                .progress_handler(
+                    2_000,
+                    Some(move || {
+                        match user.execute("UPDATE user_write_probe SET n = n + 1 WHERE id = 1", [])
+                        {
+                            Ok(_) => succeeded.fetch_add(1, Ordering::Relaxed),
+                            Err(_) => refused.fetch_add(1, Ordering::Relaxed),
+                        };
+                        false
+                    }),
+                )
+                .unwrap();
         }
 
         let result =
             purge_resource_folder_assets_inner(&mut purge, "C:/AI/models/loras", &[]).unwrap();
-        purge.progress_handler(0, None::<fn() -> bool>);
+        purge.progress_handler(0, None::<fn() -> bool>).unwrap();
 
         let succeeded = succeeded.load(Ordering::Relaxed);
         let refused = refused.load(Ordering::Relaxed);

@@ -7,10 +7,10 @@ This document explains Ambit's pull request, dependency, release, and updater wo
 - Node.js: `24`, declared in `.node-version` and used by every workflow.
 - pnpm: `11.5.3`, pinned by the `packageManager` field in `package.json`.
 - Rust build toolchain: `1.96.0`, pinned in `rust-toolchain.toml` and used for audits and releases.
-- Rust minimum supported version: `1.90.0`, declared in `src-tauri/Cargo.toml` and exercised by the Windows PR job.
+- Rust minimum supported version: `1.94.0`, declared in `src-tauri/Cargo.toml` and exercised by the Windows PR job.
 - GitHub Actions: every external action is pinned to a full commit SHA. The release tag remains in a comment for Dependabot and human review.
 
-Rust `1.77.2` is no longer a valid minimum. The current lockfile contains Edition 2024 crates and dependencies that require Rust `1.88.0` or newer; the minimum is now `1.90.0`.
+Rust `1.77.2` is no longer a valid minimum. The current lockfile contains Edition 2024 crates and `sqlx` 0.9, which requires Rust `1.94.0`; the minimum is now `1.94.0`.
 
 ## Pull Request Checks
 
@@ -25,7 +25,7 @@ Protect `main` with these required status checks:
 
 `frontend-checks` validates version consistency, release automation scripts, lint, TypeScript, Vitest coverage, and the production bundle guard.
 
-`rust-tests` runs on Windows with Rust `1.90.0`, restores the Rust cache, verifies generated bindings, runs Rust tests, and performs the Tauri no-bundle build.
+`rust-tests` runs on Windows with Rust `1.94.0`, restores the Rust cache, verifies generated bindings, runs Rust tests, and performs the Tauri no-bundle build.
 Its Rust lint step (`pnpm run lint:rust`: `cargo fmt --check`, then Clippy) runs on the toolchain pinned in `rust-toolchain.toml` instead, the same one `verify:release` uses in the release workflow.
 
 `dependency-audits` is always present as a stable check:
@@ -112,7 +112,7 @@ Use **Actions > updater-signing-preflight > Run workflow** before publishing. Th
 2. Wait for all four required checks.
 3. Squash merge so the PR's Conventional Commit title becomes the commit on `main`.
 4. Confirm `release-please` opens or refreshes its release PR and that the PR receives the required checks automatically.
-5. Review the generated version and changelog.
+5. Review the generated version and changelog. On the release PR's branch, add a `### Highlights` section in plain words above the generated list in `CHANGELOG.md`, with one `* ` line for each change users will notice. Until it is there, `frontend-checks` fails on the release PR. Add it last: another merge that appears in the changelog (such as `feat`, `fix` or `perf`) makes Release Please rebuild the branch without it.
 6. Merge the release PR only when a release should be published.
 7. Confirm the generated `vX.Y.Z` tag starts `release.yml`.
 

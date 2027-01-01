@@ -58,11 +58,12 @@ const METADATA_REFRESH_PAUSED: &str = "Metadata refresh paused";
 
 /// Counts on `conn`, which must be the caller's own connection: the stop handler stays on it.
 fn metadata_reparse_count_unless_paused(
-    conn: &rusqlite::Connection,
+    conn: &mut rusqlite::Connection,
     epoch: u64,
     paused: Arc<AtomicBool>,
 ) -> Result<i64, String> {
-    background_work::stop_when_epoch_changes_or_job_stopped(conn, epoch, Some(paused.clone()));
+    background_work::stop_when_epoch_changes_or_job_stopped(conn, epoch, Some(paused.clone()))
+        .map_err(|error| error.to_string())?;
     metadata_reparse_count(conn).map_err(|error| {
         let interrupted = matches!(
             error.sqlite_error_code(),
@@ -271,7 +272,7 @@ mod tests {
     // build's facet time (#567), so the pause the app sets for that build must stop a running count.
     #[test]
     fn a_count_stops_while_metadata_refresh_is_paused_and_counts_once_resumed() {
-        let conn = migrated_db();
+        let mut conn = migrated_db();
         conn.execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
              INSERT INTO images (id, path, timestamp, parser_version, original_metadata_json)
@@ -280,10 +281,10 @@ mod tests {
         .expect("rows");
         // The stop epoch is process-wide, and a parallel test advances it. A count that an epoch
         // change stopped runs again in the new epoch, so only the pause decides the result.
-        let count = |paused: bool| loop {
+        let mut count = |paused: bool| loop {
             let epoch = crate::db::background_work::current_epoch();
             let result = metadata_reparse_count_unless_paused(
-                &conn,
+                &mut conn,
                 epoch,
                 Arc::new(AtomicBool::new(paused)),
             );
