@@ -421,8 +421,7 @@ describe('useCollectionOperations', () => {
         });
     });
 
-    // #497: the database kept the other action's change, so a rollback that drops it shows a state
-    // the library does not have until the next refresh.
+    // #497: the other action succeeded, so a rollback must not take its change off the screen.
     describe('when a write fails after another action changed the same collection', () => {
         const original: Collection = {
             id: 'board',
@@ -472,6 +471,10 @@ describe('useCollectionOperations', () => {
                 },
                 land: (index: number) => settle(() => writes[index].resolve()),
                 fail: (index: number) => settle(() => writes[index].reject(new Error('write failed'))),
+                refresh: (collections: Collection[]) => {
+                    dispatchedCollections = collections;
+                    rerender();
+                },
             };
         };
 
@@ -530,6 +533,47 @@ describe('useCollectionOperations', () => {
             await land(0);
             await fail(1);
             expect(dispatchedCollections).toEqual(withNewThumbnail);
+        });
+
+        // A refresh can bring newer values than a write that has ended, so that write must no longer
+        // decide what a later rollback shows.
+        it.each<[string, (ops: Ops) => Promise<unknown>]>([
+            ['updateCollectionFilters', (ops) => ops.updateCollectionFilters('board', undefined)],
+            ['renameCollection', (ops) => ops.renameCollection('board', 'Renamed')],
+            ['setCollectionColor', color('red')],
+            ['toggleArchiveCollection', (ops) => ops.toggleArchiveCollection('board')],
+            ['togglePinCollection', pin],
+            ['setCollectionThumbnail', (ops) => ops.setCollectionThumbnail('board', makeImage())],
+            ['resetCollectionThumbnail', (ops) => ops.resetCollectionThumbnail('board')],
+        ])('%s returns to the refreshed value when an earlier write has landed', async (_name, action) => {
+            const { start, land, fail, refresh } = await openCollections();
+            const refreshed: Collection = {
+                ...original,
+                name: 'Refreshed',
+                color: 'purple',
+                filters: createDefaultFilters({ searchQuery: 'landscape' }),
+                customThumbnail: 'img3',
+                thumbnail: 'refreshed-thumb',
+            };
+            await start(action);
+            await land(0);
+            refresh([refreshed]);
+            await start(action);
+            expect(dispatchedCollections).not.toEqual([refreshed]);
+            await fail(1);
+            expect(dispatchedCollections).toEqual([refreshed]);
+        });
+
+        it.each<[string, (ops: Ops) => Promise<unknown>, Partial<Collection>]>([
+            ['rename', (ops) => ops.renameCollection('board', 'Renamed'), { name: 'Renamed', invokeNameOverridden: true }],
+            ['filter change', (ops) => ops.updateCollectionFilters('board', undefined), { filters: undefined }],
+        ])('keeps a saved %s when only the refresh after it fails', async (_name, action, saved) => {
+            mockRefreshCollections.mockRejectedValueOnce(new Error('refresh failed'));
+            const { start, land } = await openCollections();
+            await start(action);
+            await land(0);
+            expect(mockRefreshCollections).toHaveBeenCalledOnce();
+            expect(dispatchedCollections).toEqual([{ ...original, ...saved }]);
         });
     });
 
