@@ -1623,6 +1623,37 @@ mod tests {
         let _ = fs::remove_dir_all(app_dir);
     }
 
+    /// Calls one fs-plugin command with a path, as the webview would.
+    fn fs_plugin_call(
+        webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        command: &str,
+        path: &Path,
+    ) -> Result<(), String> {
+        let url = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        tauri::test::get_ipc_response(
+            webview,
+            tauri::webview::InvokeRequest {
+                cmd: format!("plugin:fs|{command}"),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({ "path": path })),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    fn refused_by_the_fs_scope(result: Result<(), String>) -> bool {
+        result.is_err_and(|error| error.contains("forbidden path"))
+    }
+
     // #415: the hole itself. tauri-plugin-fs admits a webview call when either its
     // runtime scope or the capability allows the path, and Ambit's capability allows
     // writes and removes in AppLocalData. A library folder in that runtime scope
@@ -1630,9 +1661,6 @@ mod tests {
     // capabilities, as tauri-build compiled them, against a granted folder.
     #[test]
     fn the_webview_cannot_change_a_granted_library_folder_through_the_fs_plugin() {
-        use tauri::ipc::{CallbackFn, InvokeBody};
-        use tauri::webview::InvokeRequest;
-
         let root = temp_dir("webview-fs");
         let library = root.join("library");
         fs::create_dir_all(&library).unwrap();
@@ -1653,30 +1681,8 @@ mod tests {
             .unwrap();
         grant_directory_scope(&handle, &fs::canonicalize(&library).unwrap()).unwrap();
 
-        let url = if cfg!(windows) {
-            "http://tauri.localhost"
-        } else {
-            "tauri://localhost"
-        };
-        let call = |command: &str, path: &Path| {
-            tauri::test::get_ipc_response(
-                &webview,
-                InvokeRequest {
-                    cmd: format!("plugin:fs|{command}"),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    url: url.parse().unwrap(),
-                    body: InvokeBody::Json(serde_json::json!({ "path": path })),
-                    headers: Default::default(),
-                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
-                },
-            )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-        };
-        let refused = |result: Result<(), String>| {
-            result.is_err_and(|error| error.contains("forbidden path"))
-        };
+        let call = |command: &str, path: &Path| fs_plugin_call(&webview, command, path);
+        let refused = refused_by_the_fs_scope;
 
         assert!(refused(call("remove", &image)), "remove a library file");
         assert!(
@@ -1699,6 +1705,45 @@ mod tests {
 
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(app_dir);
+    }
+
+    // The plugin's `fs:default` set allows the whole Roaming AppData folder from
+    // 2.8.0 on, and that scope applies to every allowed command, so the webview
+    // could remove a legacy library database there. Ambit opens AppLocalData only.
+    // macOS keeps both folders in one place, so there is nothing to tell apart.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_webview_reaches_app_local_data_but_not_roaming_app_data() {
+        let mut context = tauri::generate_context!(test = true);
+        // A plain name, unlike the absolute path other tests use, keeps the two
+        // folders apart. Every call names a missing file, so none changes anything.
+        context.config_mut().identifier = format!("ambit-test-missing-app-{}", std::process::id());
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_fs::init())
+            .build(context)
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let roaming = app.path().app_config_dir().unwrap();
+        let local = app_local_data_dir(app.handle()).unwrap();
+        assert_ne!(roaming, local);
+
+        for command in ["exists", "read_text_file", "read_dir", "mkdir", "remove"] {
+            let call = |folder: &Path| {
+                fs_plugin_call(&webview, command, &folder.join("missing").join("images.db"))
+            };
+            assert!(
+                refused_by_the_fs_scope(call(&roaming)),
+                "{command} in Roaming AppData"
+            );
+            assert!(
+                !refused_by_the_fs_scope(call(&local)),
+                "{command} in AppLocalData"
+            );
+        }
+        // Building the webview created this folder, empty.
+        let _ = fs::remove_dir(&local);
     }
 
     // #423 review: applying a new root revokes the previous one. When both name the
