@@ -2811,6 +2811,31 @@ describe('App orchestration', () => {
         expect(view.container.querySelector('[data-testid="image-viewer"]')).toBeNull();
     });
 
+    it('stays closed after privacy preparation when a reference was still loading', async () => {
+        const reading = createDeferred<AIImage | null>();
+        mocks.getImageWithFullMetadata.mockReturnValueOnce(reading.promise);
+        const view = render(<App />);
+        const viewerIsOpen = () => view.container.querySelector('[data-testid="image-viewer"]') !== null;
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        await waitFor(() => expect(viewerIsOpen()).toBe(true));
+        let opening: Promise<boolean> = Promise.resolve(true);
+        act(() => {
+            opening = requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('hidden-control');
+        });
+
+        // The read finishes while the preparation still blocks the viewer, so only its end can show the image.
+        mocks.privacyExposureBlocked = true;
+        view.rerender(<App />);
+        await act(async () => {
+            reading.resolve(image('hidden-control'));
+            expect(await opening).toBe(false);
+        });
+        mocks.privacyExposureBlocked = false;
+        view.rerender(<App />);
+
+        expect(viewerIsOpen()).toBe(false);
+    });
+
     it('does not open a referenced image hidden while its lookup is in flight', async () => {
         mocks.settings = createDefaultAppSettings({
             hasCompletedOnboarding: true,
@@ -2935,6 +2960,41 @@ describe('App orchestration', () => {
 
         expect(document.querySelector('[data-testid="image-viewer"]')).not.toBeNull();
         expect(captured.viewer?.image.id).toBe('hidden-control');
+    });
+
+    it('shows the current details of a referenced image opened again after it left the active collection', async () => {
+        mocks.collections = [{ id: 'active', name: 'Active', imageIds: ['one', 'two'], createdAt: 1 }];
+        mocks.filters = createDefaultFilters({ collectionId: 'active' });
+        mocks.images = [image('two')];
+        const view = render(<App />);
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        await waitFor(() => expect(captured.viewer?.image.id).toBe('two'));
+
+        // The gallery gets the image while its record is read, so the viewer's own list holds it too.
+        const reading = createDeferred<AIImage>();
+        mocks.getImageWithFullMetadata.mockReturnValueOnce(reading.promise);
+        let opening: Promise<boolean> = Promise.resolve(false);
+        act(() => {
+            opening = requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('one');
+        });
+        mocks.images = [image('one')];
+        view.rerender(<App />);
+        await act(async () => {
+            reading.resolve({ ...image('one'), notes: 'Old note' });
+            await opening;
+        });
+        expect(captured.viewer?.image.notes).toBe('Old note');
+
+        // It was the only image in the list, so the viewer closes by itself.
+        await act(async () => {
+            await requireProbe(captured.viewer, 'ImageViewer').onSetCollectionMembership('one', 'active', false);
+        });
+        expect(view.container.querySelector('[data-testid="image-viewer"]')).toBeNull();
+
+        mocks.images = [{ ...image('one'), notes: 'New note' }];
+        view.rerender(<App />);
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        expect(captured.viewer?.image.notes).toBe('New note');
     });
 
     it('does not open the global viewer when Maintenance persists collection membership', async () => {
