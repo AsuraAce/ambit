@@ -14,9 +14,10 @@ export interface LoadedImageHolder {
     remove: (ids: ReadonlySet<string>) => void;
 }
 
-// In lookup order: what Maintenance shows comes from its own lists, and the viewer prefers the gallery's
+// In lookup order: the viewer shows the full record of an image opened through a reference, whatever the
+// lists hold (#731). What Maintenance shows comes from its own lists, and the viewer prefers the gallery's
 // row over the one it was opened with.
-const VIEWS = ['maintenance', 'gallery', 'viewer'] as const;
+const VIEWS = ['reference', 'maintenance', 'gallery', 'viewer'] as const;
 type LoadedImageView = (typeof VIEWS)[number];
 
 const holders = new Map<LoadedImageView, LoadedImageHolder>();

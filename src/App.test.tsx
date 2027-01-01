@@ -2417,6 +2417,37 @@ describe('App orchestration', () => {
         expect(findLoadedImage('hidden-control')?.notes).toBe('Note on hidden-control');
     });
 
+    // An edit compares with the copy found here, and puts it back when the save fails. A list row can have an
+    // empty prompt, so it must be the full record while the viewer shows that one (#731).
+    it('finds the full record of an image opened through a reference before its list rows', async () => {
+        const listed = image('one');
+        const row = { ...listed, metadata: { ...listed.metadata, positivePrompt: '' } };
+        mocks.images = [image('two')];
+        const view = render(<App />);
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        await waitFor(() => expect(captured.viewer?.image.id).toBe('two'));
+
+        // The gallery gets the row while the full record is read, so the viewer's own list holds it too.
+        const reading = createDeferred<AIImage>();
+        mocks.getImageWithFullMetadata.mockReturnValueOnce(reading.promise);
+        let opening: Promise<boolean> = Promise.resolve(false);
+        act(() => {
+            opening = requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('one');
+        });
+        mocks.images = [row, image('two')];
+        view.rerender(<App />);
+        await act(async () => {
+            reading.resolve(listed);
+            await opening;
+        });
+
+        expect(captured.viewer?.image).toBe(listed);
+        expect(findLoadedImage('one')).toBe(listed);
+
+        act(() => requireProbe(captured.viewer, 'ImageViewer').onClose());
+        expect(findLoadedImage('one')).toBeUndefined();
+    });
+
     describe('when images leave the library while the viewer is open', () => {
         const openViewer = async (ids: string[], index: number) => {
             mocks.images = ids.map((id) => image(id));

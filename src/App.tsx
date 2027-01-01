@@ -279,9 +279,7 @@ export default function App() {
     );
     const viewerImageHolder = React.useMemo<LoadedImageHolder>(
         () => ({
-            find: (imageId) =>
-                viewerSessionImages?.find((image) => image.id === imageId) ??
-                (directViewerImage?.id === imageId ? directViewerImage : undefined),
+            find: (imageId) => viewerSessionImages?.find((image) => image.id === imageId),
             update: (change) => {
                 setViewerSessionImages((previous) => {
                     if (!previous) return previous;
@@ -289,16 +287,22 @@ export default function App() {
                     if (next !== previous) viewerSessionImagesRef.current = next;
                     return next;
                 });
-                setDirectViewerImage((previous) => previous && change(previous));
             },
-            remove: (ids) => {
-                setDirectViewerImage((previous) => (previous && ids.has(previous.id) ? null : previous));
-                removeFromViewer(ids);
-            },
+            remove: removeFromViewer,
         }),
-        [directViewerImage, removeFromViewer, viewerSessionImages]
+        [removeFromViewer, viewerSessionImages]
     );
     useLoadedImages('viewer', viewerImageHolder);
+    const referenceImageHolder = React.useMemo<LoadedImageHolder>(
+        () => ({
+            // Closing the viewer for privacy keeps the record, which is then no longer on screen.
+            find: (imageId) => (directViewerImage?.id === imageId && viewingImageId === imageId ? directViewerImage : undefined),
+            update: (change) => setDirectViewerImage((previous) => previous && change(previous)),
+            remove: (ids) => setDirectViewerImage((previous) => (previous && ids.has(previous.id) ? null : previous)),
+        }),
+        [directViewerImage, viewingImageId]
+    );
+    useLoadedImages('reference', referenceImageHolder);
 
     const isLoaded = isSettingsLoaded && isCollectionsLoaded;
     const layoutMode = settings.libraryLayoutMode ?? 'masonry';

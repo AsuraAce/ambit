@@ -872,6 +872,27 @@ describe('useAppHandlers', () => {
             expect(shown.get('viewer')?.metadata[field]).toBe(saved.metadata[field]);
         });
 
+        // The viewer shows the full record of an image opened through a reference, whatever its row holds (#731).
+        it.each<[string, 'positivePrompt' | 'negativePrompt', (handlers: Handlers) => Promise<void>]>([
+            ['prompt', 'positivePrompt', (h) => h.handleUpdatePrompt('img1', 'A dog')],
+            ['negative prompt', 'negativePrompt', (h) => h.handleUpdateNegativePrompt('img1', 'blurry')],
+        ])('shows the %s of the opened record again when changing it was not saved', async (_name, field, change) => {
+            mockUpdateImageMetadataFields.mockRejectedValueOnce(new Error('database is locked'));
+            openWithEmptyRow(field);
+            let opened: AIImage = saved;
+            const closeReference = registerLoadedImages('reference', {
+                find: (id) => (id === opened.id ? opened : undefined),
+                update: (imageChange) => {
+                    opened = imageChange(opened);
+                },
+                remove: vi.fn(),
+            });
+            const { result } = renderHandlers();
+            await act(async () => change(result.current));
+            closeReference();
+            expect(opened).toEqual(saved);
+        });
+
         it('shows the original after a revert', async () => {
             const original = { ...saved.metadata, positivePrompt: 'Original' };
             mockGetImagesByIds.mockResolvedValue([{ ...saved, metadata: original, originalMetadata: original }]);
