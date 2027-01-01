@@ -75,6 +75,8 @@ export interface ImportResult {
     completedSourcePaths: string[];
     cancelledSourcePaths: string[];
     videoSummary?: VideoImportSummary;
+    /** An overwritten image still shows its old thumbnail, so the healer has to make a new one. */
+    needsThumbnailRepair?: boolean;
     /** Why the first path in `failedPaths` failed, as a fixed kind (never the error text). */
     failureKind?: LiveImportFailureKind;
     /** Folders skipped because they are a filesystem root such as `D:\`. */
@@ -246,9 +248,11 @@ async function processImageFileEntries(
     touchedFacetTypes: FacetType[];
     touchedFacetResources: TouchedFacetResources;
     wasCancelled: boolean;
+    needsThumbnailRepair?: boolean;
 }> {
     const { onProgress, abortSignal, forceRescan, skipThumbnail = true, thumbnailDir, waitForStableFiles, perfContext } = options;
     const makeThumbnails = !skipThumbnail && !!thumbnailDir;
+    let needsThumbnailRepair = false;
     const newImages: AIImage[] = [];
     const handledPaths: string[] = [];
     const failedPaths: string[] = [];
@@ -516,9 +520,16 @@ async function processImageFileEntries(
                     const upsertStartedAt = liveWatchNow();
                     // Display falls back to the original, but the database must not store it as the
                     // thumbnail: the upsert would overwrite an existing generated one.
-                    await runWithDatabaseWaitNotice(onProgress, Math.min(i + BATCH_SIZE, totalToProcess), totalToProcess, () =>
-                        insertImagesBatch(imagesToUpdate.map((img) => (img.thumbnailUrl === img.url ? { ...img, thumbnailUrl: '' } : img)))
+                    const outdatedThumbnails = await runWithDatabaseWaitNotice(
+                        onProgress,
+                        Math.min(i + BATCH_SIZE, totalToProcess),
+                        totalToProcess,
+                        () =>
+                            insertImagesBatch(
+                                imagesToUpdate.map((img) => (img.thumbnailUrl === img.url ? { ...img, thumbnailUrl: '' } : img))
+                            )
                     );
+                    if (outdatedThumbnails > 0) needsThumbnailRepair = true;
                     upsertMs = elapsedMs(upsertStartedAt);
                     if (abortSignal?.aborted) {
                         wasCancelled = true;
@@ -595,6 +606,7 @@ async function processImageFileEntries(
         touchedFacetTypes: orderFacetTypes(touchedFacetTypes),
         touchedFacetResources,
         wasCancelled: wasCancelled || !!abortSignal?.aborted,
+        needsThumbnailRepair,
     };
 }
 
@@ -775,6 +787,7 @@ async function processMediaFileEntries(
     touchedFacetResources: TouchedFacetResources;
     wasCancelled: boolean;
     videoSummary?: VideoImportSummary;
+    needsThumbnailRepair?: boolean;
 }> {
     const imageEntries = entries.filter((entry) => candidateMediaType(entry) === 'image');
     const videoEntries = entries.filter((entry) => candidateMediaType(entry) === 'video');
@@ -808,6 +821,7 @@ async function processMediaFileEntries(
         touchedFacetResources: mergeTouchedFacetResources(images.touchedFacetResources, videos.touchedFacetResources),
         wasCancelled: videos.wasCancelled,
         videoSummary: videos.videoSummary,
+        needsThumbnailRepair: images.needsThumbnailRepair,
     };
 }
 
@@ -1248,6 +1262,7 @@ export const processTargetedFiles = async (
     result.touchedFacetResources = imported.touchedFacetResources;
     result.wasCancelled = imported.wasCancelled;
     result.videoSummary = imported.videoSummary;
+    result.needsThumbnailRepair = imported.needsThumbnailRepair;
     if (imported.wasCancelled) {
         pushUniquePaths(result.cancelledSourcePaths, resolvedPaths);
     } else if (imported.failedPaths.length === 0) {

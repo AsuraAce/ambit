@@ -1,9 +1,13 @@
 use crate::db::{configure_connection, resolve_db_path};
+use crate::thumb::SourceFacts;
 use rayon::prelude::*;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use super::core::StoredSource;
 use super::models::FileMetadataProbe;
 
 pub fn verify_image_paths_impl(paths: Vec<String>) -> Vec<String> {
@@ -253,6 +257,82 @@ impl<'a> KnownMediaLookup<'a> {
         let conn = self.conn.as_ref().expect("connection opened above");
         path_is_known_media_file(conn, path, Path::new(path))
     }
+}
+
+/// The rows of a scan batch's files, keyed by row id.
+pub(crate) struct StoredSources(HashMap<String, StoredSource>);
+
+impl StoredSources {
+    pub(crate) fn empty() -> Self {
+        Self(HashMap::new())
+    }
+
+    /// Reads the batch's rows once. A library that cannot be read must not stop an import, so the
+    /// scan then treats every file as one without a row.
+    pub(crate) fn read(db_path: Result<PathBuf, String>, paths: &[String]) -> Self {
+        db_path
+            .and_then(|db_path| {
+                // The code alone: the full message can hold the profile path.
+                read_stored_sources(&db_path, paths)
+                    .map_err(|error| format!("{:?}", error.sqlite_error_code()))
+            })
+            .map(Self)
+            .unwrap_or_else(|error| {
+                log::warn!(
+                    "[Scan] Stored thumbnails not read for a batch of {}: {error}",
+                    paths.len()
+                );
+                Self::empty()
+            })
+    }
+
+    pub(crate) fn get(&self, path: &str) -> Option<&StoredSource> {
+        self.0.get(&normalize_path_string(path))
+    }
+}
+
+/// How long a scan waits for a locked library before it goes on without the stored rows.
+const STORED_SOURCES_LOCK_WAIT: Duration = Duration::from_secs(1);
+
+fn read_stored_sources(
+    db_path: &Path,
+    paths: &[String],
+) -> rusqlite::Result<HashMap<String, StoredSource>> {
+    const CHUNK: usize = 500;
+
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(STORED_SOURCES_LOCK_WAIT)?;
+    let mut stored = HashMap::with_capacity(paths.len());
+    for chunk in paths.chunks(CHUNK) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let mut statement = conn.prepare(&format!(
+            "SELECT id, COALESCE(timestamp, 0), COALESCE(file_size, 0),
+                    invoke_image_name IS NOT NULL, thumbnail_path
+             FROM images WHERE id IN ({placeholders})"
+        ))?;
+        let ids = chunk.iter().map(|path| normalize_path_string(path));
+        let rows = statement.query_map(rusqlite::params_from_iter(ids), |row| {
+            Ok((
+                row.get(0)?,
+                StoredSource {
+                    facts: SourceFacts {
+                        modified_ms: row.get(1)?,
+                        size: row.get(2)?,
+                        is_invokeai: row.get(3)?,
+                    },
+                    thumbnail_path: row.get(4)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (id, source) = row?;
+            stored.insert(id, source);
+        }
+    }
+    Ok(stored)
 }
 
 /// How `scan_image_in_scope` reads one image, as the `scan_image` command receives it.
@@ -660,13 +740,98 @@ mod tests {
         scan_image_workflow_in_scope, scope_check_path, validate_bulk_scan_request,
         validate_library_file_paths, validate_library_file_paths_parallel,
         validate_metadata_probe_paths, validate_scoped_roots, validate_thumbnail_dir,
-        verify_image_paths_in_scope, ScanImageOptions,
+        verify_image_paths_in_scope, ScanImageOptions, StoredSources,
     };
     use crate::scanner::models::FileMetadataProbe;
     use rusqlite::Connection;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn stored_sources_describe_each_row_as_the_overwrite_rule_needs_it() {
+        let temp_root = temp_dir("stored_sources");
+        fs::create_dir_all(&temp_root).unwrap();
+        let db_path = temp_root.join("ambit.db");
+        let conn = Connection::open(&db_path).unwrap();
+        for migration in crate::db::migrations::init_db() {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO images (id, path, timestamp, file_size, thumbnail_path,
+                                 invoke_image_name) VALUES
+                ('C:/lib/file.png', 'C:/lib/file.png', 5000, 20, 'a.webp', NULL),
+                ('C:/lib/invoke.png', 'C:/lib/invoke.png', 5000, 20, 'c.webp', 'i.png'),
+                ('C:/lib/bare.png', 'C:/lib/bare.png', 5000, NULL, NULL, NULL);",
+        )
+        .unwrap();
+
+        let paths =
+            ["file", "invoke", "bare", "unknown"].map(|name| format!("C:\\lib\\{name}.png"));
+        let stored = StoredSources::read(Ok(db_path), &paths);
+        let seen = paths.each_ref().map(|path| {
+            stored.get(path).map(|row| {
+                (
+                    row.facts.modified_ms,
+                    row.facts.size,
+                    row.facts.is_invokeai,
+                    row.thumbnail_path.as_deref(),
+                )
+            })
+        });
+
+        assert_eq!(
+            seen,
+            [
+                Some((5000, 20, false, Some("a.webp"))),
+                Some((5000, 20, true, Some("c.webp"))),
+                Some((5000, 0, false, None)),
+                None,
+            ]
+        );
+        drop(conn);
+        fs::remove_dir_all(temp_root).unwrap();
+    }
+
+    #[test]
+    fn unreadable_library_leaves_the_scan_without_rows_instead_of_failing_it() {
+        // A Live Watch import must not lose an image because the lookup hit a locked or missing
+        // library; the scan then follows the rule for files without a row.
+        let temp_root = temp_dir("stored_sources_unreadable");
+        fs::create_dir_all(&temp_root).unwrap();
+        let paths = ["C:/lib/a.png".to_string()];
+
+        let missing = temp_root.join("missing.db");
+        assert!(StoredSources::read(Ok(missing.clone()), &paths)
+            .get(&paths[0])
+            .is_none());
+        assert!(!missing.exists(), "the lookup must not create a library");
+        assert!(StoredSources::read(Err("no profile".to_string()), &paths)
+            .get(&paths[0])
+            .is_none());
+
+        let locked = temp_root.join("locked.db");
+        let holder = Connection::open(&locked).unwrap();
+        for migration in crate::db::migrations::init_db() {
+            holder.execute_batch(migration.sql).unwrap();
+        }
+        holder
+            .execute_batch(
+                "INSERT INTO images (id, path, timestamp) VALUES ('C:/lib/a.png', 'C:/lib/a.png', 1);",
+            )
+            .unwrap();
+        assert!(StoredSources::read(Ok(locked.clone()), &paths)
+            .get(&paths[0])
+            .is_some());
+        holder
+            .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        assert!(StoredSources::read(Ok(locked), &paths)
+            .get(&paths[0])
+            .is_none());
+        drop(holder);
+        fs::remove_dir_all(temp_root).unwrap();
+    }
 
     #[test]
     fn bulk_metadata_probe_distinguishes_present_paths_from_missing_paths() {

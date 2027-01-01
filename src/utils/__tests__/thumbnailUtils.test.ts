@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AIImage, Collection } from '../../types';
-import { isCollectionThumbnailImage } from '../thumbnailUtils';
+import { urlToPath } from '../pathUtils';
+import { getThumbnailSrc, isCollectionThumbnailImage } from '../thumbnailUtils';
 
 const image = (overrides: Partial<AIImage> = {}): AIImage => ({
     id: 'img1',
@@ -31,6 +32,43 @@ const collection = (overrides: Partial<Collection>): Collection => ({
     createdAt: 1,
     source: 'ambit',
     ...overrides,
+});
+
+describe('getThumbnailSrc', () => {
+    // #627: thumbnails alternate between two file names, so an image overwritten twice comes back to
+    // a URL the webview has already cached and would never read again.
+    it.each(['http://asset.localhost/C%3A/thumbs/a.webp', 'https://asset.localhost/C%3A/thumbs/a.webp', 'asset://localhost/thumbs/a.webp'])(
+        'gives an overwritten image a new URL for the same thumbnail file (%s)',
+        (thumbnailUrl) => {
+            const before = getThumbnailSrc(image({ thumbnailUrl, timestamp: 1000, fileSize: 10 }));
+
+            expect(before.startsWith(`${thumbnailUrl}?`)).toBe(true);
+            expect(getThumbnailSrc(image({ thumbnailUrl, timestamp: 9000, fileSize: 10 }))).not.toBe(before);
+            expect(getThumbnailSrc(image({ thumbnailUrl, timestamp: 1000, fileSize: 11 }))).not.toBe(before);
+            // An unchanged image keeps its URL, so scrolling still uses the cache.
+            expect(getThumbnailSrc(image({ thumbnailUrl, timestamp: 1000, fileSize: 10 }))).toBe(before);
+        }
+    );
+
+    it.each(['data:image/webp;base64,abc', 'blob:http://localhost/1', '/branding/icon.png', ''])(
+        'leaves a source that is not a Tauri asset as it is (%s)',
+        (thumbnailUrl) => {
+            expect(getThumbnailSrc(image({ thumbnailUrl }))).toBe(thumbnailUrl);
+        }
+    );
+
+    it('leaves a video poster as it is, because its file name already follows its content', () => {
+        const thumbnailUrl = 'asset://localhost/posters/a.webp';
+        expect(getThumbnailSrc({ ...image({ thumbnailUrl }), mediaType: 'video' } as AIImage)).toBe(thumbnailUrl);
+    });
+
+    it('never changes the stored URL, which is saved and compared as a path', () => {
+        const thumbnailUrl = 'asset://localhost/thumbs/a.webp';
+        const subject = image({ thumbnailUrl });
+        getThumbnailSrc(subject);
+        expect(subject.thumbnailUrl).toBe(thumbnailUrl);
+        expect(urlToPath(subject.thumbnailUrl)).not.toContain('?');
+    });
 });
 
 describe('isCollectionThumbnailImage', () => {

@@ -5,6 +5,7 @@ import { CollectionMembershipPicker } from '../CollectionMembershipPicker';
 import { AssetTechnicalDetails } from './AssetTechnicalDetails';
 import { MetadataTextAreaField } from './MetadataTextAreaField';
 import { MetadataSectionHeader } from './MetadataSectionHeader';
+import { useSlowLoading } from '../../hooks/useSlowLoading';
 
 interface ImageDetailsTabProps {
     image: AIImage;
@@ -38,6 +39,7 @@ export const ImageDetailsTab: React.FC<ImageDetailsTabProps> = ({
 }) => {
     const [copiedColor, setCopiedColor] = React.useState<string | null>(null);
     const [isKindSaving, setIsKindSaving] = React.useState(false);
+    const isSlowPalette = useSlowLoading(isPaletteLoading);
     const kindHelpId = React.useId();
     const extension = image.filename.split('.').pop()?.toUpperCase() || 'Unknown';
     const detectedSourceKind = getDetectedSourceKind(image);
@@ -95,7 +97,10 @@ export const ImageDetailsTab: React.FC<ImageDetailsTabProps> = ({
 
             <section className="mt-6">
                 <MetadataSectionHeader title="Color palette" icon={Palette} />
-                {isPaletteLoading ? (
+                {isPaletteLoading && !isSlowPalette ? (
+                    // Keeps the height of the colours, so the sections below stay put.
+                    <div className="mt-3 h-10" />
+                ) : isPaletteLoading ? (
                     <div className="mt-3 flex gap-2 animate-pulse">
                         {[1, 2, 3, 4, 5].map((item) => (
                             <div key={item} className="h-10 w-10 rounded-lg bg-gray-200 dark:bg-white/5" />

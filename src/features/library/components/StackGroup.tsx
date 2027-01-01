@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useState } from 'react';
 import { ArrowRight, Layers, CheckCircle2, Maximize, Check, X, Hash } from 'lucide-react';
 import { StackGroup as IStackGroup } from '../../../hooks/useStacking';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 
 interface StackGroupProps {
     group: IStackGroup;
@@ -91,7 +92,7 @@ export const StackGroup: React.FC<StackGroupProps> = ({ group, onConfirm }) => {
                                 <div
                                     className={`w-32 aspect-square rounded-lg overflow-hidden border-2 relative transition-colors ${isSelected ? 'border-sage-500 shadow-md' : 'border-gray-200 dark:border-white/5'}`}
                                 >
-                                    <img src={img.thumbnailUrl} alt="" className="w-full h-full object-cover" />
+                                    <img src={getThumbnailSrc(img)} alt="" className="w-full h-full object-cover" />
 
                                     {/* Selection Indicator Overlay */}
                                     <div

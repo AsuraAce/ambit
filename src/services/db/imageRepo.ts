@@ -123,6 +123,7 @@ const buildPersistableImageRecord = (image: AIImage): PersistableImageRecord => 
 
 const persistImageRecords = async (records: PersistableImageRecord[], db: Awaited<ReturnType<typeof getDb>>) => {
     const CHUNK_SIZE = 5000;
+    let outdatedThumbnails = 0;
     console.log(
         `[RepoDebug] Saving batch. First record originalMetadataJson:`,
         records[0].originalMetadataJson ? records[0].originalMetadataJson.substring(0, 100) : 'NULL'
@@ -132,7 +133,8 @@ const persistImageRecords = async (records: PersistableImageRecord[], db: Awaite
         const chunk = records.slice(i, i + CHUNK_SIZE);
         try {
             const chunkStartedAt = liveWatchNow();
-            await unwrap(commands.saveImagesBatch(chunk));
+            const saved = await unwrap(commands.saveImagesBatch(chunk));
+            outdatedThumbnails += saved.outdatedThumbnails;
             debugLiveWatchPerf('DB image batch persisted', {
                 batchIndex: Math.floor(i / CHUNK_SIZE) + 1,
                 chunkSize: chunk.length,
@@ -157,6 +159,7 @@ const persistImageRecords = async (records: PersistableImageRecord[], db: Awaite
         cleanupMs: elapsedMs(cleanupStartedAt),
     });
     await clearCollectionThumbnailCacheForImages(records.map((record) => record.id));
+    return outdatedThumbnails;
 };
 
 const clearFacetRelatedStatsCache = async () => {
@@ -257,16 +260,17 @@ export const insertImage = async (image: AIImage) => {
     });
 };
 
-export const insertImagesBatch = async (images: AIImage[]) => {
-    if (isBrowserMockMode()) return;
+/** Returns how many of the images were overwritten on disk and still have their old thumbnail. */
+export const insertImagesBatch = async (images: AIImage[]): Promise<number> => {
+    if (isBrowserMockMode()) return 0;
 
-    if (images.length === 0) return;
+    if (images.length === 0) return 0;
     const insertStartedAt = liveWatchNow();
 
-    await dbMutex.dispatch(async () => {
+    const outdatedThumbnails = await dbMutex.dispatch(async () => {
         const db = await getDb();
         const records = images.map(buildPersistableImageRecord);
-        await persistImageRecords(records, db);
+        return persistImageRecords(records, db);
     });
 
     infoLiveWatchPerf('insertImagesBatch complete', {
@@ -276,6 +280,7 @@ export const insertImagesBatch = async (images: AIImage[]) => {
 
     // rebuildFacetCache() is no longer called automatically per batch to avoid O(N^2) behavior during syncs.
     // It should be called once at the end of the sync/import process.
+    return outdatedThumbnails;
 };
 
 export interface ImagePathIdentityMove {

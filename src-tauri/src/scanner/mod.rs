@@ -87,6 +87,11 @@ pub async fn scan_images_bulk(
             |candidate| known_media.contains(candidate),
         )?;
         drop(known_media);
+        let stored_sources = if skip_thumbnail || thumbnail_dir.is_none() {
+            utils::StoredSources::empty()
+        } else {
+            utils::StoredSources::read(crate::db::resolve_db_path(&app), &paths)
+        };
         let app_clone = app.clone();
         SCAN_POOL.install(move || {
             let total = paths.len();
@@ -97,12 +102,13 @@ pub async fn scan_images_bulk(
                 .par_iter()
                 .map(|path| {
                     // println!("[Bulk] About to scan: {}", path); // Comment out to reduce log spam
-                    let res = core::scan_image_internal(
+                    let res = core::scan_image_with_stored_source(
                         path.clone(),
                         thumbnail_dir.clone(),
                         skip_thumbnail,
                         extract_workflow,
                         default_tool.clone(),
+                        stored_sources.get(path),
                     )
                     // Capture the error in the result instead of swallowing it
                     .unwrap_or_else(|e| ScanResult {

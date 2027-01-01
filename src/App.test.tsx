@@ -2492,6 +2492,43 @@ describe('App orchestration', () => {
             act(() => removeLoadedImages(['hidden-control']));
             expect(viewerIsOpen()).toBe(false);
         });
+
+        const startOpeningReference = () => {
+            const reading = createDeferred<AIImage | null>();
+            mocks.getImageWithFullMetadata.mockReturnValueOnce(reading.promise);
+            let opening: Promise<boolean> = Promise.resolve(false);
+            act(() => {
+                opening = requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('hidden-control');
+            });
+            return { reading, opening };
+        };
+
+        it('stays closed when a reference was still loading as the last image went', async () => {
+            await openViewer(['a'], 0);
+            const { reading, opening } = startOpeningReference();
+            act(() => removeLoadedImages(['a']));
+            expect(viewerIsOpen()).toBe(false);
+
+            await act(async () => {
+                reading.resolve(image('hidden-control'));
+                expect(await opening).toBe(false);
+            });
+            expect(viewerIsOpen()).toBe(false);
+        });
+
+        it('still opens a loading reference when the viewer moved on to another image', async () => {
+            await openViewer(['a', 'b'], 0);
+            const { reading, opening } = startOpeningReference();
+            act(() => removeLoadedImages(['a']));
+            expect(captured.viewer?.image.id).toBe('b');
+
+            // The user is still in the viewer, so the click on the reference still counts.
+            await act(async () => {
+                reading.resolve(image('hidden-control'));
+                expect(await opening).toBe(true);
+            });
+            expect(captured.viewer?.image.id).toBe('hidden-control');
+        });
     });
 
     it('retains an inert runtime view during the grace period and cleans it before the gate', async () => {
@@ -2809,6 +2846,33 @@ describe('App orchestration', () => {
         await act(async () => deferred.resolve(image('hidden-control')));
         await expect(navigation).resolves.toBe(false);
         expect(view.container.querySelector('[data-testid="image-viewer"]')).toBeNull();
+    });
+
+    it.each([
+        ['shows an error when the reference the user waits for fails to load', false],
+        ['shows no error when a reference fails to load after the viewer closed', true],
+    ])('%s', async (_name, closesFirst) => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const reading = createDeferred<AIImage | null>();
+        mocks.getImageWithFullMetadata.mockReturnValueOnce(reading.promise);
+        render(<App />);
+        act(() => requireProbe(captured.appLayout, 'AppLayout').setSelectedImageIndex(0));
+        await waitFor(() => expect(captured.viewer?.image.id).toBe('one'));
+        let opening: Promise<boolean> = Promise.resolve(true);
+        act(() => {
+            opening = requireProbe(captured.viewer, 'ImageViewer').onOpenReferencedImage('hidden-control');
+        });
+        if (closesFirst) act(() => requireProbe(captured.viewer, 'ImageViewer').onClose());
+
+        await act(async () => {
+            reading.reject(new Error('read failed'));
+            expect(await opening).toBe(false);
+        });
+
+        const errorToast = ['Failed to open the referenced image.', 'error'];
+        if (closesFirst) expect(mocks.addToast).not.toHaveBeenCalledWith(...errorToast);
+        else expect(mocks.addToast).toHaveBeenCalledWith(...errorToast);
+        consoleError.mockRestore();
     });
 
     it('stays closed after privacy preparation when a reference was still loading', async () => {

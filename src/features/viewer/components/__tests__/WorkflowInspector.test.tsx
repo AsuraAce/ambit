@@ -1262,7 +1262,10 @@ describe('WorkflowInspector display source', () => {
         const answer = deferGraph();
         const { shown } = renderRecording(imageWithBothChunks());
 
-        expect(screen.getByText('Reading the node list…')).toBeTruthy();
+        // A quick answer shows no reading line: it would blink on every step to another image (#525).
+        expect(screen.queryByText('Reading the node list…')).toBeNull();
+        expect(screen.queryByText(/No workflow data/)).toBeNull();
+        expect(await screen.findByText('Reading the node list…')).toBeTruthy();
         // A count of 0 would claim the file has no nodes.
         expect(screen.queryByText(/^\d+ nodes?/)).toBeNull();
         await answer({ status: 'ok', data: workflowGraphReport });
@@ -1311,8 +1314,7 @@ describe('WorkflowInspector display source', () => {
 
         it('never shows the workflow found in the file before the source of the full record', async () => {
             const view = renderRecording(galleryRow(), true);
-            await flush();
-            expect(screen.getByText('Reading the node list…')).toBeTruthy();
+            expect(await screen.findByText('Reading the node list…')).toBeTruthy();
             expect(scanImageWorkflow).not.toHaveBeenCalled();
 
             view.show(imageWithBothChunks(), false);

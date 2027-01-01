@@ -124,6 +124,25 @@ describe('SmartImage', () => {
         expect(img.getAttribute('src')).toBe('asset://C:/library/source.png');
     });
 
+    // A grid thumbnail source carries a version token (#627), which is not part of the file name.
+    it('keeps the version token through retries and out of the filename', async () => {
+        vi.useFakeTimers();
+        render(<SmartImage src="http://asset.localhost/C%3A/library/Broken.png?v=1000-20" alt="Broken image" />);
+
+        for (const delay of [500, 1000, 2000]) {
+            await act(async () => {
+                fireEvent.error(screen.getByAltText('Broken image'));
+                await vi.advanceTimersByTimeAsync(delay);
+            });
+        }
+        expect(screen.getByAltText('Broken image').getAttribute('src')).toBe(
+            'http://asset.localhost/C:/library/Broken.png?v=1000-20&retry=3'
+        );
+        fireEvent.error(screen.getByAltText('Broken image'));
+
+        expect(screen.getByText('Broken.png')).toBeTruthy();
+    });
+
     it('surfaces terminal load failures with the decoded filename', async () => {
         vi.useFakeTimers();
         const onImageError = vi.fn();

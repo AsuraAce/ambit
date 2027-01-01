@@ -8,6 +8,7 @@ const mockGetImageWithFullMetadata = vi.fn();
 const mockMetadataSidebar = vi.fn();
 
 vi.mock('framer-motion', () => ({
+    useIsPresent: () => true,
     motion: {
         div: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>{children}</div>,
     },

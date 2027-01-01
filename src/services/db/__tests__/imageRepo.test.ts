@@ -149,7 +149,7 @@ describe('imageRepo batch removal', () => {
         };
         getDbMock.mockResolvedValue(db);
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
 
         const { insertImagesBatch } = await import('../imageRepo');
         await insertImagesBatch([
@@ -308,7 +308,7 @@ describe('imageRepo batch removal', () => {
         } = await import('../imageRepo');
 
         await expect(insertImage(browserImages[0])).resolves.toBeUndefined();
-        await expect(insertImagesBatch([browserImages[0]])).resolves.toBeUndefined();
+        await expect(insertImagesBatch([browserImages[0]])).resolves.toBe(0);
         await expect(
             moveImagePathIdentities([
                 { oldId: 'regular', newId: 'moved', thumbnailPath: 'thumb.webp', thumbnailSource: 'ambit' },
@@ -454,7 +454,7 @@ describe('imageRepo batch removal', () => {
         getDbMock.mockResolvedValue(db);
 
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
 
         const { insertImagesBatch } = await import('../imageRepo');
         await insertImagesBatch([
@@ -482,7 +482,7 @@ describe('imageRepo batch removal', () => {
         getDbMock.mockResolvedValue(db);
 
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
 
         const { insertImagesBatch } = await import('../imageRepo');
         await insertImagesBatch([
@@ -600,7 +600,7 @@ describe('imageRepo batch removal', () => {
         getDbMock.mockResolvedValue(db);
 
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
 
         const { insertImagesBatch } = await import('../imageRepo');
         await insertImagesBatch([
@@ -897,7 +897,7 @@ describe('imageRepo batch removal', () => {
         };
         getDbMock.mockResolvedValue(db);
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
 
         const { insertImage } = await import('../imageRepo');
         await insertImage({
@@ -1988,7 +1988,7 @@ describe('imageRepo batch removal', () => {
         };
         getDbMock.mockResolvedValue(db);
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const { removeImagesFromLibrary, restoreRemovedImages } = await import('../imageRepo');
 
@@ -2014,7 +2014,7 @@ describe('imageRepo batch removal', () => {
         const db = { select: vi.fn(), execute: vi.fn() };
         getDbMock.mockResolvedValue(db);
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
         const { insertImage, moveImagePathIdentities } = await import('../imageRepo');
         const minimal = {
             id: 'C:/minimal.png',
@@ -2232,7 +2232,7 @@ describe('imageRepo batch removal', () => {
         const db = { select: vi.fn(), execute: vi.fn() };
         getDbMock.mockResolvedValue(db);
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 2 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 2, outdatedThumbnails: 1 } });
         const { insertImagesBatch } = await import('../imageRepo');
         const rich = (id: string, userMasked: boolean): AIImage => ({
             id,
@@ -2260,7 +2260,8 @@ describe('imageRepo batch removal', () => {
             originalState: { isFavorite: true },
             isCorrupt: true,
         });
-        await insertImagesBatch([rich('C:/true.png', true), rich('C:/false.png', false)]);
+        // The import starts the healer from this count.
+        await expect(insertImagesBatch([rich('C:/true.png', true), rich('C:/false.png', false)])).resolves.toBe(1);
         const records = vi.mocked(commands.saveImagesBatch).mock.calls[0][0];
         expect(records[0]).toMatchObject({
             fileSize: 4,
@@ -2436,7 +2437,7 @@ describe('imageRepo batch removal', () => {
         getDbMock.mockResolvedValue(db);
         scanImageNativeMock.mockResolvedValue(null);
         const { commands } = await import('../../../bindings');
-        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: 1 });
+        vi.mocked(commands.saveImagesBatch).mockResolvedValue({ status: 'ok', data: { saved: 1, outdatedThumbnails: 0 } });
         const { insertImage, updateImageMetadataFields, revertImageMetadata, getAllImages, getImageWithFullMetadata } =
             await import('../imageRepo');
 

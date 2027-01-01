@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { AIImage } from '../../../types';
 import { SmartImage } from '../../library/components/SmartImage';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 
 interface ImageCanvasProps {
     image: AIImage;
@@ -30,6 +31,9 @@ interface ImageCanvasProps {
         onDoubleClick: (e: React.MouseEvent) => void;
     };
 }
+
+/** Panning cancels the mousedown, and then the clicked button does not take the focus from an open text field. */
+const keepFromPanning = (e: React.MouseEvent) => e.stopPropagation();
 
 export const ImageCanvas: React.FC<ImageCanvasProps> = ({
     image,
@@ -103,6 +107,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
                     type="button"
                     aria-label="Previous Image (Left Arrow)"
                     disabled={!canNavigatePrevious}
+                    onMouseDown={keepFromPanning}
                     onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
                     }}
@@ -132,7 +137,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
                     >
                         <SmartImage
                             src={image.url}
-                            fallbackSrc={image.thumbnailUrl}
+                            fallbackSrc={image.thumbnailUrl === image.url ? undefined : getThumbnailSrc(image)}
                             alt={image.metadata.positivePrompt}
                             draggable={false}
                             objectFit="contain"
@@ -147,6 +152,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
                     type="button"
                     aria-label="Next Image (Right Arrow)"
                     disabled={!canNavigateNext}
+                    onMouseDown={keepFromPanning}
                     onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
                     }}

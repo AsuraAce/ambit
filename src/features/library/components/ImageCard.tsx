@@ -7,6 +7,7 @@ import { SmartImage } from '../../../features/library/components/SmartImage';
 import { formatModelName, readModelName } from '../../../utils/formatUtils';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
 import { getInvokeImageAssetLabel } from '../../../utils/invokeImageSource';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 
 interface ImageCardProps {
     image: AIImage;
@@ -99,8 +100,8 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                     </div>
                 ) : (
                     <SmartImage
-                        src={image.thumbnailUrl}
-                        fallbackSrc={isVideo ? undefined : image.url}
+                        src={getThumbnailSrc(image)}
+                        fallbackSrc={isVideo || image.thumbnailUrl === image.url ? undefined : image.url}
                         microSrc={image.microThumbnail}
                         alt={image.filename}
                         onImageError={onImageError}
