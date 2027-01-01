@@ -1348,13 +1348,21 @@ fn optimize_thumbnail_candidate(
         Ok(metadata) => metadata,
     };
 
-    match super::generate_thumbnail_for_repair(
+    let generated = super::generate_thumbnail_for_repair(
         &candidate.path,
         thumbnail_dir,
         force || candidate.requires_reencode,
         candidate.thumbnail_path.as_deref(),
         &source,
-    ) {
+    );
+    thumbnail_item_result(candidate, generated)
+}
+
+fn thumbnail_item_result(
+    candidate: &ThumbnailCandidate,
+    generated: Result<super::ThumbnailResult, String>,
+) -> ThumbnailItemResult {
+    match generated {
         Ok(thumbnail) => ThumbnailItemResult::Success {
             row: candidate.row(),
             thumbnail_path: thumbnail.thumbnail_path,
@@ -1362,6 +1370,8 @@ fn optimize_thumbnail_candidate(
             reused: thumbnail.was_cached,
             processing_ms: thumbnail.processing_ms,
         },
+        // Nothing is saved for a skipped row, so it stays queued without a failure or a backoff.
+        Err(error) if error == super::SOURCE_CHANGED_ERROR => ThumbnailItemResult::Skipped,
         Err(error) => ThumbnailItemResult::Failed {
             row: candidate.row(),
             error,
@@ -5057,6 +5067,28 @@ mod tests {
                 .expect("failure counts");
             assert_eq!(failures, 0, "{change}");
         }
+    }
+
+    #[test]
+    fn source_written_during_the_encode_is_not_recorded_as_a_broken_image() {
+        // A failure would put the image in backoff and report it as needing attention, although the
+        // next run can read it (#627). Any other error still counts.
+        let conn = setup_queue_db();
+        insert_image(&conn, "busy", None, None, 0, 10);
+        let candidate = fetch_thumbnail_candidates(&conn, false, None, 1, 10_000)
+            .expect("fetch candidate")
+            .pop()
+            .expect("candidate");
+        let result_for = |error: &str| thumbnail_item_result(&candidate, Err(error.to_string()));
+
+        assert!(matches!(
+            result_for(super::super::SOURCE_CHANGED_ERROR),
+            ThumbnailItemResult::Skipped
+        ));
+        assert!(matches!(
+            result_for("Failed to save thumbnail: disk full"),
+            ThumbnailItemResult::Failed { .. }
+        ));
     }
 
     #[test]

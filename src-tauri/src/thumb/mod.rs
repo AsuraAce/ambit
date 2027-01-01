@@ -121,6 +121,38 @@ fn thumbnail_write_path(
     }
 }
 
+/// The source was written again while its thumbnail was made. Not a broken image: the caller drops
+/// the result and the image is tried again.
+pub(crate) const SOURCE_CHANGED_ERROR: &str = "source_changed_while_making_thumbnail";
+
+/// Puts a finished thumbnail in its slot in one step. The slot can be the one a row points to,
+/// because the row may have moved since the caller read it, so it must never hold half a file.
+/// A crash can leave the temporary file behind; orphan cleanup removes it.
+fn replace_thumbnail(
+    thumb_path: &Path,
+    data: &[u8],
+    source_path: &Path,
+    source: &fs::Metadata,
+) -> Result<(), String> {
+    let temp_path = thumb_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let save_error = |error: std::io::Error| format!("Failed to save thumbnail: {error}");
+    let result = fs::write(&temp_path, data)
+        .map_err(save_error)
+        .and_then(|()| {
+            let is_unchanged = fs::metadata(source_path).is_ok_and(|now| {
+                now.len() == source.len() && now.modified().ok() == source.modified().ok()
+            });
+            if !is_unchanged {
+                return Err(SOURCE_CHANGED_ERROR.to_string());
+            }
+            fs::rename(&temp_path, thumb_path).map_err(save_error)
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
 /// Reuses the thumbnail in the slot the row points to (`current_thumbnail_path`), or without one a
 /// cached file made after `source` was last written. `force` always makes a new one, in the slot
 /// the row does not point to, so the current one stays usable if that fails.
@@ -198,8 +230,7 @@ pub(crate) fn generate_thumbnail_for_repair(
         let encoder = webp::Encoder::from_rgba(rgba.as_raw(), width, height);
         let webp_data = encoder.encode(85.0);
 
-        fs::write(&thumb_path, &*webp_data)
-            .map_err(|error| format!("Failed to save thumbnail: {error}"))?;
+        replace_thumbnail(&thumb_path, &webp_data, Path::new(path), source)?;
 
         processing_ms = generation_started_at.elapsed().as_millis();
 
@@ -480,8 +511,107 @@ mod tests {
             fs::read(&existing.thumbnail_path).expect("preserved thumbnail bytes"),
             b"known-good-thumbnail"
         );
+        // The slot being written can be in use too: the caller's path for the row may be old.
+        assert_eq!(
+            fs::read(&inactive_path).expect("written slot bytes"),
+            b"inactive-slot"
+        );
+        assert_eq!(file_count(&thumbnail_dir), 2, "no temporary file stays");
 
         drop(destination_lock);
         fs::remove_dir_all(temp_dir).expect("clean up test directory");
+    }
+
+    fn file_count(dir: &Path) -> usize {
+        fs::read_dir(dir).expect("thumbnail folder").count()
+    }
+
+    /// A folder with a source image, and its thumbnail slot holding `b"old thumbnail"`.
+    fn slot_in_use(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ambit_{name}_{nonce}"));
+        let thumbnail_dir = root.join("thumbs");
+        fs::create_dir_all(&thumbnail_dir).expect("thumbnail folder");
+        let source = root.join("source.png");
+        ImageBuffer::from_pixel(8, 8, Rgba([0_u8, 255, 0, 255]))
+            .save(&source)
+            .expect("source image");
+        let slot = get_thumbnail_path(
+            source.to_str().expect("source path"),
+            thumbnail_dir.to_str().expect("thumbnail path"),
+        );
+        fs::write(&slot, b"old thumbnail").expect("slot in use");
+        (root, source, slot)
+    }
+
+    #[test]
+    fn thumbnail_is_replaced_in_one_step_so_a_slot_in_use_never_holds_half_a_file() {
+        // The healer can hold an old path for the row and write the slot the row moved to. A reader
+        // that has that file open must keep the whole old picture; a truncating write empties it.
+        use std::io::Read;
+        let (root, source, slot) = slot_in_use("slot_replaced");
+        let mut reader = fs::File::open(&slot).expect("open slot in use");
+
+        generate_thumbnail_for_repair(
+            source.to_str().expect("source path"),
+            slot.parent()
+                .and_then(Path::to_str)
+                .expect("thumbnail path"),
+            true,
+            None,
+            &fs::metadata(&source).expect("source metadata"),
+        )
+        .expect("new thumbnail");
+
+        let mut seen = Vec::new();
+        reader.read_to_end(&mut seen).expect("read open slot");
+        assert_eq!(seen, b"old thumbnail");
+        assert_ne!(fs::read(&slot).expect("new slot bytes"), b"old thumbnail");
+        assert_eq!(file_count(slot.parent().expect("folder")), 1);
+        drop(reader);
+        fs::remove_dir_all(root).expect("clean up test directory");
+    }
+
+    #[test]
+    fn source_written_during_the_encode_does_not_replace_the_thumbnail() {
+        // What was decoded may be half of the old and half of the new picture.
+        let (root, source, slot) = slot_in_use("source_changed");
+        let before = fs::metadata(&source).expect("metadata before the encode");
+        for (case, size, modified) in [
+            ("other size", 64, before.modified().expect("source time")),
+            (
+                "other time",
+                8,
+                before.modified().expect("source time") + Duration::from_millis(500),
+            ),
+        ] {
+            ImageBuffer::from_pixel(size, size, Rgba([0_u8, 255, 0, 255]))
+                .save(&source)
+                .expect("source written again");
+            set_modified(&source, modified);
+
+            let error = generate_thumbnail_for_repair(
+                source.to_str().expect("source path"),
+                slot.parent()
+                    .and_then(Path::to_str)
+                    .expect("thumbnail path"),
+                true,
+                None,
+                &before,
+            )
+            .expect_err(case);
+
+            assert_eq!(error, SOURCE_CHANGED_ERROR, "{case}");
+            assert_eq!(
+                fs::read(&slot).expect("slot bytes"),
+                b"old thumbnail",
+                "{case}"
+            );
+            assert_eq!(file_count(slot.parent().expect("folder")), 1, "{case}");
+        }
+        fs::remove_dir_all(root).expect("clean up test directory");
     }
 }
