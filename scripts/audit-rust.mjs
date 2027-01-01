@@ -19,7 +19,7 @@ const ignoredAdvisories = new Map([
     ],
     // Name the version when the lockfile holds several: `cargo tree --invert` needs it, and it fails
     // once that version is gone, so the entry has to be removed. Never list a version that has a fix.
-    ...['RUSTSEC-2026-0724', 'RUSTSEC-2026-0740'].map((id) => [
+    ...['RUSTSEC-2026-0724', 'RUSTSEC-2026-0740', 'RUSTSEC-2026-0752'].map((id) => [
         id,
         {
             packageName: 'zbus@3.15.2',
