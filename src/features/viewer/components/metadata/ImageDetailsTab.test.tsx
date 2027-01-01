@@ -119,4 +119,36 @@ describe('ImageDetailsTab', () => {
         expect(screen.queryByText('Date')).toBeNull();
         expect(screen.queryByText('Captured')).toBeNull();
     });
+
+    // The palette is read again on every step: a pulse for each quick read would flicker (#525).
+    it('pulses the palette only once its read is slow, and never offers colours of another image meanwhile', async () => {
+        const image: AIImage = {
+            id: 'next',
+            url: 'next.png',
+            thumbnailUrl: 'next.png',
+            filename: 'next.png',
+            width: 10,
+            height: 10,
+            timestamp: 1,
+            isFavorite: false,
+            metadata: {
+                tool: GeneratorTool.UNKNOWN,
+                model: '',
+                seed: 0,
+                steps: 0,
+                cfg: 0,
+                sampler: '',
+                positivePrompt: '',
+                negativePrompt: '',
+            },
+        };
+        const { container } = render(
+            <ImageDetailsTab image={image} collections={[]} notes="" setNotes={vi.fn()} palette={['#abcdef']} isPaletteLoading />
+        );
+
+        expect(container.querySelector('.animate-pulse')).toBeNull();
+        expect(screen.queryByText('No palette extracted')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Copy Color #abcdef' })).toBeNull();
+        await waitFor(() => expect(container.querySelector('.animate-pulse')).not.toBeNull());
+    });
 });

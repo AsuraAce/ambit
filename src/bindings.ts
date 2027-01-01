@@ -29,7 +29,7 @@ async deleteApiKey() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async saveImagesBatch(images: ImageRecord[]) : Promise<Result<number, string>> {
+async saveImagesBatch(images: ImageRecord[]) : Promise<Result<SavedImagesResult, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("save_images_batch", { images }) };
 } catch (e) {
@@ -1163,6 +1163,11 @@ export type ReparseBatchResult = { processed: number; updated: number; errors: n
 export type ReparseJobResult = { processed: number; updated: number; errors: number; wasCancelled: boolean }
 export type ResolutionResult = { resolvedCount: number; harvestedCount: number; failedCount: number; namedFallbackCount: number; unknownCount: number }
 export type ResourcePurgeResult = { removedModels: number; preservedModels: number; removedScannedFiles: number; refreshedFacets: number; resources: FacetResourceTouches }
+export type SavedImagesResult = { saved: number; 
+/**
+ * Overwritten images saved without a new thumbnail, so they still show the old picture.
+ */
+outdatedThumbnails: number }
 export type ScanResult = { width: number; height: number; size: number; modified: number; thumbnail: string; 
 /**
  * Base64 encoded 32px WebP micro-thumbnail for instant previews

@@ -26,6 +26,7 @@ import { getEffectiveMaskedKeywords } from '../utils/maskingUtils';
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { getInvokeOwnerQueryScopeKey } from '../utils/invokeOwnerQueryScope';
 import { hasMatchingPrivacyScope } from '../utils/privacyQueryScope';
+import { loadAndKeepOutdated } from '../utils/imageQueryCache';
 
 // Privacy enabled, masking mode and masked keywords start at these indexes of each stats key.
 const FACETS_KEY_PRIVACY_AT = 5;
@@ -261,6 +262,8 @@ export const useLibraryStatsQuery = ({
                 countOneSearchAtATime: useLibraryStore.getState().isOwnerCacheRepairing,
             });
         },
+        // A change saved during the first load reloads the query once afterwards (#769).
+        persister: (load, context, query) => loadAndKeepOutdated(context.client, query, async () => load(context)),
         placeholderData: retainWithinPrivacyScope(facetsQueryKey, FACETS_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded && !areFacetsHeldForRepair,
@@ -289,6 +292,7 @@ export const useLibraryStatsQuery = ({
             const { where, params, collectionId, loraName } = queryInput!;
             return getLibraryStatsSummary(where, params, collectionId, loraName);
         },
+        persister: (load, context, query) => loadAndKeepOutdated(context.client, query, async () => load(context)),
         placeholderData: retainWithinPrivacyScope(statsSummaryQueryKey, STATS_SUMMARY_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded && !isOwnerCacheRepairing,
@@ -382,6 +386,7 @@ export const useLibraryStatsQuery = ({
 
             return finalValidNames;
         },
+        persister: (load, context, query) => loadAndKeepOutdated(context.client, query, async () => load(context)),
         placeholderData: retainWithinPrivacyScope(validNamesQueryKey, VALID_NAMES_KEY_PRIVACY_AT),
         staleTime: 1000 * 60 * 5,
         enabled: settingsLoaded,

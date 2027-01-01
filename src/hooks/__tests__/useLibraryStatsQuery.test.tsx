@@ -1057,4 +1057,101 @@ describe('useLibraryStatsQuery valid facets', () => {
         await waitFor(() => expect(searchRepoMocks.getBrowserMockKeywordStats).toHaveBeenCalled());
         expect(result.current.data.stats.keywordStats).toEqual([]);
     });
+
+    // A first load goes on when a reload is asked for, and its end clears the outdated mark. Its read can be
+    // older than the change, so a removed image stayed in the counts for up to 5 minutes (#769).
+    describe('a change saved during a first load', () => {
+        const renderWithClient = () => {
+            const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+            const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+            const { result } = renderHook(
+                () =>
+                    useLibraryStatsQuery({
+                        filters: { ...createDefaultFilters(), favoritesOnly: true },
+                        settings,
+                        privacyEnabled: false,
+                        allCollections: [],
+                        keywordStatsEnabled: true,
+                    }),
+                { wrapper }
+            );
+            return { queryClient, result };
+        };
+        type HookData = ReturnType<typeof useLibraryStatsQuery>['data'];
+
+        const withCheckpoint = (count: number): Facets => ({ ...emptyFacets, checkpoints: [{ name: 'Flux', count }] });
+        const cases: Array<{
+            name: string;
+            read: ReturnType<typeof vi.fn>;
+            before: unknown;
+            after: unknown;
+            shown: (data: HookData) => unknown;
+        }> = [
+            {
+                name: 'filter counts',
+                read: searchRepoMocks.getFacets,
+                before: withCheckpoint(2),
+                after: withCheckpoint(1),
+                shown: (data) => data.facets,
+            },
+            {
+                name: 'summary',
+                read: searchRepoMocks.getLibraryStatsSummary,
+                before: { ...emptySummary, totalImages: 2 },
+                after: { ...emptySummary, totalImages: 1 },
+                shown: (data) => ({ ...emptySummary, totalImages: data.stats.totalImages }),
+            },
+            {
+                name: 'valid names',
+                read: searchRepoMocks.getValidFacetNames,
+                before: validNames,
+                after: { ...validNames, checkpoints: [] },
+                shown: (data) => data.validNames,
+            },
+        ];
+
+        it.each(cases)('reads the $name once more, however many changes were saved', async ({ read, before, after, shown }) => {
+            const firstLoad = createDeferred<unknown>();
+            read.mockReturnValueOnce(firstLoad.promise).mockResolvedValue(after);
+            const { queryClient, result } = renderWithClient();
+            await waitFor(() => expect(read).toHaveBeenCalledOnce());
+
+            act(() => {
+                for (let change = 0; change < 3; change++) void queryClient.invalidateQueries({ queryKey: ['libraryStats'] });
+            });
+            // The running load is not joined by another: these scans are slow on a large library.
+            expect(read).toHaveBeenCalledOnce();
+            await act(async () => firstLoad.resolve(before));
+
+            await waitFor(() => expect(shown(result.current.data)).toEqual(after));
+            await act(() => waitForMs(20));
+            expect(read).toHaveBeenCalledTimes(2);
+        });
+
+        it.each(cases)('reads the $name only once without a change', async ({ read, before, shown }) => {
+            read.mockResolvedValue(before);
+            const { result } = renderWithClient();
+
+            await waitFor(() => expect(shown(result.current.data)).toEqual(before));
+            await act(() => waitForMs(20));
+            expect(read).toHaveBeenCalledOnce();
+        });
+
+        it('starts the keyword scan only for the summary that includes the change', async () => {
+            const firstLoad = createDeferred<LibraryStatsSummary>();
+            const reload = createDeferred<LibraryStatsSummary>();
+            searchRepoMocks.getLibraryStatsSummary.mockReturnValueOnce(firstLoad.promise).mockReturnValueOnce(reload.promise);
+            const { queryClient } = renderWithClient();
+            await waitFor(() => expect(searchRepoMocks.getLibraryStatsSummary).toHaveBeenCalledOnce());
+
+            act(() => void queryClient.invalidateQueries({ queryKey: ['libraryStats'] }));
+            await act(async () => firstLoad.resolve(emptySummary));
+            await waitFor(() => expect(searchRepoMocks.getLibraryStatsSummary).toHaveBeenCalledTimes(2));
+            await act(() => waitForMs(20));
+            expect(searchRepoMocks.getKeywordStats).not.toHaveBeenCalled();
+
+            await act(async () => reload.resolve(emptySummary));
+            await waitFor(() => expect(searchRepoMocks.getKeywordStats).toHaveBeenCalledOnce());
+        });
+    });
 });

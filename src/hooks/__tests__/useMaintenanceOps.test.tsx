@@ -197,6 +197,8 @@ describe('useMaintenanceOps metadata recovery', () => {
                 answer({ positivePrompt: 'Recovered prompt' });
                 await recovering;
             });
+            expect(result.current.isRecoveringMetadata).toBe(false);
+            return recovering;
         };
 
         it('keeps edits made to other fields', async () => {
@@ -238,6 +240,20 @@ describe('useMaintenanceOps metadata recovery', () => {
             expect(loadedImages).toEqual([edited]);
             expect(mockAddToast.mock.calls).toEqual([['AI Prompt Recovery failed. Please try again.', 'error']]);
             error.mockRestore();
+        });
+
+        // The backend scope already belongs to the new owner, so the prompt must not be saved or shown (#715).
+        it('drops the answer when an InvokeAI owner switch started meanwhile', async () => {
+            try {
+                const recovered = await recoverAfter(startOwnerSwitchForTest);
+
+                expect(mockUpdateImageMetadataFields).not.toHaveBeenCalled();
+                expect(loadedImages).toEqual([edited]);
+                expect(mockAddToast.mock.calls).toEqual([[OWNER_SWITCH_TOAST, 'info']]);
+                expect(recovered).toBe(false);
+            } finally {
+                endOwnerSwitchForTest();
+            }
         });
     });
 

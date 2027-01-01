@@ -25,6 +25,7 @@ import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { normalizeCollectionScope } from '../utils/filterState';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
 import { cancelFirstLoads, removeImagesFromQueryCaches } from '../utils/imageQueryCache';
+import { showCollectionFieldWrite } from '../utils/collectionFieldWrites';
 
 interface UseCollectionOperationsProps {
     collections: Collection[];
@@ -154,11 +155,12 @@ export const useCollectionOperations = ({
             }
 
             // Optimistic Update
-            setAllCollections((prev) => prev.map((c) => (c.id === id ? { ...c, filters: cleanFilters } : c)));
+            const write = showCollectionFieldWrite(setAllCollections, col, { filters: cleanFilters });
 
             try {
                 // If we are clearing filters (filters === undefined), we pass null/undefined to upsert
                 await upsertCollection({ ...col, filters: cleanFilters });
+                write.landed();
                 addToast(cleanFilters ? 'Filters updated' : 'Collection converted to static', 'success');
                 await refreshCollections();
                 if (cleanFilters) {
@@ -170,7 +172,7 @@ export const useCollectionOperations = ({
                 }
             } catch {
                 // Rollback
-                setAllCollections((prev) => prev.map((c) => (c.id === id ? col : c)));
+                write.rollBack();
                 addToast('Failed to update filters', 'error');
             }
         },
@@ -281,19 +283,19 @@ export const useCollectionOperations = ({
             if (!col) return;
 
             // Optimistic Update
-            setAllCollections((prev) =>
-                prev.map((c) =>
-                    c.id === id ? { ...c, name: newName, ...(c.source === 'invoke' ? { invokeNameOverridden: true } : {}) } : c
-                )
-            );
+            const write = showCollectionFieldWrite(setAllCollections, col, {
+                name: newName,
+                ...(col.source === 'invoke' ? { invokeNameOverridden: true } : {}),
+            });
 
             try {
                 await renameCollectionInDb(id, newName);
+                write.landed();
                 addToast('Collection renamed', 'success');
                 await refreshCollections();
             } catch {
                 // Rollback
-                setAllCollections((prev) => prev.map((c) => (c.id === id ? col : c)));
+                write.rollBack();
                 addToast('Failed to rename collection', 'error');
             }
         },
@@ -307,14 +309,15 @@ export const useCollectionOperations = ({
             if (!col) return;
 
             // Optimistic Update
-            setAllCollections((prev) => prev.map((c) => (c.id === id ? { ...c, color } : c)));
+            const write = showCollectionFieldWrite(setAllCollections, col, { color });
 
             try {
                 await upsertCollection({ ...col, color });
+                write.landed();
                 refreshCollections(true).catch((error) => console.error('[Collections] Refresh failed', error));
             } catch {
                 // Rollback
-                setAllCollections((prev) => prev.map((c) => (c.id === id ? col : c)));
+                write.rollBack();
             }
         },
         [addToast, collections, smartCollections, setAllCollections, refreshCollections]
@@ -329,18 +332,19 @@ export const useCollectionOperations = ({
             const newState = !col.isArchived;
 
             // Optimistic Update
-            setAllCollections((prev) => prev.map((c) => (c.id === id ? { ...c, isArchived: newState } : c)));
+            const write = showCollectionFieldWrite(setAllCollections, col, { isArchived: newState });
             if (activeCollectionId === id && newState) {
                 setFilters((prev) => ({ ...prev, collectionId: null }));
             }
 
             try {
                 await upsertCollection({ ...col, isArchived: newState });
+                write.landed();
                 addToast(newState ? 'Collection archived' : 'Collection unarchived', 'info');
                 refreshCollections(true).catch((error) => console.error('[Collections] Refresh failed', error));
             } catch {
                 // Rollback
-                setAllCollections((prev) => prev.map((c) => (c.id === id ? col : c)));
+                write.rollBack();
                 addToast('Failed to update archive status', 'error');
             }
         },
@@ -356,14 +360,15 @@ export const useCollectionOperations = ({
             const newState = !col.isPinned;
 
             // Optimistic Update
-            setAllCollections((prev) => prev.map((c) => (c.id === id ? { ...c, isPinned: newState } : c)));
+            const write = showCollectionFieldWrite(setAllCollections, col, { isPinned: newState });
 
             try {
                 await upsertCollection({ ...col, isPinned: newState });
+                write.landed();
                 refreshCollections(true).catch((error) => console.error('[Collections] Refresh failed', error));
             } catch {
                 // Rollback
-                setAllCollections((prev) => prev.map((c) => (c.id === id ? col : c)));
+                write.rollBack();
             }
         },
         [addToast, collections, smartCollections, setAllCollections, refreshCollections]
@@ -512,19 +517,17 @@ export const useCollectionOperations = ({
                     ? image.thumbnailUrl
                     : undefined
                 : image.thumbnailUrl || image.url;
-            const nextCollection: Collection = {
-                ...col,
+            const write = showCollectionFieldWrite(setAllCollections, col, {
                 customThumbnail: image.id,
                 thumbnail,
                 safeThumbnail: undefined,
                 thumbnailIsSensitive: isImageMasked(image, true, maskedKeywords),
                 thumbnailSourceKind: 'customImage',
-            };
-
-            setAllCollections((prev) => prev.map((c) => (c.id === collectionId ? { ...c, ...nextCollection } : c)));
+            });
 
             try {
                 await setCollectionCustomThumbnail(collectionId, image.id);
+                write.landed();
                 addToast('Thumbnail updated', 'success');
                 void refreshCollections(true).catch((error) => {
                     console.error('[Collections] Failed to reconcile collection thumbnail state', error);
@@ -533,7 +536,7 @@ export const useCollectionOperations = ({
                     console.error('[Collections] Failed to invalidate image queries after thumbnail update', error);
                 });
             } catch (e) {
-                setAllCollections((prev) => prev.map((c) => (c.id === collectionId ? col : c)));
+                write.rollBack();
                 console.error('[Collections] Failed to set collection thumbnail', e);
                 addToast('Failed to update thumbnail', 'error');
             }
@@ -550,23 +553,17 @@ export const useCollectionOperations = ({
                 return;
             }
 
-            setAllCollections((prev) =>
-                prev.map((c) =>
-                    c.id === id
-                        ? {
-                              ...c,
-                              customThumbnail: undefined,
-                              thumbnail: undefined,
-                              safeThumbnail: undefined,
-                              thumbnailIsSensitive: undefined,
-                              thumbnailSourceKind: 'dynamic',
-                          }
-                        : c
-                )
-            );
+            const write = showCollectionFieldWrite(setAllCollections, col, {
+                customThumbnail: undefined,
+                thumbnail: undefined,
+                safeThumbnail: undefined,
+                thumbnailIsSensitive: undefined,
+                thumbnailSourceKind: 'dynamic',
+            });
 
             try {
                 await setCollectionCustomThumbnail(id, null);
+                write.landed();
                 addToast('Thumbnail reset', 'info');
                 void refreshCollections(true).catch((error) => {
                     console.error('[Collections] Failed to reconcile collection thumbnail reset', error);
@@ -575,7 +572,7 @@ export const useCollectionOperations = ({
                     console.error('[Collections] Failed to invalidate image queries after thumbnail reset', error);
                 });
             } catch (e) {
-                setAllCollections((prev) => prev.map((c) => (c.id === id ? col : c)));
+                write.rollBack();
                 console.error('[Collections] Failed to reset collection thumbnail', e);
                 addToast('Failed to reset thumbnail', 'error');
             }

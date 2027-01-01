@@ -109,7 +109,7 @@ describe('processTargetedFiles', () => {
         vi.clearAllMocks();
         mocks.listen.mockResolvedValue(vi.fn());
         mocks.getThumbnailDir.mockResolvedValue(APP_THUMBNAIL_DIR);
-        mocks.insertImagesBatch.mockResolvedValue(undefined);
+        mocks.insertImagesBatch.mockResolvedValue(0);
         mocks.rebuildFacetCache.mockResolvedValue(0);
         mocks.dbSelect.mockResolvedValue([]);
         mocks.libraryPathsExist.mockImplementation(async (paths: string[]) => paths.map(() => false));
@@ -1766,6 +1766,61 @@ describe('processTargetedFiles', () => {
             expect(thumbnailWarning).toBeDefined();
             expect(thumbnailWarning?.join(' ')).not.toContain('live.png');
             warn.mockRestore();
+        });
+
+        const existingRow = (path: string, timestamp: number) =>
+            new Map([[path, { timestamp, fileSize: 4_000_000, metadataJson: '{}', isFavorite: false, isPinned: false }]]);
+        const noThumbnail = { thumbnail: undefined, thumbnailSource: undefined, thumbnailVersion: 0, microThumbnail: undefined };
+
+        // The scan makes an Ambit thumbnail for an image that has one from InvokeAI. Saving it would
+        // switch the row to Ambit's although nothing about the image changed.
+        it('keeps the thumbnail of an unchanged image when the scan made another one', async () => {
+            mocks.getExistingMetadata.mockResolvedValueOnce(existingRow('C:/library/live.png', 9000));
+            mocks.scanImagesBulk.mockResolvedValueOnce([scannedWithThumbnail('C:/library/live.png')]);
+
+            const result = await processTargetedFiles(['C:/library/live.png'], { forceRescan: true });
+
+            expect(mocks.insertImagesBatch).not.toHaveBeenCalled();
+            expect(result.needsThumbnailRepair).toBe(false);
+        });
+
+        // #627: nothing else starts the healer after a Live Watch import, so the old thumbnail
+        // would stay on screen until the next app start.
+        it('asks for the healer when an overwritten image got no new thumbnail', async () => {
+            mocks.getExistingMetadata.mockResolvedValueOnce(existingRow('C:/library/live.png', 1000));
+            mocks.scanImagesBulk.mockResolvedValueOnce([{ ...scannedWithThumbnail('C:/library/live.png'), ...noThumbnail }]);
+            mocks.insertImagesBatch.mockResolvedValueOnce(1);
+
+            const result = await processTargetedFiles(['C:/library/live.png'], { forceRescan: true });
+
+            expect(result.needsThumbnailRepair).toBe(true);
+        });
+
+        // The save decides with the rule that queues the thumbnail (2 s tolerance, unknown values are
+        // never a change). A stricter check here would start a healer run that finds nothing.
+        it.each([
+            ['a time rounded by less than 2 s', { timestamp: 7500 }],
+            ['no stored size', { fileSize: undefined }],
+        ])('does not ask for the healer for %s', async (_case, stored) => {
+            const path = 'C:/library/live.png';
+            mocks.getExistingMetadata.mockResolvedValueOnce(new Map([[path, { ...existingRow(path, 9000).get(path), ...stored }]]));
+            mocks.scanImagesBulk.mockResolvedValueOnce([{ ...scannedWithThumbnail(path), ...noThumbnail }]);
+            mocks.insertImagesBatch.mockResolvedValueOnce(0);
+
+            const result = await processTargetedFiles([path], { forceRescan: true });
+
+            expect(mocks.insertImagesBatch).toHaveBeenCalledTimes(1);
+            expect(result.needsThumbnailRepair).toBe(false);
+        });
+
+        it('does not ask for the healer when the image is unchanged', async () => {
+            mocks.getExistingMetadata.mockResolvedValueOnce(existingRow('C:/library/live.png', 9000));
+            mocks.scanImagesBulk.mockResolvedValueOnce([{ ...scannedWithThumbnail('C:/library/live.png'), thumbnailVersion: 0 }]);
+
+            const result = await processTargetedFiles(['C:/library/live.png'], { forceRescan: true });
+
+            expect(mocks.insertImagesBatch).not.toHaveBeenCalled();
+            expect(result.needsThumbnailRepair).toBe(false);
         });
 
         it('leaves a Live Watch burst over the cap to the healer, so a large drop imports as fast as before', async () => {

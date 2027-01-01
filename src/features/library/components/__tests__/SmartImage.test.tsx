@@ -68,6 +68,18 @@ describe('SmartImage', () => {
         expect(document.querySelector('img[aria-hidden="true"]')).toBeNull();
     });
 
+    // The viewer, slideshow and covers share this component; only grid tiles ask for the fade (#486).
+    it('keeps its own transition and never the thumbnail fade unless a tile asks for it', () => {
+        render(<SmartImage src="C:/library/plain.png" alt="Plain image" />);
+        const img = screen.getByAltText('Plain image');
+        expect(img.className).toContain('transition-all duration-500');
+
+        fireEvent.load(img);
+
+        expect(img.className).toContain('transition-all duration-500');
+        expect(img.className).not.toContain('thumbnail-fade-in');
+    });
+
     it('delays shimmer until slow loads need a placeholder', async () => {
         vi.useFakeTimers();
         const { container } = render(<SmartImage src="C:/library/slow.png" alt="Slow image" />);
@@ -110,6 +122,25 @@ describe('SmartImage', () => {
             await Promise.resolve();
         });
         expect(img.getAttribute('src')).toBe('asset://C:/library/source.png');
+    });
+
+    // A grid thumbnail source carries a version token (#627), which is not part of the file name.
+    it('keeps the version token through retries and out of the filename', async () => {
+        vi.useFakeTimers();
+        render(<SmartImage src="http://asset.localhost/C%3A/library/Broken.png?v=1000-20" alt="Broken image" />);
+
+        for (const delay of [500, 1000, 2000]) {
+            await act(async () => {
+                fireEvent.error(screen.getByAltText('Broken image'));
+                await vi.advanceTimersByTimeAsync(delay);
+            });
+        }
+        expect(screen.getByAltText('Broken image').getAttribute('src')).toBe(
+            'http://asset.localhost/C:/library/Broken.png?v=1000-20&retry=3'
+        );
+        fireEvent.error(screen.getByAltText('Broken image'));
+
+        expect(screen.getByText('Broken.png')).toBeTruthy();
     });
 
     it('surfaces terminal load failures with the decoded filename', async () => {

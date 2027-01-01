@@ -760,6 +760,23 @@ describe('VideoViewer', () => {
         expect(props.onClose).toHaveBeenCalledOnce();
     });
 
+    // #665: the tooltip swallowed the first Escape, so closing took two.
+    it('closes with one Escape while the tooltip of a viewer button is open, but not from a text field', () => {
+        const { props } = setup();
+        const closeButton = screen.getByRole('button', { name: 'Close Viewer (Esc)' });
+        fireEvent.mouseEnter(closeButton);
+        expect(screen.getByRole('tooltip')).toBeTruthy();
+        fireEvent.keyDown(screen.getByLabelText('Notes'), { key: 'Escape' });
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(props.onClose).not.toHaveBeenCalled();
+
+        fireEvent.mouseEnter(closeButton);
+        expect(screen.getByRole('tooltip')).toBeTruthy();
+        fireEvent.keyDown(document.body, { key: 'Escape' });
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(props.onClose).toHaveBeenCalledOnce();
+    });
+
     // #668: Enter pressed the card behind the viewer and opened its item again.
     it.each([
         ['a video', false],

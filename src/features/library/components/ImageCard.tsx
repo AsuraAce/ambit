@@ -7,6 +7,7 @@ import { SmartImage } from '../../../features/library/components/SmartImage';
 import { formatModelName, readModelName } from '../../../utils/formatUtils';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
 import { getInvokeImageAssetLabel } from '../../../utils/invokeImageSource';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 
 interface ImageCardProps {
     image: AIImage;
@@ -99,8 +100,8 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                     </div>
                 ) : (
                     <SmartImage
-                        src={image.thumbnailUrl}
-                        fallbackSrc={isVideo ? undefined : image.url}
+                        src={getThumbnailSrc(image)}
+                        fallbackSrc={isVideo || image.thumbnailUrl === image.url ? undefined : image.url}
                         microSrc={image.microThumbnail}
                         alt={image.filename}
                         onImageError={onImageError}
@@ -108,6 +109,7 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                         // lazy loading could hold a visible tile empty until a hover (#590, #621),
                         // including a tile that shows its original file because it has no thumbnail.
                         loading="eager"
+                        fadeInOnce
                         className={`w-full h-full transition-all duration-700 ease-spring
                 ${shouldBlur ? 'blur-xl scale-110 opacity-50' : 'group-hover:scale-110'}
                 ${isMissing || image.isDeleted ? 'grayscale opacity-50' : 'opacity-90 group-hover:opacity-100'}

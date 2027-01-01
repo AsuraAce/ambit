@@ -21,10 +21,12 @@ import { scanImageWorkflow } from '../../../services/metadataParser';
 import { updateImageWorkflow, updateImageWorkflowHint } from '../../../services/db/imageRepo';
 import { commands, type ComfyParserDiagnosticsReport, type ComfyWorkflowGraphReport, type WorkflowCanvasReport } from '../../../bindings';
 import { readModelName } from '../../../utils/formatUtils';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
 import { WorkflowPicture } from '../workflowGraph/WorkflowPicture';
+import { useSlowLoading } from '../hooks/useSlowLoading';
 import { buildComfySupportBundle, buildDiagnosticsClipboardPayload } from './comfySupportBundle';
 import {
     isWorkflowGraph,
@@ -896,6 +898,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
     const isAwaitingChunks = isImageLoading && !hasChunks;
     const isReadingGraph =
         isAwaitingChunks || (image.metadata.tool === GeneratorTool.COMFYUI && hasChunks && backendWorkflowGraph?.chunks !== originalChunks);
+    const isSlowGraph = useSlowLoading(isReadingGraph);
     const workflowGraphSource = isReadingGraph ? undefined : (backendGraphSource ?? fallbackWorkflowGraphSource);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- memos derived from this feed effects; a memoised value would change how often they run
     const workflowNodes = workflowGraphSource?.nodes ?? [];
@@ -1025,7 +1028,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
         const video = isVideoAsset(image);
         const src = video ? image.thumbnailUrl : image.url;
         if (!src) return null;
-        return { src, fallbackSrc: video ? undefined : image.thumbnailUrl || undefined, width: image.width, height: image.height };
+        const fallbackSrc = video || image.thumbnailUrl === image.url ? undefined : getThumbnailSrc(image) || undefined;
+        return { src, fallbackSrc, width: image.width, height: image.height };
     }, [image]);
     const graphButtonRef = React.useRef<HTMLButtonElement>(null);
     const undrawableRef = React.useRef<HTMLParagraphElement>(null);
@@ -1361,9 +1365,11 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                         ))}
                     </div>
                 ) : isReadingGraph ? (
-                    <p role="status" className="py-12 text-center text-xs text-gray-400">
-                        Reading the node list…
-                    </p>
+                    isSlowGraph ? (
+                        <p role="status" className="py-12 text-center text-xs text-gray-400">
+                            Reading the node list…
+                        </p>
+                    ) : null
                 ) : (
                     <div className="py-12 text-center border border-dashed border-gray-200 dark:border-white/5 rounded-xl mt-2">
                         {workflowNodes.length === 0 ? (

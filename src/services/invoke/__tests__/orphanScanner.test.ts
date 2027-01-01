@@ -373,6 +373,7 @@ describe('scanForOrphans', () => {
                 vi.mocked(insertImagesBatch).mockImplementationOnce(async (images) => {
                     await waitForRelease();
                     committedPaths.push(...images.map((image) => image.id));
+                    return 0;
                 });
             }
             const settled = vi.fn();

@@ -108,6 +108,8 @@ export const useMaintenanceOps = ({ refreshCollections, settings }: UseMaintenan
                     effectiveSystemPrompts,
                     effectiveAiThinkingMode
                 );
+                // An owner switch may have started during the wait; keep this check free of awaits before the save (#715).
+                if (refuseWriteDuringOwnerSwitch(addToast)) return false;
                 // The image may have been edited or reverted during the wait, so start from what is shown now (#677).
                 return await saveMetadataEdit(findLoadedImage(img.id) ?? img, 'positivePrompt', addToast, {
                     updates: { positivePrompt: recoveredMeta.positivePrompt ?? '' },

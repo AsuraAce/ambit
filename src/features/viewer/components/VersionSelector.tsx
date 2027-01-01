@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ArrowRight } from 'lucide-react';
 import { AIImage } from '../../../types';
+import { getThumbnailSrc } from '../../../utils/thumbnailUtils';
 
 interface VersionSelectorProps {
     versions: AIImage[];
@@ -34,7 +35,7 @@ export const VersionSelector: React.FC<VersionSelectorProps> = ({ versions, acti
                         }}
                         className={`relative group/thumb w-14 h-20 rounded-xl overflow-hidden border-2 transition-all duration-200 cursor-pointer ${isActive ? 'border-sage-500 scale-110 z-10 shadow-[0_0_15px_rgba(115,140,85,0.5)]' : 'border-transparent opacity-60 hover:opacity-100 hover:scale-105 hover:border-white/20'}`}
                     >
-                        <img src={v.thumbnailUrl} className="w-full h-full object-cover" alt="" aria-hidden="true" />
+                        <img src={getThumbnailSrc(v)} className="w-full h-full object-cover" alt="" aria-hidden="true" />
 
                         {/* Resolution Badge */}
                         <div className="absolute bottom-0 left-0 right-0 bg-black/70 text-[8px] text-white text-center py-0.5 font-mono">

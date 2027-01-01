@@ -292,7 +292,8 @@ describe('thumbnailService', () => {
     });
 
     it('cleans only thumbnail files that are not referenced by the database', async () => {
-        mocks.readDir.mockResolvedValue([{ name: 'Keep.WebP' }, { name: 'orphan.webp' }]);
+        // A crash while a thumbnail is saved leaves the .tmp file.
+        mocks.readDir.mockResolvedValue([{ name: 'Keep.WebP' }, { name: 'orphan.webp' }, { name: 'keep.0b1c.tmp' }]);
         const select = vi.fn().mockResolvedValue([{ thumbnail_path: 'C:/thumbs/keep.webp' }]);
         mocks.getDb.mockResolvedValue({
             select,
@@ -301,11 +302,12 @@ describe('thumbnailService', () => {
 
         const { cleanupOrphanThumbnails } = await import('../thumbnailService');
 
-        await expect(cleanupOrphanThumbnails()).resolves.toBe(1);
+        await expect(cleanupOrphanThumbnails()).resolves.toBe(2);
         expect(select).toHaveBeenCalledWith(expect.stringContaining('FROM images'));
         expect(select).not.toHaveBeenCalledWith(expect.stringContaining('FROM scoped_images'));
         expect(mocks.remove).toHaveBeenCalledWith('C:/AppData/Ambit/.thumbnails/orphan.webp');
-        expect(mocks.remove).toHaveBeenCalledTimes(1);
+        expect(mocks.remove).toHaveBeenCalledWith('C:/AppData/Ambit/.thumbnails/keep.0b1c.tmp');
+        expect(mocks.remove).toHaveBeenCalledTimes(2);
         expect(mocks.beginThumbnailRepairOperation).toHaveBeenCalledOnce();
         expect(mocks.finishThumbnailRepairOperation).toHaveBeenCalledWith(7);
     });

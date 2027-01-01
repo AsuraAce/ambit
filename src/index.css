@@ -144,8 +144,20 @@
     transform-origin: 50% 0%;
 }
 
+/* A grid thumbnail shown for the first time (SmartImage). Opacity only; it ends at the image's own opacity. */
+@keyframes thumbnail-fade-in {
+    0% {
+        opacity: 0;
+    }
+}
+
+.thumbnail-fade-in {
+    animation: thumbnail-fade-in 300ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
-    .gallery-grid-settle {
+    .gallery-grid-settle,
+    .thumbnail-fade-in {
         animation: none;
     }
 }

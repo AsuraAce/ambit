@@ -10,7 +10,7 @@ const mockedInsertImagesBatch = vi.mocked(insertImagesBatch);
 describe('generateStressTestData', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mockedInsertImagesBatch.mockResolvedValue(undefined);
+        mockedInsertImagesBatch.mockResolvedValue(0);
         vi.spyOn(console, 'log').mockImplementation(() => undefined);
     });
 
