@@ -6,6 +6,7 @@ import type { AIImage, AppSettings } from '../../types';
 import { saveMetadataEdit } from '../../services/metadataEdits';
 import { createDefaultFilters } from '../../utils/filterState';
 import { beginImageFieldWrite } from '../../utils/imageFieldWrites';
+import { cancelFirstLoads } from '../../utils/imageQueryCache';
 import { galleryImageHolder, registerLoadedImages, removeLoadedImages, updateLoadedImage } from '../../utils/loadedImages';
 import { countRunningReadsForTests } from '../../utils/runningReads';
 import { useImagesQuery } from '../useImagesQuery';
@@ -342,6 +343,37 @@ describe('useImagesQuery: changes made while images load', () => {
             await waitFor(() => expect(gallery.find('imported')).toBeDefined());
             await settled();
             await reads.started(2);
+        });
+
+        it("replaces a collection's first load by a reload when an image leaves the collection", async () => {
+            const reads = heldReads();
+            const gallery = openGallery('collection-a');
+            await reads.started(1);
+            await act(async () => {
+                await cancelFirstLoads(queryClient, 'collection-a');
+                void queryClient.invalidateQueries({ queryKey: ['images'] });
+            });
+            await reads.started(2);
+
+            await reads.end(0, [image('left'), image('a')]);
+            expect(gallery.find('left')).toBeUndefined();
+            await reads.end(1, [image('a')]);
+
+            await waitFor(() => expect(gallery.shown().map(({ id }) => id)).toEqual(['a']));
+            await settled();
+            await reads.started(2);
+        });
+
+        it('leaves the first load of other views alone when an image leaves a collection', async () => {
+            const reads = heldReads();
+            const gallery = openGallery();
+            await reads.started(1);
+            await act(async () => cancelFirstLoads(queryClient, 'collection-a'));
+
+            await reads.end(0, [image('left')]);
+
+            await waitFor(() => expect(gallery.find('left')).toBeDefined());
+            await reads.started(1);
         });
 
         it('counts the images of a view again after its first count', async () => {

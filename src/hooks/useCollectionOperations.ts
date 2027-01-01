@@ -24,7 +24,7 @@ import {
 import { useInvokeOwnerScopeStore } from '../stores/invokeOwnerScopeStore';
 import { normalizeCollectionScope } from '../utils/filterState';
 import { refuseWriteDuringOwnerSwitch } from '../services/invoke/ownerSwitchGuard';
-import { removeImagesFromQueryCaches } from '../utils/imageQueryCache';
+import { cancelFirstLoads, removeImagesFromQueryCaches } from '../utils/imageQueryCache';
 
 interface UseCollectionOperationsProps {
     collections: Collection[];
@@ -428,6 +428,7 @@ export const useCollectionOperations = ({
                 // Keep the active grid stable until persistence succeeds so a failed viewer
                 // edit cannot close or advance away from an image that still belongs here.
                 removeImagesFromQueryCaches(queryClient, imageIds, collectionId);
+                await cancelFirstLoads(queryClient, collectionId);
 
                 addToast('Removed from collection', 'info');
                 try {
@@ -478,6 +479,7 @@ export const useCollectionOperations = ({
             }
 
             removeImagesFromQueryCaches(queryClient, imageIds, sourceId);
+            await cancelFirstLoads(queryClient, sourceId);
 
             addToast(`Moved images to ${targetCol.name}`, 'success');
             try {
