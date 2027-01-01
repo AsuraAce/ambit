@@ -128,7 +128,9 @@ describe('MetadataEditTab', () => {
         const onSetCollectionMembership = vi.fn().mockResolvedValue(true);
         const { container } = render(<EditorHarness onSetCollectionMembership={onSetCollectionMembership} />);
 
-        expect(container.querySelector('.animate-spin')).toBeTruthy();
+        // A quick read shows no spinner: it would blink on every step to another image (#525).
+        expect(container.querySelector('.animate-spin')).toBeNull();
+        expect((screen.getByRole('button', { name: 'Portraits' }) as HTMLButtonElement).disabled).toBe(true);
         await waitFor(() => expect(screen.getByRole('button', { name: 'Portraits' }).className).toContain('bg-sage-100'));
         expect(collectionRepoMocks.getCollectionsForImage).toHaveBeenCalledWith('image-1');
 
@@ -477,7 +479,7 @@ describe('MetadataEditTab', () => {
         consoleError.mockRestore();
     });
 
-    it('shows loading, never the previous image ready list, on every frame after switching images', async () => {
+    it('never offers the previous image ready list after switching images, and shows loading once it is slow', async () => {
         const second = deferred<string[]>();
         collectionRepoMocks.getCollectionsForImage.mockResolvedValueOnce(['one']).mockReturnValueOnce(second.promise);
         const frames: { loading: boolean; anyEnabled: boolean }[] = [];
@@ -503,7 +505,9 @@ describe('MetadataEditTab', () => {
         rerender(ui('image-2'));
 
         expect(frames.length).toBeGreaterThan(0);
-        expect(frames.every((frame) => frame.loading && !frame.anyEnabled)).toBe(true);
+        expect(frames.some((frame) => frame.loading)).toBe(false);
+        await screen.findByRole('status', { name: 'Loading collection membership' });
+        expect(frames.some((frame) => frame.anyEnabled)).toBe(false);
         await act(async () => second.resolve([]));
         await waitFor(() => expect((screen.getByRole('button', { name: 'Portraits' }) as HTMLButtonElement).disabled).toBe(false));
         expect(screen.getByRole('button', { name: 'Portraits' }).getAttribute('aria-pressed')).toBe('false');

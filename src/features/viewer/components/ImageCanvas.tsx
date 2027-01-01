@@ -31,6 +31,9 @@ interface ImageCanvasProps {
     };
 }
 
+/** Panning cancels the mousedown, and then the clicked button does not take the focus from an open text field. */
+const keepFromPanning = (e: React.MouseEvent) => e.stopPropagation();
+
 export const ImageCanvas: React.FC<ImageCanvasProps> = ({
     image,
     scale,
@@ -103,6 +106,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
                     type="button"
                     aria-label="Previous Image (Left Arrow)"
                     disabled={!canNavigatePrevious}
+                    onMouseDown={keepFromPanning}
                     onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
                     }}
@@ -147,6 +151,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
                     type="button"
                     aria-label="Next Image (Right Arrow)"
                     disabled={!canNavigateNext}
+                    onMouseDown={keepFromPanning}
                     onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
                     }}

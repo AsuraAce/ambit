@@ -43,6 +43,7 @@ const aiState = vi.hoisted(() => ({
 }));
 
 vi.mock('framer-motion', () => ({
+    useIsPresent: () => true,
     motion: {
         div: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>{children}</div>,
     },
@@ -1235,11 +1236,13 @@ describe('ImageViewer first committed frame after a change', () => {
         expect(mockGetImageWithFullMetadata).toHaveBeenCalledWith(lightImage.id);
     });
 
-    it("never shows the previous image's notes or prompts after a step", async () => {
+    // The previous image's details stay until the next ones arrive (#525), but the two are never mixed in one frame.
+    it('shows notes and prompts only with the image they belong to after a step', async () => {
         const first: AIImage = { ...lightImage, notes: 'first notes', metadata: metadata('first prompt') };
         const next: AIImage = { ...lightImage, id: 'next', notes: 'next notes', metadata: metadata('next prompt') };
         const props = { ...baseProps(), image: first };
         const view = renderWithCommitLog(props, () => ({
+            id: (captures.sidebar?.image as AIImage).id,
             notes: captures.sidebar?.notes,
             prompt: captures.sidebar?.promptValue,
         }));
@@ -1247,9 +1250,13 @@ describe('ImageViewer first committed frame after a change', () => {
         view.commits.length = 0;
 
         view.rerenderWith({ ...props, image: next });
+        await act(async () => Promise.resolve());
 
-        expect(view.commits[0]).toEqual({ notes: 'next notes', prompt: 'next prompt' });
-        expect(view.commits).not.toContainEqual(expect.objectContaining({ notes: 'first notes' }));
+        const ofFirst = { id: lightImage.id, notes: 'first notes', prompt: 'first prompt' };
+        const ofNext = { id: 'next', notes: 'next notes', prompt: 'next prompt' };
+        expect(view.commits[0]).toEqual(ofFirst);
+        expect(view.commits.at(-1)).toEqual(ofNext);
+        for (const commit of view.commits) expect([ofFirst, ofNext]).toContainEqual(commit);
     });
 
     it('gates a masked image in the first frame after its reveal grant is withdrawn', async () => {
