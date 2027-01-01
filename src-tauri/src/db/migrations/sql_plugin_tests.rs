@@ -15,7 +15,7 @@ static TEST_MANIFEST: [u8; TEST_MANIFEST_DEPENDENCY.len()] = *TEST_MANIFEST_DEPE
 
 use super::tests::GeneratedBenchmarkDir;
 use serde_json::{json, Value};
-use sqlx::{Sqlite, SqlitePool};
+use sqlx::{AssertSqlSafe, Sqlite, SqlitePool};
 use std::{
     path::Path,
     sync::{Arc, Barrier},
@@ -925,7 +925,7 @@ pub(super) fn pragma_snapshots(held: &mut [sqlx::pool::PoolConnection<Sqlite>]) 
                 "temp_store",
                 "mmap_size",
             ] {
-                let value: i64 = sqlx::query_scalar(&format!("PRAGMA {pragma}"))
+                let value: i64 = sqlx::query_scalar(AssertSqlSafe(format!("PRAGMA {pragma}")))
                     .fetch_one(&mut **conn)
                     .await
                     .unwrap();
@@ -992,11 +992,7 @@ fn direct_count_rows_checked(
     query: &str,
 ) -> rusqlite::Result<Vec<Value>> {
     let mut statement = conn.prepare(query)?;
-    let names: Vec<String> = statement
-        .column_names()
-        .iter()
-        .map(|name| (*name).into())
-        .collect();
+    let names: Vec<String> = statement.column_names().map(|name| name.into()).collect();
     let rows = statement
         .query_map([], |row| {
             let mut value = json!({});

@@ -267,7 +267,10 @@ async fn held_query(
     query: &str,
 ) -> (Vec<Value>, Value) {
     let start = Instant::now();
-    let rows = sqlx::query(query).fetch_all(&mut **conn).await.unwrap();
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query))
+        .fetch_all(&mut **conn)
+        .await
+        .unwrap();
     let values: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -395,10 +398,11 @@ fn probe_sample(
                     "synchronous",
                     "temp_store",
                 ] {
-                    let value: i64 = sqlx::query_scalar(&format!("PRAGMA {key}"))
-                        .fetch_one(&mut **conn)
-                        .await
-                        .unwrap();
+                    let value: i64 =
+                        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("PRAGMA {key}")))
+                            .fetch_one(&mut **conn)
+                            .await
+                            .unwrap();
                     settings[key] = json!(value);
                 }
                 assert_eq!(

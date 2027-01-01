@@ -238,13 +238,18 @@ pub async fn rebuild_facet_cache(
         let mut conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
         configure_connection(&conn).map_err(|e| e.to_string())?;
         // A reload, exit or stop request ends this rebuild; its open transaction rolls back.
-        super::background_work::stop_when_epoch_changes_or_job_stopped(&conn, epoch, stop.clone());
+        super::background_work::stop_when_epoch_changes_or_job_stopped(
+            &mut conn,
+            epoch,
+            stop.clone(),
+        )
+        .map_err(|e| e.to_string())?;
 
         let count_result = build_full_facet_cache(&mut conn, stop.as_ref(), |payload| {
             let _ = app.emit("facet_cache_progress", payload);
         })
         .map_err(|error| {
-            super::background_work::clean_up_stopped_connection(&conn, STAGING_TABLES);
+            super::background_work::clean_up_stopped_connection(&mut conn, STAGING_TABLES);
             stopped_error(stop.as_ref(), error)
         })?;
 
@@ -1902,7 +1907,12 @@ pub async fn refresh_facet_cache_for_resources(
         let mut conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
         configure_connection(&conn).map_err(|e| e.to_string())?;
         // A reload, exit or stop request ends this rebuild; its open transaction rolls back.
-        super::background_work::stop_when_epoch_changes_or_job_stopped(&conn, epoch, stop.clone());
+        super::background_work::stop_when_epoch_changes_or_job_stopped(
+            &mut conn,
+            epoch,
+            stop.clone(),
+        )
+        .map_err(|e| e.to_string())?;
 
         let refreshed = ensure_not_stopped(stop.as_ref())
             .and_then(|()| {
@@ -1911,7 +1921,7 @@ pub async fn refresh_facet_cache_for_resources(
                 })
             })
             .map_err(|error| {
-                super::background_work::clean_up_stopped_connection(&conn, STAGING_TABLES);
+                super::background_work::clean_up_stopped_connection(&mut conn, STAGING_TABLES);
                 stopped_error(stop.as_ref(), error)
             })?;
         println!(
@@ -2130,12 +2140,17 @@ pub async fn rebuild_facet_cache_incremental_batch(
         let mut conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
         configure_connection(&conn).map_err(|e| e.to_string())?;
         // A reload, exit or stop request ends this rebuild; its open transaction rolls back.
-        super::background_work::stop_when_epoch_changes_or_job_stopped(&conn, epoch, stop.clone());
+        super::background_work::stop_when_epoch_changes_or_job_stopped(
+            &mut conn,
+            epoch,
+            stop.clone(),
+        )
+        .map_err(|e| e.to_string())?;
 
         let normalized_types =
             rebuild_incremental_facet_types_unless_stopped(&mut conn, &facet_types, stop.as_ref())
                 .map_err(|error| {
-                    super::background_work::clean_up_stopped_connection(&conn, STAGING_TABLES);
+                    super::background_work::clean_up_stopped_connection(&mut conn, STAGING_TABLES);
                     stopped_error(stop.as_ref(), error)
                 })?;
 
@@ -3552,10 +3567,12 @@ mod tests {
                 _ => {}
             }
             Authorization::Allow
-        }));
+        }))
+        .unwrap();
 
         build_full_facet_cache(&mut conn, None, |_| {}).unwrap();
-        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
 
         assert!(
             extracted.load(Ordering::SeqCst),
@@ -3609,10 +3626,10 @@ mod tests {
     // A connection stopped in the middle of the extraction cleans up with the staging list.
     #[test]
     fn stop_cleanup_drops_a_leftover_extraction() {
-        let conn = create_two_owner_conn("owner", Some("owner-a"));
+        let mut conn = create_two_owner_conn("owner", Some("owner-a"));
         create_facet_source(&conn).unwrap();
         assert!(temp_table_exists(&conn, "facet_source"));
-        crate::db::background_work::clean_up_stopped_connection(&conn, STAGING_TABLES);
+        crate::db::background_work::clean_up_stopped_connection(&mut conn, STAGING_TABLES);
         assert!(!temp_table_exists(&conn, "facet_source"));
     }
 
@@ -3636,10 +3653,11 @@ mod tests {
 
         let stop = Arc::new(AtomicBool::new(false));
         crate::db::background_work::stop_when_epoch_changes_or_job_stopped(
-            &conn,
+            &mut conn,
             crate::db::background_work::current_epoch(),
             Some(stop.clone()),
-        );
+        )
+        .unwrap();
         // Stop partway, while the LoRAs are being staged.
         let stop_in_build = stop.clone();
         let result = build_full_facet_cache(&mut conn, Some(&stop), |payload| {
@@ -3648,7 +3666,7 @@ mod tests {
             }
         });
         assert!(result.is_err(), "a stopped build fails");
-        crate::db::background_work::clean_up_stopped_connection(&conn, STAGING_TABLES);
+        crate::db::background_work::clean_up_stopped_connection(&mut conn, STAGING_TABLES);
         assert_eq!(live_facet_rows(&conn), before, "nothing was swapped in");
 
         assert_eq!(
@@ -5568,16 +5586,19 @@ mod tests {
         {
             let succeeded = succeeded.clone();
             let refused = refused.clone();
-            rebuild.progress_handler(
-                2_000,
-                Some(move || {
-                    match user.execute("UPDATE user_write_probe SET n = n + 1 WHERE id = 1", []) {
-                        Ok(_) => succeeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                        Err(_) => refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                    };
-                    false
-                }),
-            );
+            rebuild
+                .progress_handler(
+                    2_000,
+                    Some(move || {
+                        match user.execute("UPDATE user_write_probe SET n = n + 1 WHERE id = 1", [])
+                        {
+                            Ok(_) => succeeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                            Err(_) => refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                        };
+                        false
+                    }),
+                )
+                .unwrap();
         }
 
         let facet_types: Vec<String> = [
@@ -5592,7 +5613,7 @@ mod tests {
         .map(|facet_type| facet_type.to_string())
         .collect();
         rebuild_incremental_facet_types(&mut rebuild, &facet_types).unwrap();
-        rebuild.progress_handler(0, None::<fn() -> bool>);
+        rebuild.progress_handler(0, None::<fn() -> bool>).unwrap();
 
         let succeeded = succeeded.load(std::sync::atomic::Ordering::Relaxed);
         let refused = refused.load(std::sync::atomic::Ordering::Relaxed);
@@ -5637,16 +5658,19 @@ mod tests {
         {
             let succeeded = succeeded.clone();
             let refused = refused.clone();
-            refresh.progress_handler(
-                2_000,
-                Some(move || {
-                    match user.execute("UPDATE user_write_probe SET n = n + 1 WHERE id = 1", []) {
-                        Ok(_) => succeeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                        Err(_) => refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                    };
-                    false
-                }),
-            );
+            refresh
+                .progress_handler(
+                    2_000,
+                    Some(move || {
+                        match user.execute("UPDATE user_write_probe SET n = n + 1 WHERE id = 1", [])
+                        {
+                            Ok(_) => succeeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                            Err(_) => refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                        };
+                        false
+                    }),
+                )
+                .unwrap();
         }
 
         let touches = FacetResourceTouches {
@@ -5657,7 +5681,7 @@ mod tests {
             ..Default::default()
         };
         let refreshed = refresh_live_facet_resources(&mut refresh, &touches).unwrap();
-        refresh.progress_handler(0, None::<fn() -> bool>);
+        refresh.progress_handler(0, None::<fn() -> bool>).unwrap();
 
         let succeeded = succeeded.load(std::sync::atomic::Ordering::Relaxed);
         let refused = refused.load(std::sync::atomic::Ordering::Relaxed);

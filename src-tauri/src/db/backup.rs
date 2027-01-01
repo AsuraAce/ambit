@@ -290,7 +290,7 @@ fn vacuum_database_into(
     backup_path: &Path,
     stop: Option<Arc<AtomicBool>>,
 ) -> Result<(), BackupFailure> {
-    let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
+    let mut conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
     configure_connection(&conn).map_err(|e| e.to_string())?;
 
     let stopped_copy = Arc::new(AtomicBool::new(false));
@@ -305,7 +305,8 @@ fn vacuum_database_into(
                 }
                 stopping
             }),
-        );
+        )
+        .map_err(|e| e.to_string())?;
     }
 
     let backup_path = backup_path.to_string_lossy().to_string();

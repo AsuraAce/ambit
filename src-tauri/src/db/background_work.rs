@@ -146,16 +146,16 @@ pub fn stop_earlier_work() {
 
 /// Makes every statement on `conn` fail once the epoch is no longer `epoch`.
 /// Only use this on a connection that the job opened for itself.
-pub fn stop_when_epoch_changes(conn: &Connection, epoch: u64) {
-    stop_when_epoch_changes_or_job_stopped(conn, epoch, None);
+pub fn stop_when_epoch_changes(conn: &mut Connection, epoch: u64) -> rusqlite::Result<()> {
+    stop_when_epoch_changes_or_job_stopped(conn, epoch, None)
 }
 
 /// Like [`stop_when_epoch_changes`], and also stops once `job` is stopped.
 pub fn stop_when_epoch_changes_or_job_stopped(
-    conn: &Connection,
+    conn: &mut Connection,
     epoch: u64,
     job: Option<Arc<AtomicBool>>,
-) {
+) -> rusqlite::Result<()> {
     let reported = AtomicBool::new(false);
     conn.progress_handler(
         PROGRESS_CHECK_STEPS,
@@ -174,14 +174,14 @@ pub fn stop_when_epoch_changes_or_job_stopped(
             }
             stop
         }),
-    );
+    )
 }
 
 /// Leaves a connection whose job was stopped ready for other work: the stop
 /// handler is removed, any open transaction rolled back and the named TEMP
 /// tables dropped. Used on every failure path of a stoppable job.
-pub fn clean_up_stopped_connection(conn: &Connection, temp_tables: &[&str]) {
-    conn.progress_handler(0, None::<fn() -> bool>);
+pub fn clean_up_stopped_connection(conn: &mut Connection, temp_tables: &[&str]) {
+    let _ = conn.progress_handler(0, None::<fn() -> bool>);
     if !conn.is_autocommit() {
         let _ = conn.execute_batch("ROLLBACK");
     }
@@ -247,8 +247,8 @@ mod tests {
         let flag = guard.flag();
         let (sender, receiver) = mpsc::channel();
         let job = std::thread::spawn(move || {
-            let conn = Connection::open_in_memory().expect("open job connection");
-            stop_when_epoch_changes_or_job_stopped(&conn, current_epoch(), Some(flag));
+            let mut conn = Connection::open_in_memory().expect("open job connection");
+            stop_when_epoch_changes_or_job_stopped(&mut conn, current_epoch(), Some(flag)).unwrap();
             sender.send(()).expect("signal start");
             let started = Instant::now();
             let result = conn.query_row(LONG_QUERY, [], |row| row.get::<_, i64>(0));
@@ -256,9 +256,10 @@ mod tests {
         });
         receiver.recv().expect("job started");
         std::thread::sleep(Duration::from_millis(50));
-        let other = Connection::open_in_memory().expect("open other connection");
+        let mut other = Connection::open_in_memory().expect("open other connection");
         let other_job = register_job("test-other-job");
-        stop_when_epoch_changes_or_job_stopped(&other, current_epoch(), Some(other_job.flag()));
+        stop_when_epoch_changes_or_job_stopped(&mut other, current_epoch(), Some(other_job.flag()))
+            .unwrap();
 
         stop_job("test-stop-running-statement");
         let (result, elapsed) = job.join().expect("job thread");
@@ -285,12 +286,12 @@ mod tests {
 
     #[test]
     fn clean_up_leaves_a_stopped_connection_usable() {
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         let stopped = Arc::new(AtomicBool::new(true));
         conn.execute_batch("BEGIN; CREATE TEMP TABLE facet_cache(x);")
             .unwrap();
-        stop_when_epoch_changes_or_job_stopped(&conn, current_epoch(), Some(stopped));
-        clean_up_stopped_connection(&conn, &["facet_cache"]);
+        stop_when_epoch_changes_or_job_stopped(&mut conn, current_epoch(), Some(stopped)).unwrap();
+        clean_up_stopped_connection(&mut conn, &["facet_cache"]);
         assert!(conn.is_autocommit(), "the open transaction was rolled back");
         let temp_tables: i64 = conn
             .query_row(
@@ -316,8 +317,8 @@ mod tests {
         let epoch = current_epoch();
         let (sender, receiver) = mpsc::channel();
         let job = std::thread::spawn(move || {
-            let conn = Connection::open_in_memory().expect("open job connection");
-            stop_when_epoch_changes(&conn, epoch);
+            let mut conn = Connection::open_in_memory().expect("open job connection");
+            stop_when_epoch_changes(&mut conn, epoch).unwrap();
             sender.send(()).expect("signal start");
             let started = Instant::now();
             let result = conn.query_row(LONG_QUERY, [], |row| row.get::<_, i64>(0));
@@ -338,8 +339,8 @@ mod tests {
         );
 
         // A job that opted in after the change, and one that never opted in, keep running.
-        let current = Connection::open_in_memory().expect("open current connection");
-        stop_when_epoch_changes(&current, current_epoch());
+        let mut current = Connection::open_in_memory().expect("open current connection");
+        stop_when_epoch_changes(&mut current, current_epoch()).unwrap();
         let other = Connection::open_in_memory().expect("open other connection");
         let bounded =
             "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200000)
@@ -359,8 +360,8 @@ mod tests {
 
         // A job between statements when the epoch moves fails on its next statement,
         // which a plain sqlite3_interrupt would miss.
-        let between = Connection::open_in_memory().expect("open between connection");
-        stop_when_epoch_changes(&between, current_epoch());
+        let mut between = Connection::open_in_memory().expect("open between connection");
+        stop_when_epoch_changes(&mut between, current_epoch()).unwrap();
         between
             .execute_batch("CREATE TABLE t(x)")
             .expect("first statement runs");

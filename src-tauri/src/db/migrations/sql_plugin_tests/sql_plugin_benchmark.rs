@@ -144,8 +144,7 @@ fn direct_rows(path: &Path, cell: &Cell) -> ([Vec<Value>; 2], i64) {
             .expect("prepare unchanged production query");
         let names: Vec<String> = statement
             .column_names()
-            .iter()
-            .map(|name| (*name).to_owned())
+            .map(|name| name.to_owned())
             .collect();
         let rows: Vec<Value> = statement
             .query_map([], |row| {

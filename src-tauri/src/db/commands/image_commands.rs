@@ -4908,7 +4908,7 @@ mod tests {
         use std::collections::BTreeSet;
         use std::sync::{Arc, Mutex};
 
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         apply_all_migrations(&conn);
         let input = seed_owner_inventory_fixture(&conn);
         let seen = Arc::new(Mutex::new(BTreeSet::new()));
@@ -4923,11 +4923,13 @@ mod tests {
                 recorder.lock().unwrap().insert(entry);
             }
             Authorization::Allow
-        }));
+        }))
+        .unwrap();
 
         let result =
             super::reconcile_invoke_owner_inventory_after_facet_builds(&conn, &input).unwrap();
-        conn.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> Authorization>);
+        conn.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> Authorization>)
+            .unwrap();
 
         assert!(result.active_updated > 0 && result.removed_updated > 0);
         let seen = seen.lock().unwrap();
