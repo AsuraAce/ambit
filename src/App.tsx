@@ -674,7 +674,10 @@ export default function App() {
             if (activeCollectionIdRef.current !== collectionId) return;
             // An image opened on its own is still in the library, so its viewer stays open.
             const listed = (viewerSessionImagesRef.current ?? imagesRef.current).some((image) => image.id === imageId);
-            if (listed) removeFromViewer(new Set([imageId]));
+            if (!listed) return;
+            removeFromViewer(new Set([imageId]));
+            // Its full record would otherwise cover newer details the next time it is opened (#770).
+            setDirectViewerImage((previous) => (previous?.id === imageId ? null : previous));
         },
         [removeFromViewer]
     );
@@ -829,6 +832,8 @@ export default function App() {
     // --- Effects ---
     useEffect(() => {
         if (!privacyExposureBlocked) return;
+        // A reference that is still loading must not open the viewer after the preparation (#770).
+        referenceNavigationRequestRef.current += 1;
         setViewerRevealGrantId(null);
         setSelectedImageIndex(null);
         setViewingImageId(null);
