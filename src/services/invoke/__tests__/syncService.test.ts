@@ -622,6 +622,7 @@ describe('syncImages live mode', () => {
         vi.mocked(getImagesByIds).mockImplementation(async (ids) => ids.flatMap((id) => catalog.get(id) ?? []));
         vi.mocked(insertImagesBatch).mockImplementation(async (images) => {
             images.forEach((image) => catalog.set(image.id, image));
+            return 0;
         });
         vi.mocked(moveImagePathIdentity).mockImplementation(async (oldId, newId) => {
             const image = catalog.get(oldId);
@@ -750,6 +751,7 @@ describe('syncImages live mode', () => {
         vi.mocked(getImagesByIds).mockImplementation(async (ids) => ids.flatMap((id) => catalog.get(id) ?? []));
         vi.mocked(insertImagesBatch).mockImplementation(async (images) => {
             images.forEach((image) => catalog.set(image.id, image));
+            return 0;
         });
         vi.mocked(moveImagePathIdentity).mockImplementation(async (oldId, newId) => {
             const image = catalog.get(oldId);
@@ -1845,6 +1847,7 @@ describe('syncImages live mode', () => {
             markWriteStarted();
             await pendingWrite;
             durableImages.push(...images);
+            return 0;
         });
         const onBatchCommitted = vi.fn();
         const onProgress = vi.fn();
@@ -1953,6 +1956,7 @@ describe('syncImages live mode', () => {
             vi.mocked(insertImagesBatch).mockImplementation(async (images) => {
                 if (stage === 'insert') await waitForRelease();
                 committedIds.push(...images.map((image) => image.id));
+                return 0;
             });
             if (stage === 'link') vi.mocked(syncCollectionImages).mockImplementationOnce(waitForRelease);
             if (stage === 'references') {

@@ -50,8 +50,6 @@ fn scan_metadata_chunks_for_path(
 pub(crate) struct StoredSource {
     pub facts: SourceFacts,
     pub thumbnail_path: Option<String>,
-    /// An Ambit thumbnail that is queued for the healer.
-    pub is_thumbnail_outdated: bool,
 }
 
 pub fn scan_image_internal(
@@ -130,13 +128,12 @@ pub(crate) fn scan_image_with_stored_source(
                 size: size as i64,
                 is_invokeai: false,
             };
-            let needs_new_thumbnail = stored.is_some_and(|stored| {
-                stored.is_thumbnail_outdated || source_was_overwritten(stored.facts, current)
-            });
+            let was_overwritten =
+                stored.is_some_and(|stored| source_was_overwritten(stored.facts, current));
             match crate::thumb::generate_thumbnail_for_repair(
                 &path,
                 dir,
-                needs_new_thumbnail,
+                was_overwritten,
                 stored.and_then(|stored| stored.thumbnail_path.as_deref()),
                 &metadata,
             ) {
@@ -836,7 +833,6 @@ mod tests {
                         is_invokeai: false,
                     },
                     thumbnail_path: None,
-                    is_thumbnail_outdated: false,
                 },
             };
             let first = image.scan(None);
@@ -945,28 +941,6 @@ mod tests {
         assert_eq!(result.thumbnail, old_path);
         assert_eq!(std::fs::read(&old_path).expect("thumbnail"), b"kept");
         assert_eq!(result.thumbnail_version, 0);
-    }
-
-    #[test]
-    fn queued_thumbnail_is_replaced_even_when_the_row_already_has_the_new_time() {
-        // A folder scan stores the overwritten file's time but makes no thumbnail.
-        let mut image = ScannedImage::new("queued");
-        image.overwrite(SystemTime::now() + Duration::from_secs(60));
-        let skipped = scan_image_internal(
-            image.source.to_string_lossy().to_string(),
-            None,
-            true,
-            true,
-            None,
-        )
-        .expect("folder scan");
-        image.stored.facts.modified_ms = skipped.modified as i64;
-        image.stored.facts.size = skipped.size as i64;
-        image.stored.is_thumbnail_outdated = true;
-
-        let result = image.scan(Some(&image.stored));
-
-        assert!(shows_blue(&result.thumbnail));
     }
 
     #[test]

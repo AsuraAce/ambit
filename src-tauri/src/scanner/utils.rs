@@ -1,5 +1,5 @@
 use crate::db::{configure_connection, resolve_db_path};
-use crate::thumb::{SourceFacts, CURRENT_THUMBNAIL_VERSION};
+use crate::thumb::SourceFacts;
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::HashMap;
@@ -310,9 +310,7 @@ fn read_stored_sources(
         let placeholders = vec!["?"; chunk.len()].join(", ");
         let mut statement = conn.prepare(&format!(
             "SELECT id, COALESCE(timestamp, 0), COALESCE(file_size, 0),
-                    invoke_image_name IS NOT NULL, thumbnail_path,
-                    COALESCE(thumbnail_source = 'ambit'
-                             AND COALESCE(thumbnail_version, 0) < {CURRENT_THUMBNAIL_VERSION}, 0)
+                    invoke_image_name IS NOT NULL, thumbnail_path
              FROM images WHERE id IN ({placeholders})"
         ))?;
         let ids = chunk.iter().map(|path| normalize_path_string(path));
@@ -326,7 +324,6 @@ fn read_stored_sources(
                         is_invokeai: row.get(3)?,
                     },
                     thumbnail_path: row.get(4)?,
-                    is_thumbnail_outdated: row.get(5)?,
                 },
             ))
         })?;
@@ -761,25 +758,24 @@ mod tests {
             conn.execute_batch(migration.sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO images (id, path, timestamp, file_size, thumbnail_path, thumbnail_source,
-                                 thumbnail_version, invoke_image_name) VALUES
-                ('C:/lib/current.png', 'C:/lib/current.png', 5000, 20, 'a.webp', 'ambit', 2, NULL),
-                ('C:/lib/queued.png', 'C:/lib/queued.png', 5000, 20, 'b.webp', 'ambit', 0, NULL),
-                ('C:/lib/invoke.png', 'C:/lib/invoke.png', 5000, 20, 'c.webp', 'invokeai', 0, 'i.png'),
-                ('C:/lib/bare.png', 'C:/lib/bare.png', 5000, NULL, NULL, NULL, 0, NULL);",
+            "INSERT INTO images (id, path, timestamp, file_size, thumbnail_path,
+                                 invoke_image_name) VALUES
+                ('C:/lib/file.png', 'C:/lib/file.png', 5000, 20, 'a.webp', NULL),
+                ('C:/lib/invoke.png', 'C:/lib/invoke.png', 5000, 20, 'c.webp', 'i.png'),
+                ('C:/lib/bare.png', 'C:/lib/bare.png', 5000, NULL, NULL, NULL);",
         )
         .unwrap();
 
-        let paths = ["current", "queued", "invoke", "bare", "unknown"]
-            .map(|name| format!("C:\\lib\\{name}.png"));
+        let paths =
+            ["file", "invoke", "bare", "unknown"].map(|name| format!("C:\\lib\\{name}.png"));
         let stored = StoredSources::read(Ok(db_path), &paths);
         let seen = paths.each_ref().map(|path| {
             stored.get(path).map(|row| {
                 (
+                    row.facts.modified_ms,
                     row.facts.size,
                     row.facts.is_invokeai,
                     row.thumbnail_path.as_deref(),
-                    row.is_thumbnail_outdated,
                 )
             })
         });
@@ -787,10 +783,9 @@ mod tests {
         assert_eq!(
             seen,
             [
-                Some((20, false, Some("a.webp"), false)),
-                Some((20, false, Some("b.webp"), true)),
-                Some((20, true, Some("c.webp"), false)),
-                Some((0, false, None, false)),
+                Some((5000, 20, false, Some("a.webp"))),
+                Some((5000, 20, true, Some("c.webp"))),
+                Some((5000, 0, false, None)),
                 None,
             ]
         );

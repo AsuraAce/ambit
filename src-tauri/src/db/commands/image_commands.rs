@@ -103,6 +103,14 @@ pub struct PrivacyMaskRefreshResult {
     pub updated: usize,
 }
 
+#[derive(serde::Serialize, specta::Type, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedImagesResult {
+    pub saved: usize,
+    /// Overwritten images saved without a new thumbnail, so they still show the old picture.
+    pub outdated_thumbnails: usize,
+}
+
 #[derive(serde::Deserialize, specta::Type, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImagePathIdentityMove {
@@ -556,7 +564,7 @@ fn valid_active_replacement_ids(
 fn save_images_batch_inner(
     conn: &rusqlite::Connection,
     images: &[ImageRecord],
-) -> Result<usize, String> {
+) -> Result<SavedImagesResult, String> {
     let decoded_replacements = decodable_replacement_paths(conn, images)?;
     save_images_batch_with_decoded_replacements(conn, images, &decoded_replacements)
 }
@@ -565,7 +573,8 @@ fn save_images_batch_with_decoded_replacements(
     conn: &rusqlite::Connection,
     images: &[ImageRecord],
     decoded_replacements: &BTreeMap<String, String>,
-) -> Result<usize, String> {
+) -> Result<SavedImagesResult, String> {
+    let mut outdated_thumbnails = 0;
     // Immediate: a deferred transaction that reads first cannot wait on the busy timeout when it
     // upgrades to a write, so it failed at once while another connection held the lock (#602).
     let entry_started = Instant::now();
@@ -927,6 +936,12 @@ fn save_images_batch_with_decoded_replacements(
                     },
                 )
             });
+            // A scan that makes a thumbnail reports its version; a cached one has version 0.
+            let has_new_thumbnail =
+                img.thumbnail_source.as_deref() == Some("ambit") && img.thumbnail_version > 0;
+            if was_overwritten && !has_new_thumbnail {
+                outdated_thumbnails += 1;
+            }
             let stored_metadata = stored.and_then(|(metadata, _)| metadata);
             let merged_metadata = stored_metadata
                 .as_deref()
@@ -1038,7 +1053,10 @@ fn save_images_batch_with_decoded_replacements(
     }
 
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(images.len())
+    Ok(SavedImagesResult {
+        saved: images.len(),
+        outdated_thumbnails,
+    })
 }
 
 fn reconcile_invoke_image_sources_inner(
@@ -2801,7 +2819,10 @@ pub async fn commit_active_invoke_scope_cache(
 
 #[tauri::command(rename_all = "camelCase")]
 #[specta::specta]
-pub async fn save_images_batch(app: AppHandle, images: Vec<ImageRecord>) -> Result<usize, String> {
+pub async fn save_images_batch(
+    app: AppHandle,
+    images: Vec<ImageRecord>,
+) -> Result<SavedImagesResult, String> {
     // No retry: the immediate transaction already waits out a write hold on the busy timeout.
     run_blocking(app, move |conn| save_images_batch_inner(conn, &images)).await
 }
@@ -7016,12 +7037,14 @@ mod tests {
             )
             .expect("earlier failure");
 
-            super::save_images_batch_inner(
+            let saved = super::save_images_batch_inner(
                 &conn,
                 &[scanned_without_thumbnail("img-over", timestamp, file_size)],
             )
             .expect("rescan overwritten file");
 
+            // The import starts the healer when this is above 0.
+            assert_eq!(saved.outdated_thumbnails, 1, "{case}");
             assert_eq!(
                 fetch_thumbnail_state(&conn, "img-over"),
                 (old_path, Some("ambit".to_string()), 0, 0, None, None),
@@ -7047,12 +7070,14 @@ mod tests {
             let initial = create_image_record("img-kept", stored.0, stored.1, "{}");
             super::save_images_batch_inner(&conn, &[initial]).expect("initial save");
 
-            super::save_images_batch_inner(
+            let saved = super::save_images_batch_inner(
                 &conn,
                 &[scanned_without_thumbnail("img-kept", scanned.0, scanned.1)],
             )
             .expect("rescan");
 
+            // Above 0 would start a healer run after every import of such an image.
+            assert_eq!(saved.outdated_thumbnails, 0, "{case}");
             assert_eq!(
                 fetch_thumbnail_state(&conn, "img-kept").2,
                 i64::from(crate::thumb::CURRENT_THUMBNAIL_VERSION),
@@ -7122,6 +7147,12 @@ mod tests {
         initial.thumbnail_path = "C:/invoke/img-external.webp".to_string();
         initial.thumbnail_source = Some("invokeai".to_string());
         super::save_images_batch_inner(&conn, &[initial]).expect("initial save");
+        // A version of its own, so that a reset to 0 shows: it belongs to Ambit thumbnails only.
+        conn.execute(
+            "UPDATE images SET thumbnail_version = 1 WHERE id = 'img-external'",
+            [],
+        )
+        .expect("external thumbnail version");
 
         super::save_images_batch_inner(
             &conn,
@@ -7132,6 +7163,7 @@ mod tests {
         let row = fetch_thumbnail_state(&conn, "img-external");
         assert_eq!(row.0, "C:/invoke/img-external.webp");
         assert_eq!(row.1.as_deref(), Some("invokeai"));
+        assert_eq!(row.2, 1);
     }
 
     #[test]
@@ -7151,7 +7183,8 @@ mod tests {
 
         let mut fresh = create_image_record("img-fresh", 90_000, 300, "{}");
         fresh.thumbnail_path = canonical_path.to_string_lossy().to_string();
-        super::save_images_batch_inner(&conn, &[fresh]).expect("save fresh scan");
+        let saved = super::save_images_batch_inner(&conn, &[fresh]).expect("save fresh scan");
+        assert_eq!(saved.outdated_thumbnails, 0);
 
         let row = fetch_thumbnail_state(&conn, "img-fresh");
         assert_eq!(row.0, canonical_path.to_string_lossy());
@@ -9232,7 +9265,7 @@ mod tests {
         let waited = started.elapsed();
         holder.join().unwrap();
 
-        assert_eq!(saved, Ok(1));
+        assert_eq!(saved.map(|result| result.saved), Ok(1));
         assert!(
             waited >= hold - Duration::from_millis(200),
             "the batch should have waited for the hold, waited {waited:?}"

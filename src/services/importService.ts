@@ -477,15 +477,10 @@ async function processImageFileEntries(
                     const existing = existingMeta.get(img.id);
                     if (!existing) return true; // New
 
-                    // The scan reports version 0 for a cached thumbnail, so this one was made just now.
-                    const hasNewThumbnail = img.thumbnailSource === 'ambit' && !!img.thumbnailVersion;
-                    const isOverwritten = existing.timestamp !== img.timestamp || existing.fileSize !== img.fileSize;
-                    if (isOverwritten && !hasNewThumbnail) needsThumbnailRepair = true;
-
                     // Simple logic: if timestamp or size changed, update.
                     // For deeper metadata diff, we can enable it, but for speed we trust timestamp/size often.
                     if (img.photoMetadataError) return true;
-                    if (isOverwritten || hasNewThumbnail) return true;
+                    if (existing.timestamp !== img.timestamp || existing.fileSize !== img.fileSize) return true;
                     if (existing.detectedSourceKind !== img.detectedSourceKind) return true;
                     if (JSON.stringify(existing.photoMetadata) !== JSON.stringify(img.photoMetadata)) return true;
 
@@ -525,9 +520,16 @@ async function processImageFileEntries(
                     const upsertStartedAt = liveWatchNow();
                     // Display falls back to the original, but the database must not store it as the
                     // thumbnail: the upsert would overwrite an existing generated one.
-                    await runWithDatabaseWaitNotice(onProgress, Math.min(i + BATCH_SIZE, totalToProcess), totalToProcess, () =>
-                        insertImagesBatch(imagesToUpdate.map((img) => (img.thumbnailUrl === img.url ? { ...img, thumbnailUrl: '' } : img)))
+                    const outdatedThumbnails = await runWithDatabaseWaitNotice(
+                        onProgress,
+                        Math.min(i + BATCH_SIZE, totalToProcess),
+                        totalToProcess,
+                        () =>
+                            insertImagesBatch(
+                                imagesToUpdate.map((img) => (img.thumbnailUrl === img.url ? { ...img, thumbnailUrl: '' } : img))
+                            )
                     );
+                    if (outdatedThumbnails > 0) needsThumbnailRepair = true;
                     upsertMs = elapsedMs(upsertStartedAt);
                     if (abortSignal?.aborted) {
                         wasCancelled = true;
