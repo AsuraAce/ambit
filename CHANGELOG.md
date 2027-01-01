@@ -3,6 +3,17 @@
 ## [0.20.0](https://github.com/AsuraAce/ambit/compare/v0.19.0...v0.20.0) (2027-01-01)
 
 
+### Highlights
+
+* **Smart collections are easier to make:** set a search or filter, then choose "Make Smart Collection" in the collection editor. Ambit asks first and tells you how many images would leave the collection.
+* **Faster removal:** the question closes as soon as your images are removed from the library.
+* **Krea2 Turbo prompts:** images made with this ComfyUI template show the prompt you typed again.
+* **More reliable collections:** covers update when you remove the rules, and a removed image no longer comes back while the collection loads.
+* **Safer prompt edits:** editing an image opened through a reference now uses the prompt you see.
+
+The full list of changes follows.
+
+
 ### Features
 
 * **collections:** make smart collections easy to find and ask before images leave ([#759](https://github.com/AsuraAce/ambit/issues/759)) ([cbf8b00](https://github.com/AsuraAce/ambit/commit/cbf8b00be0aeb7278459a3df7a2bd4f7f00de556))
