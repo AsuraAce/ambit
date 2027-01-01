@@ -109,6 +109,7 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                         // lazy loading could hold a visible tile empty until a hover (#590, #621),
                         // including a tile that shows its original file because it has no thumbnail.
                         loading="eager"
+                        fadeInOnce
                         className={`w-full h-full transition-all duration-700 ease-spring
                 ${shouldBlur ? 'blur-xl scale-110 opacity-50' : 'group-hover:scale-110'}
                 ${isMissing || image.isDeleted ? 'grayscale opacity-50' : 'opacity-90 group-hover:opacity-100'}

@@ -68,6 +68,18 @@ describe('SmartImage', () => {
         expect(document.querySelector('img[aria-hidden="true"]')).toBeNull();
     });
 
+    // The viewer, slideshow and covers share this component; only grid tiles ask for the fade (#486).
+    it('keeps its own transition and never the thumbnail fade unless a tile asks for it', () => {
+        render(<SmartImage src="C:/library/plain.png" alt="Plain image" />);
+        const img = screen.getByAltText('Plain image');
+        expect(img.className).toContain('transition-all duration-500');
+
+        fireEvent.load(img);
+
+        expect(img.className).toContain('transition-all duration-500');
+        expect(img.className).not.toContain('thumbnail-fade-in');
+    });
+
     it('delays shimmer until slow loads need a placeholder', async () => {
         vi.useFakeTimers();
         const { container } = render(<SmartImage src="C:/library/slow.png" alt="Slow image" />);
