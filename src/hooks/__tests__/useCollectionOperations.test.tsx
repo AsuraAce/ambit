@@ -421,6 +421,118 @@ describe('useCollectionOperations', () => {
         });
     });
 
+    // #497: the database kept the other action's change, so a rollback that drops it shows a state
+    // the library does not have until the next refresh.
+    describe('when a write fails after another action changed the same collection', () => {
+        const original: Collection = {
+            id: 'board',
+            name: 'Board',
+            createdAt: 100,
+            source: 'invoke',
+            invokeNameOverridden: false,
+            imageIds: ['img1'],
+            count: 5,
+            color: 'blue',
+            isArchived: false,
+            isPinned: false,
+            filters: smartFilters,
+            customThumbnail: 'img1',
+            thumbnail: 'old-thumb',
+            safeThumbnail: 'old-safe-thumb',
+            thumbnailIsSensitive: true,
+            thumbnailSourceKind: 'customImage',
+        };
+
+        /** Runs each action on the collections then shown. Its write stays pending until landed or failed. */
+        const openCollections = async () => {
+            const repo = await import('../../services/db/collectionRepo');
+            const writes: ReturnType<typeof deferred<void>>[] = [];
+            const pendingWrite = () => {
+                const write = deferred<void>();
+                writes.push(write);
+                return write.promise;
+            };
+            vi.mocked(repo.upsertCollection).mockImplementation(pendingWrite);
+            vi.mocked(repo.renameCollectionInDb).mockImplementation(pendingWrite);
+            vi.mocked(repo.setCollectionCustomThumbnail).mockImplementation(pendingWrite);
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+            dispatchedCollections = [original];
+            const { result, rerender } = renderHook(() => useCollectionOperations({ ...props, collections: dispatchedCollections }));
+            const settle = async (finish: () => void) => {
+                await act(async () => finish());
+                rerender();
+            };
+            return {
+                start: async (action: (ops: Ops) => Promise<unknown>) => {
+                    await act(async () => {
+                        void action(result.current);
+                    });
+                    rerender();
+                },
+                land: (index: number) => settle(() => writes[index].resolve()),
+                fail: (index: number) => settle(() => writes[index].reject(new Error('write failed'))),
+            };
+        };
+
+        afterEach(async () => {
+            const { renameCollectionInDb } = await import('../../services/db/collectionRepo');
+            vi.mocked(renameCollectionInDb).mockReset();
+            vi.mocked(console.error).mockRestore();
+        });
+
+        const pin = (ops: Ops) => ops.togglePinCollection('board');
+        const color = (value: string) => (ops: Ops) => ops.setCollectionColor('board', value);
+
+        it.each<[string, (ops: Ops) => Promise<unknown>, (ops: Ops) => Promise<unknown>, Partial<Collection>]>([
+            ['updateCollectionFilters', (ops) => ops.updateCollectionFilters('board', undefined), pin, { isPinned: true }],
+            ['renameCollection', (ops) => ops.renameCollection('board', 'Renamed'), pin, { isPinned: true }],
+            ['setCollectionColor', color('red'), pin, { isPinned: true }],
+            ['toggleArchiveCollection', (ops) => ops.toggleArchiveCollection('board'), pin, { isPinned: true }],
+            ['togglePinCollection', pin, color('red'), { color: 'red' }],
+            ['setCollectionThumbnail', (ops) => ops.setCollectionThumbnail('board', makeImage()), pin, { isPinned: true }],
+            ['resetCollectionThumbnail', (ops) => ops.resetCollectionThumbnail('board'), pin, { isPinned: true }],
+        ])('%s puts back every field it changed and keeps the other change', async (_name, failing, other, otherChange) => {
+            const { start, land, fail } = await openCollections();
+
+            await start(failing);
+            expect(dispatchedCollections).not.toEqual([original]);
+            await start(other);
+            await land(1);
+            await fail(0);
+
+            expect(dispatchedCollections).toEqual([{ ...original, ...otherChange }]);
+        });
+
+        it('keeps a later change of the same field that landed', async () => {
+            const { start, land, fail } = await openCollections();
+            await start(color('red'));
+            await start(color('green'));
+            await land(1);
+            await fail(0);
+            expect(dispatchedCollections).toEqual([{ ...original, color: 'green' }]);
+        });
+
+        it('returns to the value before both when two changes of the same field fail', async () => {
+            const { start, fail } = await openCollections();
+            await start(color('red'));
+            await start(color('green'));
+            await fail(0);
+            await fail(1);
+            expect(dispatchedCollections).toEqual([original]);
+        });
+
+        it('treats a thumbnail and its derived fields as one change', async () => {
+            const { start, land, fail } = await openCollections();
+            await start((ops) => ops.setCollectionThumbnail('board', makeImage()));
+            const withNewThumbnail = dispatchedCollections;
+            await start((ops) => ops.resetCollectionThumbnail('board'));
+            await land(0);
+            await fail(1);
+            expect(dispatchedCollections).toEqual(withNewThumbnail);
+        });
+    });
+
     describe('addImagesToCollection', () => {
         it('persists before reconciling collection state', async () => {
             const { addImagesToCollection: addImgs } = await import('../../services/db/collectionRepo');
