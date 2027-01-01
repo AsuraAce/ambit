@@ -26,6 +26,7 @@ import { useSettingsStore } from '../../../stores/settingsStore';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { TooltipButton } from '../../../components/ui/InfoTooltip';
 import { WorkflowPicture } from '../workflowGraph/WorkflowPicture';
+import { useSlowLoading } from '../hooks/useSlowLoading';
 import { buildComfySupportBundle, buildDiagnosticsClipboardPayload } from './comfySupportBundle';
 import {
     isWorkflowGraph,
@@ -897,6 +898,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
     const isAwaitingChunks = isImageLoading && !hasChunks;
     const isReadingGraph =
         isAwaitingChunks || (image.metadata.tool === GeneratorTool.COMFYUI && hasChunks && backendWorkflowGraph?.chunks !== originalChunks);
+    const isSlowGraph = useSlowLoading(isReadingGraph);
     const workflowGraphSource = isReadingGraph ? undefined : (backendGraphSource ?? fallbackWorkflowGraphSource);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- memos derived from this feed effects; a memoised value would change how often they run
     const workflowNodes = workflowGraphSource?.nodes ?? [];
@@ -1363,9 +1365,11 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({ image, isI
                         ))}
                     </div>
                 ) : isReadingGraph ? (
-                    <p role="status" className="py-12 text-center text-xs text-gray-400">
-                        Reading the node list…
-                    </p>
+                    isSlowGraph ? (
+                        <p role="status" className="py-12 text-center text-xs text-gray-400">
+                            Reading the node list…
+                        </p>
+                    ) : null
                 ) : (
                     <div className="py-12 text-center border border-dashed border-gray-200 dark:border-white/5 rounded-xl mt-2">
                         {workflowNodes.length === 0 ? (
