@@ -674,7 +674,10 @@ export default function App() {
             if (activeCollectionIdRef.current !== collectionId) return;
             // An image opened on its own is still in the library, so its viewer stays open.
             const listed = (viewerSessionImagesRef.current ?? imagesRef.current).some((image) => image.id === imageId);
-            if (listed) removeFromViewer(new Set([imageId]));
+            if (listed) {
+                setDirectViewerImage((previous) => (previous?.id === imageId ? null : previous));
+                removeFromViewer(new Set([imageId]));
+            }
         },
         [removeFromViewer]
     );
@@ -829,6 +832,7 @@ export default function App() {
     // --- Effects ---
     useEffect(() => {
         if (!privacyExposureBlocked) return;
+        referenceNavigationRequestRef.current += 1;
         setViewerRevealGrantId(null);
         setSelectedImageIndex(null);
         setViewingImageId(null);
