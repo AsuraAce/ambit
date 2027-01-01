@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useEffect, useLayoutEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { motion, useIsPresent } from 'framer-motion';
 import { Heart, Pin } from 'lucide-react';
 import { AIImage, GeneratorTool, type SourceKind } from '../../../types';
@@ -20,6 +20,7 @@ import { getEffectiveAiModel, getEffectiveAiThinkingMode, getEffectiveSystemProm
 import { getEffectiveMaskedKeywords, isImageMasked } from '../../../utils/maskingUtils';
 import { MaskedViewerGate } from './MaskedViewerGate';
 import { useViewerFocus } from '../hooks/useViewerFocus';
+import { useSidebarFocusHold } from '../hooks/useSidebarFocusHold';
 import { useViewerKeyboard } from '../hooks/useViewerKeyboard';
 import { useMetadataDisclosureState } from '../hooks/useMetadataDisclosureState';
 import { getImageViewerTabs } from '../hooks/viewerTabAvailability';
@@ -458,20 +459,8 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         isShortcutBlocked,
     });
 
-    // The inert sidebar cannot keep the focus. The viewer holds it until the control can have it back.
     const sidebarRef = useRef<HTMLDivElement>(null);
-    const focusedControlRef = useRef<HTMLElement | null>(null);
-    useLayoutEffect(() => {
-        const focused = document.activeElement;
-        if (isHoldingDetails) {
-            if (!(focused instanceof HTMLElement) || !sidebarRef.current?.contains(focused)) return;
-            focusedControlRef.current = focused;
-            viewerRef.current?.focus({ preventScroll: true });
-            return;
-        }
-        if (focused === viewerRef.current) focusedControlRef.current?.focus({ preventScroll: true });
-        focusedControlRef.current = null;
-    }, [isHoldingDetails, viewerRef]);
+    useSidebarFocusHold(isHoldingDetails, sidebarRef, viewerRef);
 
     const handleViewerKeyDown = useCallback(
         (e: KeyboardEvent) => {

@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '../../../../test/testUtils';
+import { act, fireEvent, render, renderHook, screen } from '../../../../test/testUtils';
+import { useGlobalShortcuts } from '../../../../hooks/useGlobalShortcuts';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import { GeneratorTool, type AIImage } from '../../../../types';
 import { ImageViewer } from '../ImageViewer';
@@ -23,7 +24,10 @@ vi.mock('../ImageCanvas', () => ({
         </button>
     ),
 }));
-vi.mock('../../../../hooks/usePalette', () => ({ usePalette: () => ({ palette: [], isLoading: false }) }));
+/** The palette names the picture it was read from, so a test sees whose colours are on screen. */
+vi.mock('../../../../hooks/usePalette', () => ({
+    usePalette: (url: string | null) => ({ palette: url ? [`palette of ${url}`] : [], isLoading: false }),
+}));
 vi.mock('../../../../hooks/useToast', () => ({ useToast: () => ({ addToast: vi.fn() }) }));
 
 /** The gallery row: what the viewer knows before the full record arrives. */
@@ -67,6 +71,8 @@ const handlers = () => ({
     onUpdateNegativePrompt: vi.fn(),
     onUpdateNotes: vi.fn(),
     onRecoverMetadata: vi.fn(),
+    onToggleFavorite: vi.fn(),
+    onDelete: vi.fn(),
 });
 
 type ViewerProps = React.ComponentProps<typeof ImageViewer>;
@@ -89,6 +95,44 @@ describe('ImageViewer details while stepping', () => {
         commits.length = 0;
         const step = (id: string, next: Partial<ViewerProps> = {}) => view.rerender(ui({ ...props, image: row(id), ...next }));
         return { props, commits, step, close: () => view.rerender(ui(null)) };
+    };
+
+    const showDetailsTab = () =>
+        act(() => useSettingsStore.setState((state) => ({ settings: { ...state.settings, viewerPreferredTab: 'details' } })));
+
+    /** The app's own shortcuts, as App mounts them beside an open viewer. */
+    const mountGlobalShortcuts = () => {
+        const actions = {
+            setSelectedImageIndex: vi.fn(),
+            setSelectedIds: vi.fn(),
+            setLastSelectedId: vi.fn(),
+            clearSelection: vi.fn(),
+            handleBulkDelete: vi.fn(),
+            togglePrivacyMode: vi.fn(),
+            toggleMasking: vi.fn(),
+            toggleFavorite: vi.fn(),
+            togglePin: vi.fn(),
+            openCollection: vi.fn(),
+            openSettings: vi.fn(),
+            openImport: vi.fn(),
+            closeAllModals: vi.fn(),
+            toggleShortcuts: vi.fn(),
+            toggleCommandPalette: vi.fn(),
+        };
+        renderHook(() =>
+            useGlobalShortcuts({
+                ...actions,
+                viewMode: 'grid',
+                selectedIds: new Set(),
+                filteredImages: [],
+                lastSelectedId: null,
+                isViewerOpen: true,
+                isModalOpen: false,
+                gridRef: { current: null },
+                searchInputRef: { current: null },
+            })
+        );
+        return actions;
     };
 
     beforeEach(() => {
@@ -204,16 +248,95 @@ describe('ImageViewer details while stepping', () => {
         expect(shownPrompt()).toBe('b prompt');
     });
 
-    it('gives the focus back to the control that had it', async () => {
+    it('shows the palette of the image whose details are shown', async () => {
         const { step } = await openFirst();
-        const control = screen.getByRole('button', { name: 'Copy generation data' });
-        act(() => control.focus());
+        showDetailsTab();
 
         step('b');
-        expect(document.activeElement).toBe(screen.getByRole('dialog'));
+        expect(screen.getByRole('button', { name: /^Copy Color/ }).getAttribute('aria-label')).toContain('asset://a.png');
         await answer('b');
 
-        expect(document.activeElement).toBe(control);
+        expect(screen.getByRole('button', { name: /^Copy Color/ }).getAttribute('aria-label')).toContain('asset://b.png');
+    });
+
+    // A step can arrive by itself while the user types: a delete finishes, or a slow reference opens.
+    describe('with the focus in the sidebar', () => {
+        const viewer = () => screen.getByRole('dialog');
+        const press = (key: string, init: KeyboardEventInit = {}) =>
+            fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });
+        const openNotes = async () => {
+            const opened = await openFirst();
+            showDetailsTab();
+            const notes = screen.getByRole('textbox', { name: 'Notes' });
+            act(() => notes.focus());
+            return { ...opened, notes };
+        };
+
+        it('keeps typed keys from every shortcut until the text field has the focus back', async () => {
+            const { props, step, notes } = await openNotes();
+            const app = mountGlobalShortcuts();
+
+            step('b');
+            expect(document.activeElement).toBe(viewer());
+            for (const key of ['f', 'Backspace', ' ', 'i', 'Delete', 'ArrowRight', '?']) press(key);
+            press('H', { shiftKey: true });
+
+            for (const action of [props.onToggleFavorite, props.onDelete, props.onClose, props.onNext])
+                expect(action).not.toHaveBeenCalled();
+            expect(app.toggleShortcuts).not.toHaveBeenCalled();
+            expect(app.togglePrivacyMode).not.toHaveBeenCalled();
+
+            await answer('b');
+            expect(document.activeElement).toBe(notes);
+        });
+
+        it('keeps ignoring typed keys when the editor is gone, until the user leaves the text', async () => {
+            const { props, step } = await openFirst();
+            fireEvent.click(screen.getByRole('button', { name: 'Edit Positive prompt' }));
+
+            step('b');
+            await answer('b');
+            expect(document.activeElement).toBe(viewer());
+            press('f');
+            press('Escape');
+            expect(props.onToggleFavorite).not.toHaveBeenCalled();
+            expect(props.onClose).not.toHaveBeenCalled();
+
+            press('f');
+            expect(vi.mocked(props.onToggleFavorite!).mock.calls).toEqual([['b']]);
+        });
+
+        it('hands the keys back when the user clicks in the viewer', async () => {
+            const { props, step } = await openNotes();
+
+            step('b');
+            fireEvent.pointerDown(screen.getByTestId('canvas'));
+            press('f');
+
+            expect(vi.mocked(props.onToggleFavorite!).mock.calls).toEqual([['b']]);
+        });
+
+        it('leaves the focus where the user moved it meanwhile', async () => {
+            const { step } = await openNotes();
+
+            step('b');
+            act(() => screen.getByTestId('canvas').focus());
+            await answer('b');
+
+            expect(document.activeElement).toBe(screen.getByTestId('canvas'));
+        });
+
+        it('does not open a tooltip again on every step', async () => {
+            const { step } = await openFirst();
+            act(() => screen.getByRole('button', { name: 'Copy generation data' }).focus());
+            expect(screen.getByRole('tooltip')).toBeTruthy();
+            press('Escape');
+
+            step('b');
+            await answer('b');
+
+            expect(screen.queryByRole('tooltip')).toBeNull();
+        });
     });
 
     describe('privacy', () => {
