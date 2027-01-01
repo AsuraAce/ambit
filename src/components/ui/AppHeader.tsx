@@ -38,6 +38,7 @@ interface AppHeaderProps {
     sortOption: SortOption;
     setSortOption: (opt: SortOption) => void;
     displayedCount: number | null;
+    isCountUnavailable?: boolean;
     totalCount: number | null;
     scopeName: string;
     scopeCounts?: LibraryScopeCounts;
@@ -95,6 +96,7 @@ export const AppHeader = React.memo(
         sortOption,
         setSortOption,
         displayedCount,
+        isCountUnavailable,
         totalCount,
         scopeName,
         scopeCounts,
@@ -379,6 +381,7 @@ export const AppHeader = React.memo(
                             thumbnailSize={settings.thumbnailSize}
                             setThumbnailSize={(size) => setSettings((p: AppSettings) => ({ ...p, thumbnailSize: size }))}
                             displayedCount={displayedCount}
+                            isCountUnavailable={isCountUnavailable}
                             totalCount={totalCount}
                             scopeName={scopeName}
                             ownerPresentationKey={invokeOwnerPresentationKey}

@@ -39,6 +39,7 @@ vi.mock('../../../features/library/components/ViewControls', () => ({
         showLayoutSwitcher,
         showSlideshowButton,
         showSortButton,
+        isCountUnavailable,
     }: {
         setThumbnailSize: (size: number) => void;
         setLayoutMode: (mode: 'masonry') => void;
@@ -47,12 +48,14 @@ vi.mock('../../../features/library/components/ViewControls', () => ({
         showLayoutSwitcher: boolean;
         showSlideshowButton: boolean;
         showSortButton?: boolean;
+        isCountUnavailable?: boolean;
     }) => (
         <div
             data-testid="view-controls"
             data-layout={String(showLayoutSwitcher)}
             data-slideshow={String(showSlideshowButton)}
             data-sort-visible={String(showSortButton)}
+            data-count-unavailable={String(isCountUnavailable)}
         >
             <button onClick={() => setThumbnailSize(320)}>Resize Thumbnails</button>
             <button onClick={() => setLayoutMode('masonry')}>Set Layout</button>
@@ -138,6 +141,11 @@ describe('AppHeader', () => {
         mocks.browserMode = false;
         mocks.searchBarProps = null;
         resetLibraryStore();
+    });
+
+    it('tells the count that none is coming, so it does not read as counting (#487)', () => {
+        render(<AppHeader {...defaultProps} isCountUnavailable />);
+        expect(screen.getByTestId('view-controls').getAttribute('data-count-unavailable')).toBe('true');
     });
 
     it('uses calm Live Watch enabled styling without constant header activity', () => {
