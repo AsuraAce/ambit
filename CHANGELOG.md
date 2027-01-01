@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.20.0](https://github.com/AsuraAce/ambit/compare/v0.19.0...v0.20.0) (2027-01-01)
+
+
+### Highlights
+
+* **Smart collections are easier to make:** set a search or filter, then choose "Make Smart Collection" in the collection editor. Ambit asks first and tells you how many images would leave the collection.
+* **Faster removal:** the question closes as soon as your images are removed from the library.
+* **Krea2 Turbo prompts:** images made with this ComfyUI template show the prompt you typed again.
+* **More reliable collections:** covers update when you remove the rules, and a removed image no longer comes back while the collection loads.
+* **Safer prompt edits:** editing an image opened through a reference now uses the prompt you see.
+
+The full list of changes follows.
+
+
+### Features
+
+* **collections:** make smart collections easy to find and ask before images leave ([#759](https://github.com/AsuraAce/ambit/issues/759)) ([cbf8b00](https://github.com/AsuraAce/ambit/commit/cbf8b00be0aeb7278459a3df7a2bd4f7f00de556))
+
+
+### Bug Fixes
+
+* **collections:** choose a new cover when smart rules are removed ([#764](https://github.com/AsuraAce/ambit/issues/764)) ([c78a9fe](https://github.com/AsuraAce/ambit/commit/c78a9fea5438c3027e5ad4bf094a682a209a5b0d))
+* **collections:** keep a removed image from returning while the collection loads ([#766](https://github.com/AsuraAce/ambit/issues/766)) ([fe31412](https://github.com/AsuraAce/ambit/commit/fe3141221ba506494b4bc17f96e6aedeb9730ba4)), closes [#730](https://github.com/AsuraAce/ambit/issues/730)
+* **comfyui:** show the typed prompt of the Krea2 Turbo template ([#763](https://github.com/AsuraAce/ambit/issues/763)) ([6fdbb69](https://github.com/AsuraAce/ambit/commit/6fdbb69a7fbb2d8213107eb71ea90118ed773408))
+* **viewer:** edit the prompt the viewer shows for a referenced image ([#768](https://github.com/AsuraAce/ambit/issues/768)) ([70eb098](https://github.com/AsuraAce/ambit/commit/70eb098cbc5debb48eb647ac5d0cac0f62f7d23b))
+
+
+### Performance Improvements
+
+* **library:** close the remove question as soon as the images are removed ([#762](https://github.com/AsuraAce/ambit/issues/762)) ([b08ebcb](https://github.com/AsuraAce/ambit/commit/b08ebcb7414e31d628aaf648e2ba25cd24213443))
+
 ## [0.19.0](https://github.com/AsuraAce/ambit/compare/v0.18.0...v0.19.0) (2026-12-30)
 
 
