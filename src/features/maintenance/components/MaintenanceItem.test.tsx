@@ -62,6 +62,8 @@ describe('MaintenanceItem', () => {
 
         const photo = container.querySelector('img') as HTMLImageElement;
         expect(photo.className).toContain('blur-xl');
+        // An animated blur would leave the picture recognisable for a moment (#802).
+        expect(photo.className).not.toContain('transition');
         expect(screen.queryByRole('button', { name: 'Open' })).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
         expect(onClick).not.toHaveBeenCalled();

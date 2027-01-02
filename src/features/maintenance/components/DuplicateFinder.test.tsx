@@ -212,6 +212,10 @@ describe('DuplicateFinder', () => {
         mocks.masked = true;
         const { container } = render(<DuplicateFinder {...baseProps()} />);
         expect(screen.getAllByText('Reveal')).toHaveLength(2);
+        // An animated blur would leave the picture recognisable for a moment (#802).
+        const masked = [...container.querySelectorAll('img.blur-xl')];
+        expect(masked).toHaveLength(2);
+        masked.forEach((picture) => expect(picture.className).not.toContain('transition'));
         const firstItem = container.querySelector('[title="exact-0.png"]')?.closest('.group') as HTMLElement;
         fireEvent.click(screen.getAllByText('Reveal')[0]);
         expect(screen.getAllByText('Reveal')).toHaveLength(1);
