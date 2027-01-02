@@ -76,7 +76,13 @@ export function SelectionBar({
     let nextIcon: ReactElement;
     let buttonClass = NEUTRAL_BUTTON_CLASS;
 
-    if (allAuto) {
+    if (selectedImages.length < selectedIds.size) {
+        // The step applies to the whole selection, also to images a search or filter leaves out.
+        // Their masks are unknown here, so only masking is sure not to uncover one (#786).
+        nextState = true;
+        nextLabel = 'Force Mask All Content';
+        nextIcon = <EyeOff className="w-5 h-5" />;
+    } else if (allAuto) {
         // From Auto -> Mask (Skip if already masked by keyword)
         if (allCurrentlyMasked) {
             nextState = false;

@@ -188,6 +188,22 @@ describe('SelectionBar', () => {
         expect(callbacks.onToggleMask).toHaveBeenCalledWith(undefined, expected);
     });
 
+    // A selection survives a search, and the step applies to all of it: anything but masking could
+    // uncover a picture the user cannot see (#786).
+    it.each([
+        ['no selected image is shown', []],
+        ['the shown one is masked by a keyword', [image('one', undefined, 'secret')]],
+        ['the shown one is masked by hand', [image('one', true)]],
+        ['the shown one is unmasked by hand', [image('one', false)]],
+        ['the shown ones differ', [image('one', true), image('two', false)]],
+    ])('only offers to mask when part of the selection is not shown: %s', (_name, shown) => {
+        const callbacks = renderBar(shown, { selectedIds: new Set(['one', 'two', 'unseen']) });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Force Mask All Content' }));
+
+        expect(callbacks.onToggleMask).toHaveBeenCalledExactlyOnceWith(undefined, true);
+    });
+
     it('hides optional actions and disables export while busy', () => {
         settingsState.privacyEnabled = false;
         renderBar([image('one')], { isExporting: true, onRemoveFromCollection: undefined });
