@@ -57,7 +57,8 @@ export const MaintenanceItem: React.FC<MaintenanceItemProps> = ({
                         <img
                             src={getThumbnailSrc(img)}
                             loading="lazy"
-                            className={`w-full h-full object-cover transition-all ${imageClassName} ${isMasked ? 'blur-xl scale-110' : ''} ${isMissing ? 'opacity-50 grayscale' : ''}`}
+                            // No transition while blurred: the picture must be hidden in the first frame (#802).
+                            className={`w-full h-full object-cover ${imageClassName} ${isMasked ? 'blur-xl scale-110' : 'transition-all'} ${isMissing ? 'opacity-50 grayscale' : ''}`}
                             alt=""
                         />
                     )}

@@ -110,8 +110,9 @@ export const ImageCard: React.FC<ImageCardProps> = ({
                         // including a tile that shows its original file because it has no thumbnail.
                         loading="eager"
                         fadeInOnce
-                        className={`w-full h-full transition-all duration-700 ease-spring
-                ${shouldBlur ? 'blur-xl scale-110 opacity-50' : 'group-hover:scale-110'}
+                        // No transition while blurred: the picture must be hidden in the first frame (#802).
+                        className={`w-full h-full
+                ${shouldBlur ? 'blur-xl scale-110 opacity-50' : 'transition-all duration-700 ease-spring group-hover:scale-110'}
                 ${isMissing || image.isDeleted ? 'grayscale opacity-50' : 'opacity-90 group-hover:opacity-100'}
             `}
                     />
@@ -137,7 +138,7 @@ export const ImageCard: React.FC<ImageCardProps> = ({
 
                 {/* Content Masking Overlay */}
                 {shouldBlur && !isMissing && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center z-10 bg-gray-100/50 dark:bg-slate-950/20 backdrop-blur-sm animate-in fade-in duration-300 p-2 text-center overflow-hidden [container-type:size]">
+                    <div className="absolute inset-0 flex flex-col items-center justify-center z-10 bg-gray-100/50 dark:bg-slate-950/20 backdrop-blur-sm p-2 text-center overflow-hidden [container-type:size]">
                         <EyeOff className="w-8 h-8 text-sage-500 dark:text-sage-400 mb-2 drop-shadow-md shrink-0" />
                         <span className="text-[10px] sm:text-xs font-bold text-sage-600 dark:text-sage-200 uppercase tracking-widest drop-shadow-md whitespace-nowrap px-1 w-full truncate hide-on-narrow">
                             Hidden Content

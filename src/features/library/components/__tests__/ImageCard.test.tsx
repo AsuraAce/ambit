@@ -180,6 +180,25 @@ describe('ImageCard', () => {
         expect(props.onClick).toHaveBeenCalledOnce();
     });
 
+    // A blur that animates in leaves the picture recognisable for its first frames (#802).
+    it('hides a picture at once when it becomes masked, and may animate only the reveal', () => {
+        const { container } = setup({ isMasked: true });
+        const picture = screen.getByAltText('image.png');
+        const expectHiddenAtOnce = () => {
+            expect(picture.className).toContain('blur-xl');
+            expect(picture.className).not.toContain('transition');
+            expect(screen.getByText('Hidden Content').parentElement?.className).not.toMatch(/animate-in|fade-in|transition/);
+        };
+        expectHiddenAtOnce();
+
+        fireEvent.click(screen.getByText('Reveal'));
+        expect(picture.className).not.toContain('blur-xl');
+        expect(picture.className).toContain('transition-all');
+
+        fireEvent.mouseLeave(container.firstElementChild as HTMLElement);
+        expectHiddenAtOnce();
+    });
+
     it('never assigns a posterless video to an image element and requires a revealed card before opening', () => {
         const { container, props } = setup({ image: video(), isMasked: true });
         const mediaClip = container.querySelector('[data-media-clip]') as HTMLElement;
