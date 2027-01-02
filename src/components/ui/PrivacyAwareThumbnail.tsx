@@ -61,10 +61,13 @@ export const PrivacyAwareThumbnail: React.FC<PrivacyAwareThumbnailProps> = ({
     return (
         <div className={`relative overflow-hidden ${wrapperClassName}`}>
             <SmartImage
+                // A new img for the safe source: the old one would show the sensitive picture until it loads.
+                key={privacyActive && safeSrc ? 'safe' : 'original'}
                 src={resolvedSrc}
                 alt={alt}
                 wrapperClassName="w-full h-full"
-                imgClassName={`${imgClassName} ${shouldBlur ? 'blur-xl scale-110 opacity-60' : ''}`}
+                // SmartImage animates its img; the blur must be complete in the first frame (#802).
+                imgClassName={`${imgClassName} ${shouldBlur ? 'blur-xl scale-110 opacity-60 transition-none!' : ''}`}
                 objectFit={objectFit}
                 draggable={draggable}
                 {...imgProps}

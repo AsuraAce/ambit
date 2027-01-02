@@ -45,7 +45,8 @@ const DuplicateItem: React.FC<{
                     <img
                         src={getThumbnailSrc(img)}
                         alt=""
-                        className={`w-full h-full object-cover transition-all ${isMasked ? 'blur-xl scale-110' : ''}`}
+                        // No transition while blurred: the picture must be hidden in the first frame (#802).
+                        className={`w-full h-full object-cover ${isMasked ? 'blur-xl scale-110' : 'transition-all'}`}
                     />
                 )}
 
