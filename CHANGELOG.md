@@ -2,6 +2,17 @@
 
 ## [0.20.2](https://github.com/AsuraAce/ambit/compare/v0.20.1...v0.20.2) (2027-01-02)
 
+### Highlights
+
+* **Safer masking:** a picture you mask is hidden at once instead of fading into the blur. Masking a selection now also reaches selected images that your current search hides, and Ambit never offers to unmask images you cannot see.
+* **Smoother viewing:** the sidebar no longer flickers while you step through images, switching views no longer flashes, and one press of Esc closes the viewer even when a tooltip is open.
+* **Overwritten images:** when you save a new picture over an old one, Ambit now makes a new thumbnail for it.
+* **Clear message when loading fails:** if images cannot be loaded, Ambit says so right there and offers Retry.
+* **Safer deleting:** a file that cannot go to the Recycle Bin, for example on a network drive, is now kept and Ambit shows an error. Before, such a file could be deleted for good.
+* **No long first start:** your library stays as it is.
+
+The full list of changes follows.
+
 
 ### Bug Fixes
 
