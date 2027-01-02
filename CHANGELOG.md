@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.20.2](https://github.com/AsuraAce/ambit/compare/v0.20.1...v0.20.2) (2027-01-02)
+
+### Highlights
+
+* **Safer masking:** a picture you mask is hidden at once instead of fading into the blur. Masking a selection now also reaches selected images that your current search hides, and Ambit never offers to unmask images you cannot see.
+* **Smoother viewing:** the sidebar no longer flickers while you step through images, switching views no longer flashes, and one press of Esc closes the viewer even when a tooltip is open.
+* **Overwritten images:** when you save a new picture over an old one, Ambit now makes a new thumbnail for it.
+* **Clear message when loading fails:** if images cannot be loaded, Ambit says so right there and offers Retry.
+* **Safer deleting:** a file that cannot go to the Recycle Bin, for example on a network drive, is now kept and Ambit shows an error. Before, such a file could be deleted for good.
+* **No long first start:** your library stays as it is.
+
+The full list of changes follows.
+
+
+### Bug Fixes
+
+* **collections:** roll back only the fields a failed action changed ([#783](https://github.com/AsuraAce/ambit/issues/783)) ([3308da4](https://github.com/AsuraAce/ambit/commit/3308da4da25887a7a65a3a0c47be3578051eb0bb))
+* **filters:** reload counts and statistics whose first load missed a change ([#787](https://github.com/AsuraAce/ambit/issues/787)) ([d161774](https://github.com/AsuraAce/ambit/commit/d161774a3efc0558e67d5a87db406a261a86e987)), closes [#769](https://github.com/AsuraAce/ambit/issues/769)
+* **library:** fade thumbnails in so a view switch does not flash ([#800](https://github.com/AsuraAce/ambit/issues/800)) ([0064966](https://github.com/AsuraAce/ambit/commit/0064966cb19290b4a96d57519ecc6a5cbb9cedda))
+* **library:** never offer to unmask selected images that are not shown ([#805](https://github.com/AsuraAce/ambit/issues/805)) ([d10f2b2](https://github.com/AsuraAce/ambit/commit/d10f2b2070719f9929141d2d8087753daf46dbab)), closes [#786](https://github.com/AsuraAce/ambit/issues/786)
+* **library:** say where loading images failed, with Retry ([#797](https://github.com/AsuraAce/ambit/issues/797)) ([2ba1d05](https://github.com/AsuraAce/ambit/commit/2ba1d0504f2ece62abfaaa9567362a973ae75d3c))
+* **library:** toggle the mask on selected images outside the results ([#785](https://github.com/AsuraAce/ambit/issues/785)) ([28ec5b4](https://github.com/AsuraAce/ambit/commit/28ec5b43263f846fb1212baca9b1b5dd0fe52767))
+* **maintenance:** do not save a recovered prompt during an owner switch ([#780](https://github.com/AsuraAce/ambit/issues/780)) ([51d0e7b](https://github.com/AsuraAce/ambit/commit/51d0e7b3d201652d4c6844f68f4703e1a2f2e439)), closes [#715](https://github.com/AsuraAce/ambit/issues/715)
+* **privacy:** hide a picture at once when it becomes masked ([#806](https://github.com/AsuraAce/ambit/issues/806)) ([150350a](https://github.com/AsuraAce/ambit/commit/150350a6858ce469c938c281d2fc930923183fa9))
+* **thumbnails:** refresh the thumbnail of an overwritten image ([#796](https://github.com/AsuraAce/ambit/issues/796)) ([e6f5987](https://github.com/AsuraAce/ambit/commit/e6f5987bf35fd8a2e8f09ead7ffd491932a3b6b5))
+* **viewer:** clear stale state of a referenced image ([#778](https://github.com/AsuraAce/ambit/issues/778)) ([d0c12a0](https://github.com/AsuraAce/ambit/commit/d0c12a089928b8560efc80898393e1ae18e7de98)), closes [#770](https://github.com/AsuraAce/ambit/issues/770)
+* **viewer:** close the viewer with one Escape while a tooltip is open ([#790](https://github.com/AsuraAce/ambit/issues/790)) ([3f9667a](https://github.com/AsuraAce/ambit/commit/3f9667a503dacf64e8a1c7d2e75d089ce154a3f1))
+* **viewer:** ignore a pending reference after the viewer closes ([#793](https://github.com/AsuraAce/ambit/issues/793)) ([c804f5f](https://github.com/AsuraAce/ambit/commit/c804f5f736616bcbf4b59b871d830831d4f82c95))
+* **viewer:** stop the sidebar flickering while stepping through images ([#795](https://github.com/AsuraAce/ambit/issues/795)) ([92bb126](https://github.com/AsuraAce/ambit/commit/92bb12630b5178656eaca40a7c3d2a716b2e9b29))
+
 ## [0.20.1](https://github.com/AsuraAce/ambit/compare/v0.20.0...v0.20.1) (2027-01-01)
 
 
