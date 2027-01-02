@@ -61,8 +61,8 @@ export const PrivacyAwareThumbnail: React.FC<PrivacyAwareThumbnailProps> = ({
     return (
         <div className={`relative overflow-hidden ${wrapperClassName}`}>
             <SmartImage
-                // A new img for the safe source: the old one would show the sensitive picture until it loads.
-                key={privacyActive && safeSrc ? 'safe' : 'original'}
+                // A new img for each safe source: the old one would show the masked picture until it loads.
+                key={privacyActive && safeSrc ? safeSrc : 'original'}
                 src={resolvedSrc}
                 alt={alt}
                 wrapperClassName="w-full h-full"
